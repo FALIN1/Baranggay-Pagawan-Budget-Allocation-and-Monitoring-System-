@@ -9,7 +9,16 @@ echo.
 echo Make sure you already created an empty repository on GitHub:
 echo   https://github.com/new
 echo.
-set /p REPO_URL=Paste your GitHub Repository URL (e.g. https://github.com/username/repo.git): 
+for /f "delims=" %%i in ('git remote get-url origin 2^>nul') do set CURRENT_ORIGIN=%%i
+
+if not "%CURRENT_ORIGIN%"=="" (
+    echo Current configured remote: %CURRENT_ORIGIN%
+    set /p REPO_URL=Press Enter to use this URL, or paste a new GitHub URL: 
+) else (
+    set /p REPO_URL=Paste your GitHub Repository URL (e.g. https://github.com/username/repo.git): 
+)
+
+if "%REPO_URL%"=="" set REPO_URL=%CURRENT_ORIGIN%
 
 if "%REPO_URL%"=="" (
     echo.
