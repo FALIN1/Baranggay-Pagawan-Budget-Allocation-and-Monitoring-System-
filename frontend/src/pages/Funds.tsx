@@ -1,0 +1,349 @@
+import React, { useState, useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import api from '../api';
+import { useAuth } from '../context/AuthContext';
+import { FundStatus } from '../types';
+import { formatCurrency, formatDate } from '../utils/formatters';
+import Modal from '../components/Modal';
+import { Plus, Edit2, Trash2, ShieldAlert } from 'lucide-react';
+
+const FUND_TYPES = ['IRA', 'SEF', 'Special Fund', 'National Program', 'Local Fund'];
+
+export const Funds: React.FC = () => {
+  const { user } = useAuth();
+  const [funds, setFunds] = useState<FundStatus[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Filters
+  const [selectedYear, setSelectedYear] = useState('');
+  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+
+  // Modals
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingFund, setEditingFund] = useState<FundStatus | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+
+  const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
+
+  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm({
+    defaultValues: {
+      fund_name: '',
+      funding_type: 'IRA',
+      total_amount: 0,
+      available_amount: 0,
+      fiscal_year: new Date().getFullYear()
+    }
+  });
+
+  const fetchFunds = async () => {
+    setLoading(true);
+    try {
+      const [res, yrsRes] = await Promise.all([
+        api.get(`/funds?year=${selectedYear}`),
+        api.get('/dashboard/years').catch(() => ({ data: [] }))
+      ]);
+      setFunds(res.data);
+      if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
+        setAvailableYears(yrsRes.data);
+      }
+    } catch (err) {
+      console.error('Failed to fetch funds:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchFunds();
+  }, [selectedYear]);
+
+  const handleAddClick = () => {
+    setEditingFund(null);
+    reset({
+      fund_name: '',
+      funding_type: 'IRA',
+      total_amount: 0,
+      available_amount: 0,
+      fiscal_year: parseInt(selectedYear, 10) || new Date().getFullYear()
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleEditClick = (fund: FundStatus) => {
+    setEditingFund(fund);
+    setValue('fund_name', fund.fund_name);
+    setValue('funding_type', fund.funding_type as any);
+    setValue('total_amount', fund.total_amount);
+    setValue('available_amount', fund.available_amount);
+    setValue('fiscal_year', fund.fiscal_year);
+    setIsModalOpen(true);
+  };
+
+  const onFormSubmit = async (data: any) => {
+    try {
+      if (editingFund) {
+        await api.put(`/funds/${editingFund.id}`, data);
+      } else {
+        await api.post('/funds', data);
+      }
+      setIsModalOpen(false);
+      fetchFunds();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Error saving fund.');
+    }
+  };
+
+  const handleDeleteConfirm = async () => {
+    if (!deleteConfirmId) return;
+    try {
+      await api.delete(`/funds/${deleteConfirmId}`);
+      setDeleteConfirmId(null);
+      fetchFunds();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to delete fund.');
+      setDeleteConfirmId(null);
+    }
+  };
+
+  const getProgressColor = (percent: number) => {
+    if (percent < 70) return 'bg-green-600';
+    if (percent <= 90) return 'bg-yellow-500';
+    return 'bg-red-655 bg-red-600 animate-pulse';
+  };
+
+  const getTextColor = (percent: number) => {
+    if (percent < 70) return 'text-green-655 text-green-700';
+    if (percent <= 90) return 'text-yellow-600';
+    return 'text-red-600 font-bold';
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[50vh]">
+        <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-brand-primary border-t-transparent"></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Fund Status & Ledger Accounts</h1>
+          <p className="text-xs sm:text-sm text-gray-500">Monitor cash balances, IRA funding types, and budget utilization rates.</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+          <datalist id="funds-year-options">
+            {availableYears.map(yr => <option key={yr} value={yr} />)}
+          </datalist>
+          <input
+            type="number"
+            list="funds-year-options"
+            placeholder="All Fiscal Years"
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(e.target.value)}
+            className="px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white font-medium text-gray-700 shadow-sm focus:outline-none flex-1 sm:w-44"
+          />
+
+          {isAdmin && (
+            <button
+              onClick={handleAddClick}
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px] flex-1 sm:flex-none"
+            >
+              <Plus size={16} />
+              <span>Create Fund Account</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {funds.length === 0 ? (
+        <div className="bg-white p-8 sm:p-12 text-center rounded-xl border border-gray-250 flex flex-col items-center">
+          <ShieldAlert className="w-12 h-12 text-gray-350 mb-3" />
+          <p className="font-bold text-gray-600">No Fund Accounts Found</p>
+          <p className="text-xs text-gray-400 mt-1">Add a new fund account (e.g. IRA, SEF) for fiscal year {selectedYear} to start tracking allocations.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+          {funds.map((fund) => {
+            const utilization = fund.total_amount > 0 ? (fund.used_amount / fund.total_amount) * 100 : 0;
+            return (
+              <div 
+                key={fund.id}
+                className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex flex-col justify-between hover:shadow-md transition-shadow relative overflow-hidden"
+              >
+                {/* Badge for Fund Type */}
+                <div className="flex justify-between items-start mb-4">
+                  <div>
+                    <h3 className="font-bold text-gray-800 text-base leading-snug">{fund.fund_name}</h3>
+                    <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider mt-0.5">
+                      FY {fund.fiscal_year} • {fund.funding_type}
+                    </span>
+                  </div>
+                  {isAdmin && (
+                    <div className="flex items-center gap-1">
+                      <button 
+                        onClick={() => handleEditClick(fund)} 
+                        className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-brand-primary transition-colors focus:outline-none"
+                      >
+                        <Edit2 size={13} />
+                      </button>
+                      <button 
+                        onClick={() => setDeleteConfirmId(fund.id)} 
+                        className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-red-650 transition-colors focus:outline-none"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Ledger balances */}
+                <div className="space-y-3 mb-6">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-400 font-semibold uppercase">Total Fund Allocation</span>
+                    <span className="font-bold text-gray-800">{formatCurrency(fund.total_amount)}</span>
+                  </div>
+                  
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-400 font-semibold uppercase">Available Balance</span>
+                    <span className="font-bold text-brand-primary">{formatCurrency(fund.available_amount)}</span>
+                  </div>
+
+                  <div className="flex justify-between text-xs">
+                    <span className="text-gray-400 font-semibold uppercase">Disbursed/Used</span>
+                    <span className="font-bold text-red-600">{formatCurrency(fund.used_amount)}</span>
+                  </div>
+                </div>
+
+                {/* Progress bar utilization */}
+                <div className="space-y-1.5 pt-3 border-t border-gray-100">
+                  <div className="flex justify-between text-[11px] font-bold">
+                    <span className="text-gray-500 uppercase tracking-wide">Utilization</span>
+                    <span className={getTextColor(utilization)}>{utilization.toFixed(1)}%</span>
+                  </div>
+                  <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
+                    <div 
+                      className={`h-full rounded-full transition-all duration-500 ${getProgressColor(utilization)}`}
+                      style={{ width: `${Math.min(100, utilization)}%` }}
+                    />
+                  </div>
+                  <p className="text-[10px] text-gray-400 text-right mt-1 font-semibold">
+                    Last Updated: {formatDate(fund.updated_at)}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Form Modal */}
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingFund ? 'Edit Fund Account' : 'Create Fund Account'}
+        size="md"
+      >
+        <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Fund Name</label>
+            <input
+              type="text"
+              {...register('fund_name', { required: 'Fund name is required' })}
+              placeholder="Ex. IRA General Allotment 2025"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
+            />
+            {errors.fund_name && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.fund_name.message}</p>}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Funding Type</label>
+              <select
+                {...register('funding_type', { required: true })}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+              >
+                {FUND_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Fiscal Year</label>
+              <input
+                type="number"
+                min={1900}
+                max={9999}
+                list="funds-year-options"
+                {...register('fiscal_year', { required: 'Fiscal year is required', valueAsNumber: true })}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Total Allocation (₱)</label>
+              <input
+                type="number"
+                step="0.01"
+                {...register('total_amount', { required: 'Total amount is required', valueAsNumber: true })}
+                placeholder="100000.00"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
+              />
+              {errors.total_amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.total_amount.message}</p>}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Available Balance (₱)</label>
+              <input
+                type="number"
+                step="0.01"
+                {...register('available_amount', { valueAsNumber: true })}
+                placeholder="Optional (defaults to Total)"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
+              />
+              <p className="text-[9px] text-gray-400 mt-1 italic">Leave empty to initialize same as Total Amount.</p>
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 sm:gap-3 pt-4 border-t border-gray-150">
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(false)}
+              className="w-full sm:w-auto px-4 py-2.5 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[40px]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px]"
+            >
+              Save Account
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete confirmation */}
+      <Modal
+        isOpen={deleteConfirmId !== null}
+        onClose={() => setDeleteConfirmId(null)}
+        title="Delete Fund Account"
+        size="sm"
+      >
+        <div className="text-center">
+          <p className="text-sm text-gray-600 mb-6">Are you sure you want to permanently delete this fund account ledger? Check that no active budget item uses it.</p>
+          <div className="flex justify-center gap-3">
+            <button onClick={() => setDeleteConfirmId(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 focus:outline-none">Cancel</button>
+            <button onClick={handleDeleteConfirm} className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg focus:outline-none">Delete</button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};
+
+export default Funds;

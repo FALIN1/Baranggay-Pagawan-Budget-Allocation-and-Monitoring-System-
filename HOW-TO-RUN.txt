@@ -1,0 +1,83 @@
+========================================================================
+BARANGAY PAGAWAN BUDGET ALLOCATION AND MONITORING SYSTEM
+========================================================================
+
+HOW TO RUN THIS SYSTEM ON YOUR LAPTOP (HOTSPOT / LOCAL WI-FI):
+
+------------------------------------------------------------------------
+PREREQUISITES:
+------------------------------------------------------------------------
+1. Node.js must be installed on your laptop.
+   If not yet installed, download and install Node.js (LTS version) from:
+   https://nodejs.org
+
+------------------------------------------------------------------------
+FIRST TIME SETUP (ONCE ONLY):
+------------------------------------------------------------------------
+1. Extract this ZIP folder to any location on your laptop (e.g. Desktop).
+2. Open PowerShell or Command Prompt in the extracted folder:
+
+   Step A - Install Backend dependencies:
+   cd backend
+   npm install
+
+   Step B - Install Frontend dependencies:
+   cd ../frontend
+   npm install
+
+------------------------------------------------------------------------
+HOW TO START THE SYSTEM:
+------------------------------------------------------------------------
+OPTION 1: DOUBLE-CLICK LAUNCHER (EASIEST)
+Double-click:
+   start-hotspot.bat
+
+It will start the server and display the exact links:
+- On this laptop:  http://localhost:5000
+- On Hotspot/Wi-Fi: http://YOUR-HOTSPOT-IP:5000
+
+OPTION 2: COMMAND PROMPT
+Open Command Prompt in the backend folder:
+   cd backend
+   npm start
+
+Then open your browser on your laptop:
+   http://localhost:5000
+
+* Connect your phone or other laptops to your Mobile Hotspot or Wi-Fi
+  and open the "Same Wi-Fi" link printed in the console (e.g. http://192.168.x.x:5000).
+* Note: Make sure Windows Firewall allows Node.js on Private/Public networks if
+  another device on the hotspot cannot reach port 5000.
+
+------------------------------------------------------------------------
+EMAIL & SMS PASSWORD RESET CONFIGURATION (backend\.env):
+------------------------------------------------------------------------
+When an account is locked after 3 failed login attempts, users reset
+their password via a 6-digit verification code sent to their registered
+Email (SMTP) or Mobile Number (SMS).
+
+Configure your credentials in backend\.env:
+- SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, SMTP_FROM (for Email OTP)
+- SMS_PROVIDER (semaphore | twilio | webhook) + API key (for SMS OTP)
+
+Make sure each administrator account has its real Email and Contact Number
+entered in Account Management -> Edit Profile.
+
+------------------------------------------------------------------------
+DEFAULT ADMIN ACCOUNTS:
+------------------------------------------------------------------------
+1. Barangay Captain:
+   Username: captain
+   Password: captain123
+
+2. Barangay Treasurer:
+   Username: treasurer
+   Password: treasurer123
+
+3. Barangay Secretary:
+   Username: secretary
+   Password: secretary123
+
+4. Residents:
+   Can register from the login page, then approved in Account Management.
+========================================================================

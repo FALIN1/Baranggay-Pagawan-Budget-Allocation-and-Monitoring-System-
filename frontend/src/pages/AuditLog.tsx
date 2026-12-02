@@ -1,0 +1,139 @@
+import React, { useState, useEffect } from 'react';
+import api from '../api';
+import { AuditLog as AuditLogType } from '../types';
+import { formatDate } from '../utils/formatters';
+import Table from '../components/Table';
+
+const ACTIONS = [
+  'USER_LOGIN', 'USER_REGISTER', 'USER_APPROVE', 'USER_SUSPEND', 'USER_ACTIVE', 'USER_DELETE', 'USER_UPDATE',
+  'BUDGET_CREATE', 'BUDGET_UPDATE', 'BUDGET_DELETE', 'BUDGET_UTILIZE',
+  'INCOME_CREATE', 'INCOME_UPDATE', 'INCOME_DELETE',
+  'EXPENDITURE_CREATE', 'EXPENDITURE_APPROVE', 'EXPENDITURE_REJECT', 'EXPENDITURE_UPDATE', 'EXPENDITURE_DELETE',
+  'FUND_CREATE', 'FUND_UPDATE', 'FUND_DELETE', 'FUND_DECREASE',
+  'DOCUMENT_UPLOAD', 'DOCUMENT_PUBLISHED', 'DOCUMENT_UNPUBLISHED', 'DOCUMENT_DELETE',
+  'REPORT_CREATE', 'REPORT_PUBLISH', 'REPORT_DELETE'
+];
+
+export const AuditLog: React.FC = () => {
+  const [logs, setLogs] = useState<AuditLogType[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Filters
+  const [actionFilter, setActionFilter] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const fetchLogs = async () => {
+    setLoading(true);
+    try {
+      const res = await api.get(`/audit?action=${actionFilter}&startDate=${startDate}&endDate=${endDate}&search=${searchQuery}`);
+      setLogs(res.data);
+    } catch (err) {
+      console.error('Failed to fetch audit trail:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchLogs();
+  }, [actionFilter, startDate, endDate, searchQuery]);
+
+  const columns = [
+    { header: 'Timestamp', accessor: 'created_at', render: (row: AuditLogType) => {
+      // Date displaying date and time
+      const d = new Date(row.created_at);
+      return (
+        <span className="text-xs text-gray-500 font-medium">
+          {d.toLocaleString('en-US', { hour12: true })}
+        </span>
+      );
+    }},
+    { header: 'User', accessor: 'full_name', render: (row: AuditLogType) => (
+      <div>
+        <p className="font-bold text-gray-800">{row.full_name || 'System'}</p>
+        <span className="text-[9px] text-gray-400 font-bold block uppercase tracking-wider">({row.role || 'System'})</span>
+      </div>
+    )},
+    { header: 'Action Event', accessor: 'action', render: (row: AuditLogType) => (
+      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-gray-100 text-gray-800 border border-gray-250">
+        {row.action}
+      </span>
+    )},
+    { header: 'Table Module', accessor: 'table_name', render: (row: AuditLogType) => (
+      <span className="text-xs text-gray-500 font-bold capitalize">{row.table_name || 'N/A'}</span>
+    )},
+    { header: 'Details Description', accessor: 'details', render: (row: AuditLogType) => (
+      <p className="max-w-[450px] truncate text-xs text-gray-600" title={row.details}>
+        {row.details}
+      </p>
+    )}
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner */}
+      <div>
+        <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Security Audit Trail Logs</h1>
+        <p className="text-xs sm:text-sm text-gray-500">Read-only logging of user logins, registry approvals, budget allocations, and fund disbursements.</p>
+      </div>
+
+      {/* Filters Row */}
+      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
+        <div className="flex flex-col">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Action Event</label>
+          <select
+            value={actionFilter}
+            onChange={(e) => setActionFilter(e.target.value)}
+            className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+          >
+            <option value="">All Action Events</option>
+            {ACTIONS.map(act => <option key={act} value={act}>{act}</option>)}
+          </select>
+        </div>
+
+        <div className="flex flex-col">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Date Range</label>
+          <div className="flex gap-2 items-center">
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="px-2 py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none w-full"
+            />
+            <span className="text-gray-400 text-xs">to</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="px-2 py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none w-full"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col sm:col-span-2 lg:col-span-1">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Keywords</label>
+          <input
+            type="text"
+            placeholder="Search details description, operator name..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Main Table */}
+      <Table
+        columns={columns}
+        data={logs}
+        loading={loading}
+        searchPlaceholder="Search audit ledger..."
+        searchKeys={['details', 'full_name', 'table_name', 'action']}
+      />
+    </div>
+  );
+};
+
+export default AuditLog;

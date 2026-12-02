@@ -1,0 +1,15 @@
+{
+  "name": "barangay-pagawan-budget-system",
+  "version": "1.0.0",
+  "description": "Barangay Pagawan Budget Allocation and Monitoring System",
+  "scripts": {
+    "build": "cd frontend && npm install && npm run build && cd ../backend && npm install",
+    "start": "node backend/src/index.js",
+    "dev": "node backend/src/index.js",
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npm run dev"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
