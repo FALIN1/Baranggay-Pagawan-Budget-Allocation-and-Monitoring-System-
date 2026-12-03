@@ -4,7 +4,6 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { BudgetItem } from '../types';
 import { formatCurrency, formatBytes, formatDate } from '../utils/formatters';
-import { exportToCSV, exportTableToPDF } from '../utils/exporters';
 import {
   parseOfficialAIPFile,
   parsePastedAIPText,
@@ -51,7 +50,7 @@ const CATEGORIES: Array<'Capital Outlay' | 'MOOE' | 'Personal Services'> = [
   'MOOE',
   'Personal Services'
 ];
-const STATUSES = ['pending_documents', 'planned', 'ongoing', 'completed', 'cancelled'];
+const STATUSES = ['pending_documents', 'planned', 'ongoing', 'completed'];
 const FUNDING_SUGGESTIONS = ['General Fund', '20% BDF', 'BDRRMF 5%', 'SK Fund 10%', 'IRA', 'SEF'];
 const PRESET_REQUIRED_DOCS = [
   'Project Proposal',
@@ -590,24 +589,6 @@ export const Budget: React.FC = () => {
     return sum + (isNaN(val) ? 0 : val);
   }, 0);
 
-  // Exports
-  const handleCSVExport = () => {
-    const csvHeaders = [
-      { label: 'Project Title', key: 'title' },
-      { label: 'Department', key: 'department' },
-      { label: 'Category', key: 'category' },
-      { label: 'Allocated Amount', key: 'allocated_amount' },
-      { label: 'Status', key: 'status' },
-      { label: 'Funding Source', key: 'funding_source' },
-      { label: 'AIP Year', key: 'aip_year' }
-    ];
-    exportToCSV(budgetItems, csvHeaders, 'Barangay_Pagawan_AIP_Budget');
-  };
-
-  const handlePDFExport = () => {
-    exportTableToPDF('budget-table-container', `Annual Investment Program (AIP) Budget - ${yearFilter ? 'Fiscal Year ' + yearFilter : 'All Years'}`, 'Barangay_Pagawan_Budget');
-  };
-
   const renderStatusCell = (row: BudgetItem) => {
     const checkedCount = row.checked_count ?? row.uploaded_count ?? 0;
     const reqCount = row.required_count ?? 0;
@@ -624,11 +605,10 @@ export const Budget: React.FC = () => {
       );
     }
 
-    const variantMap: Record<string, 'blue' | 'yellow' | 'green' | 'red'> = {
+    const variantMap: Record<string, 'blue' | 'yellow' | 'green'> = {
       planned: 'blue',
       ongoing: 'yellow',
-      completed: 'green',
-      cancelled: 'red'
+      completed: 'green'
     };
 
     return (
@@ -725,24 +705,8 @@ export const Budget: React.FC = () => {
           </p>
         </div>
 
-        {/* Action Buttons (No Single Item Button) */}
+        {/* Action Buttons (No Single Item Button, No CSV/PDF Export) */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-          <div className="flex border border-gray-300 rounded-lg shadow-sm overflow-hidden bg-white">
-            <button
-              onClick={handleCSVExport}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 border-r border-gray-250 focus:outline-none min-h-[38px]"
-            >
-              <Download size={14} />
-              <span>CSV</span>
-            </button>
-            <button
-              onClick={handlePDFExport}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px]"
-            >
-              <Download size={14} />
-              <span>PDF</span>
-            </button>
-          </div>
           {isAdmin && (
             <button
               onClick={handleOpenBulkModal}

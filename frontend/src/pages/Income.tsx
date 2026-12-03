@@ -4,10 +4,9 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { IncomeRecord } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
-import { exportToCSV, exportTableToPDF } from '../utils/exporters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
-import { Plus, Download, Edit2, Trash2, Calendar } from 'lucide-react';
+import { Plus, Edit2, Trash2, Calendar } from 'lucide-react';
 import { BarChart, Bar, ResponsiveContainer, XAxis, Tooltip } from 'recharts';
 
 const DEPARTMENTS = ['Health', 'Education', 'Infrastructure', 'Social Services', 'Agriculture', 'Technology', 'Sports', 'General Administration'];
@@ -129,24 +128,6 @@ export const Income: React.FC = () => {
     return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
   }, [records]);
 
-  // CSV/PDF Exports
-  const handleCSVExport = () => {
-    const csvHeaders = [
-      { label: 'Date', key: 'date' },
-      { label: 'Source', key: 'source' },
-      { label: 'Category', key: 'category' },
-      { label: 'Amount', key: 'amount' },
-      { label: 'Department', key: 'department' },
-      { label: 'Reference Number', key: 'reference_number' },
-      { label: 'Recorded By', key: 'recorded_by_name' }
-    ];
-    exportToCSV(records, csvHeaders, 'Barangay_Pagawan_Income_Ledger');
-  };
-
-  const handlePDFExport = () => {
-    exportTableToPDF('income-table-container', 'Income & Revenue Ledger - Barangay Pagawan', 'Barangay_Pagawan_Income');
-  };
-
   const columns = [
     { header: 'Date', accessor: 'date', render: (row: IncomeRecord) => formatDate(row.date) },
     { header: 'Source', accessor: 'source', render: (row: IncomeRecord) => (
@@ -201,22 +182,6 @@ export const Income: React.FC = () => {
 
         {/* Buttons */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-          <div className="flex border border-gray-300 rounded-lg shadow-sm overflow-hidden bg-white">
-            <button 
-              onClick={handleCSVExport}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 border-r border-gray-250 focus:outline-none min-h-[38px]"
-            >
-              <Download size={14} />
-              <span>CSV</span>
-            </button>
-            <button 
-              onClick={handlePDFExport}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px]"
-            >
-              <Download size={14} />
-              <span>PDF</span>
-            </button>
-          </div>
           {isAdmin && (
             <button
               onClick={handleAddClick}

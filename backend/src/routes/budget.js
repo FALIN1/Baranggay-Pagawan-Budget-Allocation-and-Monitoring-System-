@@ -332,6 +332,9 @@ router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req,
     });
 
     const requestedStatus = status || item.status;
+    if (!['pending_documents', 'planned', 'ongoing', 'completed'].includes(requestedStatus)) {
+      return res.status(400).json({ message: 'Invalid status. Allowed statuses are pending_documents, planned, ongoing, and completed.' });
+    }
     if (['planned', 'ongoing', 'completed'].includes(requestedStatus) && !docSummary.documents_complete) {
       return res.status(400).json({
         message: `Cannot set status to "${requestedStatus}" until all required document checklist items are checked (${docSummary.checked_count}/${docSummary.required_count}). Missing: ${docSummary.missing_documents.join(', ')}.`

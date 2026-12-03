@@ -4,11 +4,10 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { ExpenditureRecord, BudgetItem } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
-import { exportToCSV, exportTableToPDF } from '../utils/exporters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
-import { Plus, Download, Check, X, AlertCircle } from 'lucide-react';
+import { Plus, Check, X, AlertCircle } from 'lucide-react';
 
 const DEPARTMENTS = [
   'General Administration',
@@ -132,28 +131,6 @@ export const Expenditures: React.FC = () => {
     }
   };
 
-  // Exports
-  const handleCSVExport = () => {
-    const csvHeaders = [
-      { label: 'Date', key: 'date' },
-      { label: 'Description', key: 'description' },
-      { label: 'Department', key: 'department' },
-      { label: 'Charged Budget Item', key: 'budget_item_title' },
-      { label: 'Funding Source', key: 'funding_source' },
-      { label: 'Amount', key: 'amount' },
-      { label: 'Payee', key: 'payee' },
-      { label: 'Voucher Number', key: 'voucher_number' },
-      { label: 'Status', key: 'status' },
-      { label: 'Approved By', key: 'approved_by_name' },
-      { label: 'Recorded By', key: 'recorded_by_name' }
-    ];
-    exportToCSV(expenditures, csvHeaders, 'Barangay_Pagawan_Expenditures_Vouchers');
-  };
-
-  const handlePDFExport = () => {
-    exportTableToPDF('expenditures-table-container', 'Expenditure Ledger & Disbursement Vouchers', 'Barangay_Pagawan_Expenditures');
-  };
-
   const columns = [
     { header: 'Date', accessor: 'date', render: (row: ExpenditureRecord) => formatDate(row.date) },
     { header: 'Description/Voucher', accessor: 'description', render: (row: ExpenditureRecord) => (
@@ -230,22 +207,6 @@ export const Expenditures: React.FC = () => {
 
         {/* Buttons */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-          <div className="flex border border-gray-300 rounded-lg shadow-sm overflow-hidden bg-white">
-            <button 
-              onClick={handleCSVExport}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 border-r border-gray-250 focus:outline-none min-h-[38px]"
-            >
-              <Download size={14} />
-              <span>CSV</span>
-            </button>
-            <button 
-              onClick={handlePDFExport}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px]"
-            >
-              <Download size={14} />
-              <span>PDF</span>
-            </button>
-          </div>
           {isTreasurer && (
             <button
               onClick={handleAddClick}
