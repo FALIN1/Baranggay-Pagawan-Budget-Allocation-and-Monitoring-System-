@@ -298,28 +298,6 @@ function seedAdmins() {
       console.log(`Updated admin user full name: ${user.username} -> ${user.full_name}`);
     }
   });
-
-  // Seed funds for FY 2024 and FY 2025
-  const checkFundStmt = db.prepare('SELECT COUNT(*) AS count FROM fund_status WHERE fiscal_year = ?');
-  const insertFundStmt = db.prepare(`
-    INSERT INTO fund_status (fund_name, total_amount, available_amount, used_amount, funding_type, fiscal_year)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-
-  if (checkFundStmt.get(2024).count === 0) {
-    insertFundStmt.run('General Fund (IRA / NTA)', 2828480.27, 2828480.27, 0.0, 'General Fund', 2024);
-    insertFundStmt.run('20% Barangay Development Fund (BDF)', 805094.80, 805094.80, 0.0, '20% BDF', 2024);
-    insertFundStmt.run('5% Calamity Fund (BDRRMF)', 213739.71, 213739.71, 0.0, 'BDRRMF', 2024);
-    insertFundStmt.run('10% Sangguniang Kabataan (SK) Fund', 427479.42, 427479.42, 0.0, 'SK Fund', 2024);
-    console.log('Seeded official funds for FY 2024 (Total: 4,274,794.20)');
-  }
-
-  if (checkFundStmt.get(2025).count === 0) {
-    insertFundStmt.run('Internal Revenue Allotment (IRA)', 5000000.0, 5000000.0, 0.0, 'IRA', 2025);
-    insertFundStmt.run('Special Education Fund (SEF)', 1500000.0, 1500000.0, 0.0, 'SEF', 2025);
-    insertFundStmt.run('Barangay Development Fund (BDF)', 2000000.0, 2000000.0, 0.0, 'Special Fund', 2025);
-    console.log('Seeded initial funds (IRA, SEF, BDF) for fiscal year 2025');
-  }
 }
 
 // Helper to log audit events
