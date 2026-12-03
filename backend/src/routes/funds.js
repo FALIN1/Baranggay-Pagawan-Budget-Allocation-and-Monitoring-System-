@@ -27,13 +27,24 @@ router.get('/', authenticateToken, (req, res) => {
         AND (LOWER(funding_source) = LOWER(?) OR LOWER(funding_source) = LOWER(?))
     `);
 
+    const round2 = (n) => {
+      const r = Math.round((Number(n) || 0) * 100) / 100;
+      return Object.is(r, -0) ? 0 : r;
+    };
+
     const enrichedFunds = funds.map(fund => {
       const agg = aipAggStmt.get(fund.fiscal_year, fund.fund_name, fund.funding_type || fund.fund_name);
-      const aipAllocated = agg ? Number(agg.aip_allocated) : 0;
+      const totalAmt = round2(fund.total_amount);
+      const availAmt = round2(fund.available_amount);
+      const usedAmt = round2(fund.used_amount);
+      const aipAllocated = round2(agg ? agg.aip_allocated : 0);
       const aipProjectCount = agg ? Number(agg.aip_project_count) : 0;
-      const unallocatedBalance = Number(fund.total_amount) - aipAllocated;
+      const unallocatedBalance = round2(totalAmt - aipAllocated);
       return {
         ...fund,
+        total_amount: totalAmt,
+        available_amount: availAmt,
+        used_amount: usedAmt,
         aip_allocated: aipAllocated,
         aip_project_count: aipProjectCount,
         unallocated_balance: unallocatedBalance,
