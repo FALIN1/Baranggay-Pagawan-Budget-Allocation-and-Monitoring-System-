@@ -5,13 +5,31 @@ import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import Modal from '../components/Modal';
-import { Plus, Edit2, Trash2, ShieldAlert } from 'lucide-react';
+import { Plus, Edit2, Trash2, ShieldAlert, AlertTriangle } from 'lucide-react';
 
-const FUND_TYPES = ['IRA', 'SEF', 'Special Fund', 'National Program', 'Local Fund'];
+const FUND_TYPES = [
+  'General Fund',
+  '20% BDF',
+  'BDRRMF 5%',
+  'SK Fund 10%',
+  'IRA',
+  'SEF',
+  'Special Fund',
+  'National Program',
+  'Local Fund'
+];
+
+type EnrichedFund = Omit<FundStatus, 'funding_type'> & {
+  funding_type: string;
+  aip_allocated?: number;
+  aip_project_count?: number;
+  unallocated_balance?: number;
+  is_over_allocated?: boolean;
+};
 
 export const Funds: React.FC = () => {
   const { user } = useAuth();
-  const [funds, setFunds] = useState<FundStatus[]>([]);
+  const [funds, setFunds] = useState<EnrichedFund[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -20,7 +38,7 @@ export const Funds: React.FC = () => {
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingFund, setEditingFund] = useState<FundStatus | null>(null);
+  const [editingFund, setEditingFund] = useState<EnrichedFund | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
 
   const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
@@ -28,7 +46,7 @@ export const Funds: React.FC = () => {
   const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm({
     defaultValues: {
       fund_name: '',
-      funding_type: 'IRA',
+      funding_type: 'General Fund',
       total_amount: 0,
       available_amount: 0,
       fiscal_year: new Date().getFullYear()
@@ -61,7 +79,7 @@ export const Funds: React.FC = () => {
     setEditingFund(null);
     reset({
       fund_name: '',
-      funding_type: 'IRA',
+      funding_type: 'General Fund',
       total_amount: 0,
       available_amount: 0,
       fiscal_year: parseInt(selectedYear, 10) || new Date().getFullYear()
@@ -69,7 +87,7 @@ export const Funds: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleEditClick = (fund: FundStatus) => {
+  const handleEditClick = (fund: EnrichedFund) => {
     setEditingFund(fund);
     setValue('fund_name', fund.fund_name);
     setValue('funding_type', fund.funding_type as any);
@@ -163,81 +181,127 @@ export const Funds: React.FC = () => {
         <div className="bg-white p-8 sm:p-12 text-center rounded-xl border border-gray-250 flex flex-col items-center">
           <ShieldAlert className="w-12 h-12 text-gray-350 mb-3" />
           <p className="font-bold text-gray-600">No Fund Accounts Found</p>
-          <p className="text-xs text-gray-400 mt-1">Add a new fund account (e.g. IRA, SEF) for fiscal year {selectedYear} to start tracking allocations.</p>
+          <p className="text-xs text-gray-400 mt-1">
+            Create a fund account or save a Full Year AIP in Budget Management to auto-generate matching funds.
+          </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-          {funds.map((fund) => {
-            const utilization = fund.total_amount > 0 ? (fund.used_amount / fund.total_amount) * 100 : 0;
-            return (
-              <div 
-                key={fund.id}
-                className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 flex flex-col justify-between hover:shadow-md transition-shadow relative overflow-hidden"
-              >
-                {/* Badge for Fund Type */}
-                <div className="flex justify-between items-start mb-4">
-                  <div>
-                    <h3 className="font-bold text-gray-800 text-base leading-snug">{fund.fund_name}</h3>
-                    <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider mt-0.5">
-                      FY {fund.fiscal_year} • {fund.funding_type}
-                    </span>
-                  </div>
-                  {isAdmin && (
-                    <div className="flex items-center gap-1">
-                      <button 
-                        onClick={() => handleEditClick(fund)} 
-                        className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-brand-primary transition-colors focus:outline-none"
-                      >
-                        <Edit2 size={13} />
-                      </button>
-                      <button 
-                        onClick={() => setDeleteConfirmId(fund.id)} 
-                        className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-red-650 transition-colors focus:outline-none"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Ledger balances */}
-                <div className="space-y-3 mb-6">
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-400 font-semibold uppercase">Total Fund Allocation</span>
-                    <span className="font-bold text-gray-800">{formatCurrency(fund.total_amount)}</span>
-                  </div>
-                  
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-400 font-semibold uppercase">Available Balance</span>
-                    <span className="font-bold text-brand-primary">{formatCurrency(fund.available_amount)}</span>
-                  </div>
-
-                  <div className="flex justify-between text-xs">
-                    <span className="text-gray-400 font-semibold uppercase">Disbursed/Used</span>
-                    <span className="font-bold text-red-600">{formatCurrency(fund.used_amount)}</span>
-                  </div>
-                </div>
-
-                {/* Progress bar utilization */}
-                <div className="space-y-1.5 pt-3 border-t border-gray-100">
-                  <div className="flex justify-between text-[11px] font-bold">
-                    <span className="text-gray-500 uppercase tracking-wide">Utilization</span>
-                    <span className={getTextColor(utilization)}>{utilization.toFixed(1)}%</span>
-                  </div>
-                  <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                    <div 
-                      className={`h-full rounded-full transition-all duration-500 ${getProgressColor(utilization)}`}
-                      style={{ width: `${Math.min(100, utilization)}%` }}
-                    />
-                  </div>
-                  <p className="text-[10px] text-gray-400 text-right mt-1 font-semibold">
-                    Last Updated: {formatDate(fund.updated_at)}
-                  </p>
-                </div>
+        <>
+          {funds.some(f => f.is_over_allocated) && (
+            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 flex items-start gap-3 shadow-sm">
+              <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm">
+                <p className="font-bold">AIP Over-Allocation Warning</p>
+                <p className="text-xs text-red-700 mt-0.5">
+                  One or more funds have AIP project allocations exceeding the total available fund balance for that Fiscal Year. Review the highlighted cards below.
+                </p>
               </div>
-            );
-          })}
-        </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+            {funds.map((fund) => {
+              const utilization = fund.total_amount > 0 ? (fund.used_amount / fund.total_amount) * 100 : 0;
+              const aipAllocated = fund.aip_allocated ?? 0;
+              const unallocated = fund.unallocated_balance ?? (fund.total_amount - aipAllocated);
+              const isOver = Boolean(fund.is_over_allocated || unallocated < 0);
+
+              return (
+                <div 
+                  key={fund.id}
+                  className={`bg-white rounded-xl shadow-sm border p-5 flex flex-col justify-between hover:shadow-md transition-shadow relative overflow-hidden ${
+                    isOver ? 'border-red-300 ring-1 ring-red-200' : 'border-gray-200'
+                  }`}
+                >
+                  {/* Badge for Fund Type */}
+                  <div className="flex justify-between items-start mb-4">
+                    <div>
+                      <h3 className="font-bold text-gray-800 text-base leading-snug">{fund.fund_name}</h3>
+                      <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider mt-0.5">
+                        FY {fund.fiscal_year} • {fund.funding_type}
+                      </span>
+                    </div>
+                    {isAdmin && (
+                      <div className="flex items-center gap-1">
+                        <button 
+                          onClick={() => handleEditClick(fund)} 
+                          className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-brand-primary transition-colors focus:outline-none"
+                        >
+                          <Edit2 size={13} />
+                        </button>
+                        <button 
+                          onClick={() => setDeleteConfirmId(fund.id)} 
+                          className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-red-650 transition-colors focus:outline-none"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Ledger balances */}
+                  <div className="space-y-2.5 mb-4">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-gray-400 font-semibold uppercase">Total Fund Allocation</span>
+                      <span className="font-bold text-gray-800">{formatCurrency(fund.total_amount)}</span>
+                    </div>
+                    
+                    <div className="flex justify-between text-xs">
+                      <span className="text-gray-400 font-semibold uppercase">Available Cash Balance</span>
+                      <span className="font-bold text-brand-primary">{formatCurrency(fund.available_amount)}</span>
+                    </div>
+
+                    <div className="flex justify-between text-xs">
+                      <span className="text-gray-400 font-semibold uppercase">Disbursed / Used</span>
+                      <span className="font-bold text-red-600">{formatCurrency(fund.used_amount)}</span>
+                    </div>
+
+                    {/* AIP Allocated vs Unallocated Balance */}
+                    <div className={`mt-2 pt-2.5 border-t space-y-2 rounded-lg p-2.5 ${
+                      isOver ? 'bg-red-50 border-red-200' : 'bg-emerald-50/50 border-emerald-100'
+                    }`}>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-gray-600 font-bold uppercase">
+                          AIP Allocated ({fund.aip_project_count ?? 0} {(fund.aip_project_count ?? 0) === 1 ? 'project' : 'projects'})
+                        </span>
+                        <span className="font-bold text-gray-900">{formatCurrency(aipAllocated)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs items-center">
+                        <span className="text-gray-600 font-bold uppercase">Unallocated Balance</span>
+                        <span className={`font-extrabold ${isOver ? 'text-red-700' : 'text-emerald-700'}`}>
+                          {formatCurrency(unallocated)}
+                        </span>
+                      </div>
+                      {isOver && (
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-700 pt-1">
+                          <AlertTriangle size={13} className="flex-shrink-0" />
+                          <span>Exceeds available fund by {formatCurrency(Math.abs(unallocated))}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Progress bar utilization */}
+                  <div className="space-y-1.5 pt-3 border-t border-gray-100">
+                    <div className="flex justify-between text-[11px] font-bold">
+                      <span className="text-gray-500 uppercase tracking-wide">Cash Utilization</span>
+                      <span className={getTextColor(utilization)}>{utilization.toFixed(1)}%</span>
+                    </div>
+                    <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
+                      <div 
+                        className={`h-full rounded-full transition-all duration-500 ${getProgressColor(utilization)}`}
+                        style={{ width: `${Math.min(100, utilization)}%` }}
+                      />
+                    </div>
+                    <p className="text-[10px] text-gray-400 text-right mt-1 font-semibold">
+                      Last Updated: {formatDate(fund.updated_at)}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
       )}
 
       {/* Form Modal */}
@@ -266,7 +330,9 @@ export const Funds: React.FC = () => {
                 {...register('funding_type', { required: true })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
               >
-                {FUND_TYPES.map(type => <option key={type} value={type}>{type}</option>)}
+                {Array.from(new Set(editingFund?.funding_type ? [...FUND_TYPES, editingFund.funding_type] : FUND_TYPES)).map(type => (
+                  <option key={type} value={type}>{type}</option>
+                ))}
               </select>
             </div>
 

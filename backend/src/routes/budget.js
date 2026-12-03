@@ -146,11 +146,36 @@ router.post('/bulk', authenticateToken, roleCheck(['captain', 'treasurer']), (re
 
     const createdIds = [];
     let totalAllocation = 0;
+    const fundingTotals = new Map();
+    const syncedFunds = { created: [], updated: [] };
+
+    const findFundStmt = db.prepare(`
+      SELECT id, fund_name, total_amount
+      FROM fund_status
+      WHERE (LOWER(fund_name) = LOWER(?) OR LOWER(funding_type) = LOWER(?)) AND fiscal_year = ?
+      LIMIT 1
+    `);
+    const insertFundStmt = db.prepare(`
+      INSERT INTO fund_status (fund_name, total_amount, available_amount, used_amount, funding_type, fiscal_year, updated_by)
+      VALUES (?, ?, ?, 0, ?, ?, ?)
+    `);
+    const touchFundStmt = db.prepare(`
+      UPDATE fund_status SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+    `);
 
     const bulkTx = db.transaction((rows) => {
       for (const row of rows) {
         const amt = parseFloat(row.allocated_amount);
         totalAllocation += amt;
+        const sourceLabel = (row.funding_source && String(row.funding_source).trim()) || 'General Fund';
+        const sourceKey = sourceLabel.toLowerCase();
+        const existingGroup = fundingTotals.get(sourceKey);
+        if (existingGroup) {
+          existingGroup.amount += amt;
+        } else {
+          fundingTotals.set(sourceKey, { label: sourceLabel, amount: amt });
+        }
+
         // Force all checklist items to checked: false on creation
         let checklist = parseChecklist(row.required_documents, true);
         if (checklist.length === 0) {
@@ -162,13 +187,25 @@ router.post('/bulk', authenticateToken, roleCheck(['captain', 'treasurer']), (re
           row.department,
           row.category,
           amt,
-          (row.funding_source && String(row.funding_source).trim()) || 'General Fund',
+          sourceLabel,
           yearNum,
           row.description ? String(row.description).trim() : '',
           JSON.stringify(checklist),
           req.user.id
         );
         createdIds.push(result.lastInsertRowid);
+      }
+
+      // Automatically create or update matching Fund Status accounts per funding_source + aip_year
+      for (const { label, amount } of fundingTotals.values()) {
+        const existingFund = findFundStmt.get(label, label, yearNum);
+        if (!existingFund) {
+          insertFundStmt.run(label, amount, amount, label, yearNum, req.user.id);
+          syncedFunds.created.push(label);
+        } else {
+          touchFundStmt.run(req.user.id, existingFund.id);
+          syncedFunds.updated.push(existingFund.fund_name);
+        }
       }
     });
 
@@ -179,15 +216,16 @@ router.post('/bulk', authenticateToken, roleCheck(['captain', 'treasurer']), (re
       'BUDGET_BULK_CREATE',
       'budget_items',
       createdIds[0] || null,
-      `Created FY ${yearNum} AIP with ${items.length} projects (Total: ₱${totalAllocation.toLocaleString()}) - all checklist items unchecked`,
+      `Created FY ${yearNum} AIP with ${items.length} projects (Total: ₱${totalAllocation.toLocaleString()}) - Fund Status synced (${syncedFunds.created.length} created, ${syncedFunds.updated.length} matched)`,
       req.ip
     );
 
     res.status(201).json({
-      message: `Saved FY ${yearNum} AIP with ${items.length} project(s). All required document checklist items start unchecked (Pending Documents).`,
+      message: `Saved FY ${yearNum} AIP with ${items.length} project(s) and synced Fund Status (${syncedFunds.created.length} fund account(s) created, ${syncedFunds.updated.length} updated). All required document checklist items start unchecked (Pending Documents).`,
       count: createdIds.length,
       ids: createdIds,
-      totalAllocation
+      totalAllocation,
+      syncedFunds
     });
   } catch (err) {
     console.error(err);

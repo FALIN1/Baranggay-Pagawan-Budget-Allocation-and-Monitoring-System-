@@ -4,7 +4,7 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 
-// GET /api/funds - list all funds
+// GET /api/funds - list all funds with AIP Allocated vs Unallocated Balance metrics
 router.get('/', authenticateToken, (req, res) => {
   const { year } = req.query;
   try {
@@ -16,7 +16,32 @@ router.get('/', authenticateToken, (req, res) => {
     }
     query += ' ORDER BY f.fiscal_year DESC, f.id DESC';
     const funds = db.prepare(query).all(...params);
-    res.json(funds);
+
+    const aipAggStmt = db.prepare(`
+      SELECT
+        COALESCE(SUM(allocated_amount), 0) AS aip_allocated,
+        COUNT(id) AS aip_project_count
+      FROM budget_items
+      WHERE aip_year = ?
+        AND status != 'cancelled'
+        AND (LOWER(funding_source) = LOWER(?) OR LOWER(funding_source) = LOWER(?))
+    `);
+
+    const enrichedFunds = funds.map(fund => {
+      const agg = aipAggStmt.get(fund.fiscal_year, fund.fund_name, fund.funding_type || fund.fund_name);
+      const aipAllocated = agg ? Number(agg.aip_allocated) : 0;
+      const aipProjectCount = agg ? Number(agg.aip_project_count) : 0;
+      const unallocatedBalance = Number(fund.total_amount) - aipAllocated;
+      return {
+        ...fund,
+        aip_allocated: aipAllocated,
+        aip_project_count: aipProjectCount,
+        unallocated_balance: unallocatedBalance,
+        is_over_allocated: unallocatedBalance < 0
+      };
+    });
+
+    res.json(enrichedFunds);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving funds.' });
