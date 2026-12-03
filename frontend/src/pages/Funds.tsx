@@ -1,11 +1,21 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import Modal from '../components/Modal';
-import { Plus, Edit2, Trash2, ShieldAlert, AlertTriangle } from 'lucide-react';
+import {
+  Plus,
+  Edit2,
+  Trash2,
+  ShieldAlert,
+  AlertTriangle,
+  Calendar,
+  ArrowLeft,
+  ChevronRight,
+  FolderOpen
+} from 'lucide-react';
 
 const FUND_TYPES = [
   'General Fund',
@@ -27,12 +37,24 @@ type EnrichedFund = Omit<FundStatus, 'funding_type'> & {
   is_over_allocated?: boolean;
 };
 
+interface YearBoxSummary {
+  year: number;
+  funds: EnrichedFund[];
+  totalFundAmount: number;
+  totalAvailable: number;
+  totalUsed: number;
+  totalAipAllocated: number;
+  totalAipProjects: number;
+  totalUnallocated: number;
+  hasOverAllocation: boolean;
+}
+
 export const Funds: React.FC = () => {
   const { user } = useAuth();
-  const [funds, setFunds] = useState<EnrichedFund[]>([]);
+  const [allFunds, setAllFunds] = useState<EnrichedFund[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Filters
+  // Selected Fiscal Year Box ('' = show separated Fiscal Year Boxes; e.g. '2025' = show only FY 2025 funds)
   const [selectedYear, setSelectedYear] = useState('');
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
 
@@ -57,10 +79,10 @@ export const Funds: React.FC = () => {
     setLoading(true);
     try {
       const [res, yrsRes] = await Promise.all([
-        api.get(`/funds?year=${selectedYear}`),
+        api.get('/funds'),
         api.get('/dashboard/years').catch(() => ({ data: [] }))
       ]);
-      setFunds(res.data);
+      setAllFunds(res.data);
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
       }
@@ -73,7 +95,48 @@ export const Funds: React.FC = () => {
 
   useEffect(() => {
     fetchFunds();
-  }, [selectedYear]);
+  }, []);
+
+  // Group all funds cleanly by Fiscal Year (descending)
+  const yearBoxes: YearBoxSummary[] = useMemo(() => {
+    const map = new Map<number, EnrichedFund[]>();
+    for (const f of allFunds) {
+      const yr = Number(f.fiscal_year) || new Date().getFullYear();
+      if (!map.has(yr)) map.set(yr, []);
+      map.get(yr)!.push(f);
+    }
+
+    return Array.from(map.entries())
+      .sort((a, b) => b[0] - a[0])
+      .map(([year, yearFunds]) => {
+        const totalFundAmount = yearFunds.reduce((s, f) => s + Number(f.total_amount || 0), 0);
+        const totalAvailable = yearFunds.reduce((s, f) => s + Number(f.available_amount || 0), 0);
+        const totalUsed = yearFunds.reduce((s, f) => s + Number(f.used_amount || 0), 0);
+        const totalAipAllocated = yearFunds.reduce((s, f) => s + Number(f.aip_allocated || 0), 0);
+        const totalAipProjects = yearFunds.reduce((s, f) => s + Number(f.aip_project_count || 0), 0);
+        const totalUnallocated = totalFundAmount - totalAipAllocated;
+        const hasOverAllocation = yearFunds.some(f => Boolean(f.is_over_allocated) || (f.unallocated_balance ?? 0) < 0);
+
+        return {
+          year,
+          funds: yearFunds,
+          totalFundAmount,
+          totalAvailable,
+          totalUsed,
+          totalAipAllocated,
+          totalAipProjects,
+          totalUnallocated,
+          hasOverAllocation
+        };
+      });
+  }, [allFunds]);
+
+  const activeYearNumber = selectedYear ? parseInt(selectedYear, 10) : null;
+
+  const visibleFunds = useMemo(() => {
+    if (!activeYearNumber) return [];
+    return allFunds.filter(f => Number(f.fiscal_year) === activeYearNumber);
+  }, [allFunds, activeYearNumber]);
 
   const handleAddClick = () => {
     setEditingFund(null);
@@ -82,7 +145,7 @@ export const Funds: React.FC = () => {
       funding_type: 'General Fund',
       total_amount: 0,
       available_amount: 0,
-      fiscal_year: parseInt(selectedYear, 10) || new Date().getFullYear()
+      fiscal_year: activeYearNumber || new Date().getFullYear()
     });
     setIsModalOpen(true);
   };
@@ -103,6 +166,9 @@ export const Funds: React.FC = () => {
         await api.put(`/funds/${editingFund.id}`, data);
       } else {
         await api.post('/funds', data);
+      }
+      if (data.fiscal_year) {
+        setSelectedYear(String(data.fiscal_year));
       }
       setIsModalOpen(false);
       fetchFunds();
@@ -126,11 +192,11 @@ export const Funds: React.FC = () => {
   const getProgressColor = (percent: number) => {
     if (percent < 70) return 'bg-green-600';
     if (percent <= 90) return 'bg-yellow-500';
-    return 'bg-red-655 bg-red-600 animate-pulse';
+    return 'bg-red-600 animate-pulse';
   };
 
   const getTextColor = (percent: number) => {
-    if (percent < 70) return 'text-green-655 text-green-700';
+    if (percent < 70) return 'text-green-700';
     if (percent <= 90) return 'text-yellow-600';
     return 'text-red-600 font-bold';
   };
@@ -145,25 +211,35 @@ export const Funds: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <datalist id="funds-year-options">
+        {availableYears.map(yr => <option key={yr} value={yr} />)}
+      </datalist>
+
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Fund Status & Ledger Accounts</h1>
-          <p className="text-xs sm:text-sm text-gray-500">Monitor cash balances, IRA funding types, and budget utilization rates.</p>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">
+            {activeYearNumber
+              ? `FY ${activeYearNumber} — Fund Status & Ledger Accounts`
+              : 'Fund Status & Ledger Accounts (By Fiscal Year)'}
+          </h1>
+          <p className="text-xs sm:text-sm text-gray-500">
+            {activeYearNumber
+              ? `Viewing only fund accounts and AIP allocations for Fiscal Year ${activeYearNumber}.`
+              : 'Select a Fiscal Year box below to open and manage its Fund Status & Ledger Accounts.'}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-          <datalist id="funds-year-options">
-            {availableYears.map(yr => <option key={yr} value={yr} />)}
-          </datalist>
-          <input
-            type="number"
-            list="funds-year-options"
-            placeholder="All Fiscal Years"
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(e.target.value)}
-            className="px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white font-medium text-gray-700 shadow-sm focus:outline-none flex-1 sm:w-44"
-          />
+          {activeYearNumber !== null && (
+            <button
+              onClick={() => setSelectedYear('')}
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white border border-gray-300 text-gray-700 text-xs font-bold rounded-lg hover:bg-gray-50 transition-colors focus:outline-none shadow-sm min-h-[38px]"
+            >
+              <ArrowLeft size={15} />
+              <span>All Fiscal Years</span>
+            </button>
+          )}
 
           {isAdmin && (
             <button
@@ -177,131 +253,236 @@ export const Funds: React.FC = () => {
         </div>
       </div>
 
-      {funds.length === 0 ? (
-        <div className="bg-white p-8 sm:p-12 text-center rounded-xl border border-gray-250 flex flex-col items-center">
-          <ShieldAlert className="w-12 h-12 text-gray-350 mb-3" />
-          <p className="font-bold text-gray-600">No Fund Accounts Found</p>
-          <p className="text-xs text-gray-400 mt-1">
-            Create a fund account or save a Full Year AIP in Budget Management to auto-generate matching funds.
-          </p>
-        </div>
+      {/* VIEW 1: SEPARATED FISCAL YEAR BOXES */}
+      {activeYearNumber === null ? (
+        yearBoxes.length === 0 ? (
+          <div className="bg-white p-8 sm:p-12 text-center rounded-xl border border-gray-250 flex flex-col items-center">
+            <ShieldAlert className="w-12 h-12 text-gray-350 mb-3" />
+            <p className="font-bold text-gray-600">No Fiscal Year Funds Found</p>
+            <p className="text-xs text-gray-400 mt-1">
+              Save a Full Year AIP in Budget Management or create a Fund Account to organize funds by Fiscal Year.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+            {yearBoxes.map((box) => (
+              <button
+                key={box.year}
+                type="button"
+                onClick={() => setSelectedYear(String(box.year))}
+                className={`text-left bg-white rounded-2xl shadow-sm border p-5 flex flex-col justify-between hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-brand-primary ${
+                  box.hasOverAllocation ? 'border-red-300 ring-1 ring-red-200' : 'border-gray-200 hover:border-brand-primary'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-4">
+                    <div className="flex items-center gap-3">
+                      <div className="p-2.5 rounded-xl bg-emerald-50 text-brand-primary">
+                        <Calendar size={22} />
+                      </div>
+                      <div>
+                        <h2 className="text-lg font-extrabold text-gray-850">Fiscal Year {box.year}</h2>
+                        <p className="text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+                          {box.funds.length} {box.funds.length === 1 ? 'Fund Account' : 'Fund Accounts'} • {box.totalAipProjects} AIP {box.totalAipProjects === 1 ? 'Project' : 'Projects'}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight size={20} className="text-gray-400 flex-shrink-0" />
+                  </div>
+
+                  <div className="space-y-2 text-xs border-t border-gray-100 pt-3">
+                    <div className="flex justify-between">
+                      <span className="text-gray-500 font-semibold uppercase">Total Fund Allocation</span>
+                      <span className="font-bold text-gray-900">{formatCurrency(box.totalFundAmount)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500 font-semibold uppercase">Available Cash</span>
+                      <span className="font-bold text-brand-primary">{formatCurrency(box.totalAvailable)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500 font-semibold uppercase">AIP Allocated</span>
+                      <span className="font-bold text-gray-800">{formatCurrency(box.totalAipAllocated)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-gray-500 font-semibold uppercase">Unallocated Balance</span>
+                      <span className={`font-extrabold ${box.totalUnallocated < 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                        {formatCurrency(box.totalUnallocated)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between">
+                  {box.hasOverAllocation ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-extrabold uppercase">
+                      <AlertTriangle size={11} />
+                      Over-Allocated Fund
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase">
+                      <FolderOpen size={11} />
+                      FY {box.year} AIP Ready
+                    </span>
+                  )}
+                  <span className="text-xs font-bold text-brand-primary">Open Year →</span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )
       ) : (
-        <>
-          {funds.some(f => f.is_over_allocated) && (
-            <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 flex items-start gap-3 shadow-sm">
-              <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-              <div className="text-xs sm:text-sm">
-                <p className="font-bold">AIP Over-Allocation Warning</p>
-                <p className="text-xs text-red-700 mt-0.5">
-                  One or more funds have AIP project allocations exceeding the total available fund balance for that Fiscal Year. Review the highlighted cards below.
-                </p>
-              </div>
+        /* VIEW 2: FUND ACCOUNTS FOR THE CLICKED FISCAL YEAR ONLY */
+        <div className="space-y-5">
+          {/* Quick Year Switcher Pills */}
+          {yearBoxes.length > 1 && (
+            <div className="flex flex-wrap items-center gap-2 bg-white p-3 rounded-xl border border-gray-200 shadow-sm">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400 mr-1">
+                Switch Fiscal Year:
+              </span>
+              {yearBoxes.map(b => (
+                <button
+                  key={b.year}
+                  type="button"
+                  onClick={() => setSelectedYear(String(b.year))}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    b.year === activeYearNumber
+                      ? 'bg-brand-primary text-white shadow-sm'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  FY {b.year} ({b.funds.length})
+                </button>
+              ))}
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
-            {funds.map((fund) => {
-              const utilization = fund.total_amount > 0 ? (fund.used_amount / fund.total_amount) * 100 : 0;
-              const aipAllocated = fund.aip_allocated ?? 0;
-              const unallocated = fund.unallocated_balance ?? (fund.total_amount - aipAllocated);
-              const isOver = Boolean(fund.is_over_allocated || unallocated < 0);
-
-              return (
-                <div 
-                  key={fund.id}
-                  className={`bg-white rounded-xl shadow-sm border p-5 flex flex-col justify-between hover:shadow-md transition-shadow relative overflow-hidden ${
-                    isOver ? 'border-red-300 ring-1 ring-red-200' : 'border-gray-200'
-                  }`}
-                >
-                  {/* Badge for Fund Type */}
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <h3 className="font-bold text-gray-800 text-base leading-snug">{fund.fund_name}</h3>
-                      <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider mt-0.5">
-                        FY {fund.fiscal_year} • {fund.funding_type}
-                      </span>
-                    </div>
-                    {isAdmin && (
-                      <div className="flex items-center gap-1">
-                        <button 
-                          onClick={() => handleEditClick(fund)} 
-                          className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-brand-primary transition-colors focus:outline-none"
-                        >
-                          <Edit2 size={13} />
-                        </button>
-                        <button 
-                          onClick={() => setDeleteConfirmId(fund.id)} 
-                          className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-red-650 transition-colors focus:outline-none"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Ledger balances */}
-                  <div className="space-y-2.5 mb-4">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-gray-400 font-semibold uppercase">Total Fund Allocation</span>
-                      <span className="font-bold text-gray-800">{formatCurrency(fund.total_amount)}</span>
-                    </div>
-                    
-                    <div className="flex justify-between text-xs">
-                      <span className="text-gray-400 font-semibold uppercase">Available Cash Balance</span>
-                      <span className="font-bold text-brand-primary">{formatCurrency(fund.available_amount)}</span>
-                    </div>
-
-                    <div className="flex justify-between text-xs">
-                      <span className="text-gray-400 font-semibold uppercase">Disbursed / Used</span>
-                      <span className="font-bold text-red-600">{formatCurrency(fund.used_amount)}</span>
-                    </div>
-
-                    {/* AIP Allocated vs Unallocated Balance */}
-                    <div className={`mt-2 pt-2.5 border-t space-y-2 rounded-lg p-2.5 ${
-                      isOver ? 'bg-red-50 border-red-200' : 'bg-emerald-50/50 border-emerald-100'
-                    }`}>
-                      <div className="flex justify-between text-xs">
-                        <span className="text-gray-600 font-bold uppercase">
-                          AIP Allocated ({fund.aip_project_count ?? 0} {(fund.aip_project_count ?? 0) === 1 ? 'project' : 'projects'})
-                        </span>
-                        <span className="font-bold text-gray-900">{formatCurrency(aipAllocated)}</span>
-                      </div>
-                      <div className="flex justify-between text-xs items-center">
-                        <span className="text-gray-600 font-bold uppercase">Unallocated Balance</span>
-                        <span className={`font-extrabold ${isOver ? 'text-red-700' : 'text-emerald-700'}`}>
-                          {formatCurrency(unallocated)}
-                        </span>
-                      </div>
-                      {isOver && (
-                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-700 pt-1">
-                          <AlertTriangle size={13} className="flex-shrink-0" />
-                          <span>Exceeds available fund by {formatCurrency(Math.abs(unallocated))}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Progress bar utilization */}
-                  <div className="space-y-1.5 pt-3 border-t border-gray-100">
-                    <div className="flex justify-between text-[11px] font-bold">
-                      <span className="text-gray-500 uppercase tracking-wide">Cash Utilization</span>
-                      <span className={getTextColor(utilization)}>{utilization.toFixed(1)}%</span>
-                    </div>
-                    <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                      <div 
-                        className={`h-full rounded-full transition-all duration-500 ${getProgressColor(utilization)}`}
-                        style={{ width: `${Math.min(100, utilization)}%` }}
-                      />
-                    </div>
-                    <p className="text-[10px] text-gray-400 text-right mt-1 font-semibold">
-                      Last Updated: {formatDate(fund.updated_at)}
+          {visibleFunds.length === 0 ? (
+            <div className="bg-white p-8 sm:p-12 text-center rounded-xl border border-gray-250 flex flex-col items-center">
+              <ShieldAlert className="w-12 h-12 text-gray-350 mb-3" />
+              <p className="font-bold text-gray-600">No Fund Accounts for FY {activeYearNumber}</p>
+              <p className="text-xs text-gray-400 mt-1">
+                Create a Fund Account for FY {activeYearNumber} or return to All Fiscal Years.
+              </p>
+            </div>
+          ) : (
+            <>
+              {visibleFunds.some(f => f.is_over_allocated) && (
+                <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-800 flex items-start gap-3 shadow-sm">
+                  <AlertTriangle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+                  <div className="text-xs sm:text-sm">
+                    <p className="font-bold">FY {activeYearNumber} AIP Over-Allocation Warning</p>
+                    <p className="text-xs text-red-700 mt-0.5">
+                      One or more funds in FY {activeYearNumber} have AIP project allocations exceeding the total available fund balance. Review the highlighted cards below.
                     </p>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        </>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+                {visibleFunds.map((fund) => {
+                  const utilization = fund.total_amount > 0 ? (fund.used_amount / fund.total_amount) * 100 : 0;
+                  const aipAllocated = fund.aip_allocated ?? 0;
+                  const unallocated = fund.unallocated_balance ?? (fund.total_amount - aipAllocated);
+                  const isOver = Boolean(fund.is_over_allocated || unallocated < 0);
+
+                  return (
+                    <div
+                      key={fund.id}
+                      className={`bg-white rounded-xl shadow-sm border p-5 flex flex-col justify-between hover:shadow-md transition-shadow relative overflow-hidden ${
+                        isOver ? 'border-red-300 ring-1 ring-red-200' : 'border-gray-200'
+                      }`}
+                    >
+                      {/* Badge for Fund Type */}
+                      <div className="flex justify-between items-start mb-4">
+                        <div>
+                          <h3 className="font-bold text-gray-800 text-base leading-snug">{fund.fund_name}</h3>
+                          <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider mt-0.5">
+                            FY {fund.fiscal_year} • {fund.funding_type}
+                          </span>
+                        </div>
+                        {isAdmin && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleEditClick(fund)}
+                              className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-brand-primary transition-colors focus:outline-none"
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            <button
+                              onClick={() => setDeleteConfirmId(fund.id)}
+                              className="p-1 hover:bg-gray-100 rounded text-gray-500 hover:text-red-650 transition-colors focus:outline-none"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Ledger balances */}
+                      <div className="space-y-2.5 mb-4">
+                        <div className="flex justify-between text-xs">
+                          <span className="text-gray-400 font-semibold uppercase">Total Fund Allocation</span>
+                          <span className="font-bold text-gray-800">{formatCurrency(fund.total_amount)}</span>
+                        </div>
+
+                        <div className="flex justify-between text-xs">
+                          <span className="text-gray-400 font-semibold uppercase">Available Cash Balance</span>
+                          <span className="font-bold text-brand-primary">{formatCurrency(fund.available_amount)}</span>
+                        </div>
+
+                        <div className="flex justify-between text-xs">
+                          <span className="text-gray-400 font-semibold uppercase">Disbursed / Used</span>
+                          <span className="font-bold text-red-600">{formatCurrency(fund.used_amount)}</span>
+                        </div>
+
+                        {/* AIP Allocated vs Unallocated Balance */}
+                        <div className={`mt-2 pt-2.5 border-t space-y-2 rounded-lg p-2.5 ${
+                          isOver ? 'bg-red-50 border-red-200' : 'bg-emerald-50/50 border-emerald-100'
+                        }`}>
+                          <div className="flex justify-between text-xs">
+                            <span className="text-gray-600 font-bold uppercase">
+                              AIP Allocated ({fund.aip_project_count ?? 0} {(fund.aip_project_count ?? 0) === 1 ? 'project' : 'projects'})
+                            </span>
+                            <span className="font-bold text-gray-900">{formatCurrency(aipAllocated)}</span>
+                          </div>
+                          <div className="flex justify-between text-xs items-center">
+                            <span className="text-gray-600 font-bold uppercase">Unallocated Balance</span>
+                            <span className={`font-extrabold ${isOver ? 'text-red-700' : 'text-emerald-700'}`}>
+                              {formatCurrency(unallocated)}
+                            </span>
+                          </div>
+                          {isOver && (
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-red-700 pt-1">
+                              <AlertTriangle size={13} className="flex-shrink-0" />
+                              <span>Exceeds available fund by {formatCurrency(Math.abs(unallocated))}</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Progress bar utilization */}
+                      <div className="space-y-1.5 pt-3 border-t border-gray-100">
+                        <div className="flex justify-between text-[11px] font-bold">
+                          <span className="text-gray-500 uppercase tracking-wide">Cash Utilization</span>
+                          <span className={getTextColor(utilization)}>{utilization.toFixed(1)}%</span>
+                        </div>
+                        <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-500 ${getProgressColor(utilization)}`}
+                            style={{ width: `${Math.min(100, utilization)}%` }}
+                          />
+                        </div>
+                        <p className="text-[10px] text-gray-400 text-right mt-1 font-semibold">
+                          Last Updated: {formatDate(fund.updated_at)}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {/* Form Modal */}
@@ -317,7 +498,7 @@ export const Funds: React.FC = () => {
             <input
               type="text"
               {...register('fund_name', { required: 'Fund name is required' })}
-              placeholder="Ex. IRA General Allotment 2025"
+              placeholder="Ex. General Fund"
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
             />
             {errors.fund_name && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.fund_name.message}</p>}

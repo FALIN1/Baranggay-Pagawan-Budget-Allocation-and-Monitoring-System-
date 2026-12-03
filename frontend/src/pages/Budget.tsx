@@ -575,13 +575,15 @@ export const Budget: React.FC = () => {
     }
   };
 
-  // Summary Metrics
+  // Summary Metrics (AIP Planning only — used money is tracked in Expenditures)
   const summary = budgetItems.reduce((acc, item) => {
     acc.allocated += item.allocated_amount;
-    acc.used += item.used_amount;
-    acc.remaining += (item.allocated_amount - item.used_amount);
+    acc.totalProjects += 1;
+    if (['planned', 'ongoing', 'completed'].includes(item.status)) {
+      acc.prioritized += 1;
+    }
     return acc;
-  }, { allocated: 0, used: 0, remaining: 0 });
+  }, { allocated: 0, totalProjects: 0, prioritized: 0 });
 
   const bulkTotal = bulkRows.reduce((sum, r) => {
     const val = parseFloat(r.allocated_amount);
@@ -595,17 +597,11 @@ export const Budget: React.FC = () => {
       { label: 'Department', key: 'department' },
       { label: 'Category', key: 'category' },
       { label: 'Allocated Amount', key: 'allocated_amount' },
-      { label: 'Used Amount', key: 'used_amount' },
-      { label: 'Remaining', key: 'remaining' },
       { label: 'Status', key: 'status' },
       { label: 'Funding Source', key: 'funding_source' },
       { label: 'AIP Year', key: 'aip_year' }
     ];
-    const dataForExport = budgetItems.map(item => ({
-      ...item,
-      remaining: item.allocated_amount - item.used_amount
-    }));
-    exportToCSV(dataForExport, csvHeaders, 'Barangay_Pagawan_AIP_Budget');
+    exportToCSV(budgetItems, csvHeaders, 'Barangay_Pagawan_AIP_Budget');
   };
 
   const handlePDFExport = () => {
@@ -670,20 +666,9 @@ export const Budget: React.FC = () => {
     { header: 'Category', accessor: 'category', render: (row: BudgetItem) => (
       <span className="text-xs font-semibold text-gray-500">{row.category}</span>
     )},
-    { header: 'Allocated', accessor: 'allocated_amount', render: (row: BudgetItem) => (
+    { header: 'Allocated Budget', accessor: 'allocated_amount', render: (row: BudgetItem) => (
       <span className="font-semibold text-brand-primary">{formatCurrency(row.allocated_amount)}</span>
     )},
-    { header: 'Used', accessor: 'used_amount', render: (row: BudgetItem) => (
-      <span className="font-semibold text-red-600">{formatCurrency(row.used_amount)}</span>
-    )},
-    { header: 'Remaining', render: (row: BudgetItem) => {
-      const remaining = row.allocated_amount - row.used_amount;
-      return (
-        <span className={`font-semibold ${remaining <= 0 ? 'text-red-700' : 'text-gray-700'}`}>
-          {formatCurrency(remaining)}
-        </span>
-      );
-    }},
     { header: 'Status', accessor: 'status', render: renderStatusCell },
     { header: 'Funding Source', accessor: 'funding_source' },
     {
@@ -792,16 +777,16 @@ export const Budget: React.FC = () => {
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Allocated Budget</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Allocated Budget (AIP)</span>
           <span className="text-lg sm:text-xl font-bold text-brand-secondary mt-1">{formatCurrency(summary.allocated)}</span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Budget Used</span>
-          <span className="text-lg sm:text-xl font-bold text-red-600 mt-1">{formatCurrency(summary.used)}</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total AIP Projects</span>
+          <span className="text-lg sm:text-xl font-bold text-gray-800 mt-1">{summary.totalProjects}</span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Remaining Balance</span>
-          <span className="text-lg sm:text-xl font-bold text-brand-primary mt-1">{formatCurrency(summary.remaining)}</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Prioritized (Planned &amp; Ready)</span>
+          <span className="text-lg sm:text-xl font-bold text-brand-primary mt-1">{summary.prioritized}</span>
         </div>
       </div>
 

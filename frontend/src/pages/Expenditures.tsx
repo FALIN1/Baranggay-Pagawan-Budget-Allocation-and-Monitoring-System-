@@ -258,6 +258,34 @@ export const Expenditures: React.FC = () => {
         </div>
       </div>
 
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Used / Disbursed (Approved)</span>
+          <span className="text-lg sm:text-xl font-bold text-red-600 mt-1">
+            {formatCurrency(
+              expenditures
+                .filter(e => e.status === 'approved')
+                .reduce((sum, e) => sum + e.amount, 0)
+            )}
+          </span>
+        </div>
+        <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Captain Approval</span>
+          <span className="text-lg sm:text-xl font-bold text-amber-600 mt-1">
+            {formatCurrency(
+              expenditures
+                .filter(e => e.status === 'pending')
+                .reduce((sum, e) => sum + e.amount, 0)
+            )}
+          </span>
+        </div>
+        <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Expenditure Vouchers</span>
+          <span className="text-lg sm:text-xl font-bold text-brand-secondary mt-1">{expenditures.length}</span>
+        </div>
+      </div>
+
       {/* Filters bar */}
       <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <div className="flex flex-col">
