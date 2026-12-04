@@ -213,7 +213,7 @@ export const Dashboard: React.FC = () => {
                 className="flex items-center gap-2 px-4 py-2.5 bg-slate-700 text-white text-xs font-bold rounded-lg hover:bg-slate-850 transition-colors"
               >
                 <FileSpreadsheet size={16} />
-                <span>Create Annual/Quarterly Report</span>
+                <span>Create Report</span>
               </button>
             </>
           )}

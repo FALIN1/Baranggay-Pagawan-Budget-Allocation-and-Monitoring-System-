@@ -267,6 +267,16 @@ router.post('/:id/checklist', authenticateToken, roleCheck(['captain', 'treasure
         return res.status(404).json({ message: 'Checklist item not found.' });
       }
       const nextChecked = checked !== undefined ? Boolean(checked) : !checklist[idx].checked;
+      const attachedFile = db.prepare(
+        'SELECT id FROM documents WHERE budget_item_id = ? AND LOWER(requirement_label) = LOWER(?) LIMIT 1'
+      ).get(item.id, checklist[idx].label);
+
+      if (nextChecked && !attachedFile) {
+        return res.status(400).json({
+          message: `Cannot check "${checklist[idx].label}" until a supporting document file is attached to it.`
+        });
+      }
+
       checklist[idx] = { ...checklist[idx], checked: nextChecked };
     } else if (action === 'remove') {
       if (checklist.length <= 1) {

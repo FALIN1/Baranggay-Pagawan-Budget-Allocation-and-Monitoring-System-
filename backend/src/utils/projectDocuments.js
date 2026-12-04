@@ -76,13 +76,13 @@ function getProjectDocSummary(budgetItem) {
     };
   }
 
-  // Merge physical file presence with manual checklist checkmarks
+  // Checklist item can only be checked when a physical supporting document file is attached
   const hydratedChecklist = checklist.map(item => {
     const targetLower = item.label.toLowerCase();
     const attached = attachedDocs.find(
       d => d.requirement_label && d.requirement_label.trim().toLowerCase() === targetLower
     );
-    const isChecked = Boolean(item.checked || attached);
+    const isChecked = Boolean(attached);
     return {
       label: item.label,
       checked: isChecked,

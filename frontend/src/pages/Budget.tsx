@@ -6,9 +6,6 @@ import { BudgetItem } from '../types';
 import { formatCurrency, formatBytes, formatDate } from '../utils/formatters';
 import {
   parseOfficialAIPFile,
-  parsePastedAIPText,
-  downloadOfficialAIPTemplate,
-  STANDARD_PAGAWAN_AIP_TEMPLATE,
   ParsedAIPItem
 } from '../utils/aipImporter';
 import Table from '../components/Table';
@@ -28,9 +25,7 @@ import {
   FileText,
   Square,
   ArrowUpCircle,
-  FileSpreadsheet,
-  ClipboardPaste,
-  Wand2
+  FileSpreadsheet
 } from 'lucide-react';
 
 const DEPARTMENTS = [
@@ -114,8 +109,6 @@ export const Budget: React.FC = () => {
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [bulkImportInfo, setBulkImportInfo] = useState<string | null>(null);
-  const [showPasteBox, setShowPasteBox] = useState(false);
-  const [pasteText, setPasteText] = useState('');
 
   // Required Docs Checklist & Supporting Files Modal states
   const [docProject, setDocProject] = useState<BudgetItem | null>(null);
@@ -202,8 +195,6 @@ export const Budget: React.FC = () => {
     setBulkCustomDoc('');
     setBulkError(null);
     setBulkImportInfo(null);
-    setShowPasteBox(false);
-    setPasteText('');
     setBulkRows([
       createEmptyBulkRow(defaultDocs),
       createEmptyBulkRow(defaultDocs),
@@ -237,7 +228,7 @@ export const Budget: React.FC = () => {
       const result = await parseOfficialAIPFile(file);
       if (result.items.length === 0) {
         setBulkError(
-          'No valid AIP project rows were found in that file. Make sure it follows the official 12-column AIP layout (or download the Excel template).'
+          'No valid AIP project rows were found in that file. Make sure it follows the official 12-column AIP layout.'
         );
         return;
       }
@@ -251,37 +242,6 @@ export const Budget: React.FC = () => {
     } catch (err: any) {
       setBulkError(err?.message || 'Failed to read spreadsheet file.');
     }
-  };
-
-  const handleParsePastedAIP = () => {
-    setBulkError(null);
-    setBulkImportInfo(null);
-    if (!pasteText.trim()) {
-      setBulkError('Please paste rows copied from your Excel or Google Sheets AIP table first.');
-      return;
-    }
-    const result = parsePastedAIPText(pasteText);
-    if (result.items.length === 0) {
-      setBulkError('Could not detect any project rows with amounts in the pasted text.');
-      return;
-    }
-    if (result.detectedYear) {
-      setBulkYear(result.detectedYear);
-    }
-    setBulkRows(mapParsedItemsToBulkRows(result.items));
-    setShowPasteBox(false);
-    setPasteText('');
-    setBulkImportInfo(
-      `Loaded ${result.items.length} project(s) from pasted table${result.detectedYear ? ` (detected FY ${result.detectedYear})` : ''}.`
-    );
-  };
-
-  const handleLoadStandardTemplate = () => {
-    setBulkError(null);
-    setBulkRows(mapParsedItemsToBulkRows(STANDARD_PAGAWAN_AIP_TEMPLATE));
-    setBulkImportInfo(
-      `Loaded all ${STANDARD_PAGAWAN_AIP_TEMPLATE.length} official Barangay Pagawan AIP line items for FY ${bulkYear || 2025}. Adjust any amounts if needed, then click Save Full FY AIP.`
-    );
   };
 
   const toggleBulkDefaultDoc = (docName: string) => {
@@ -844,92 +804,26 @@ export const Budget: React.FC = () => {
             </div>
           )}
 
-          {/* Automated Official AIP Import Bar */}
-          <div className="bg-emerald-50/60 p-3.5 rounded-xl border border-emerald-200 space-y-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-extrabold text-brand-secondary uppercase tracking-wider">
-                  Quick Auto-Fill (Official Barangay AIP Format)
-                </p>
-                <p className="text-[11px] text-gray-600">
-                  Import your 12-column AIP Excel/CSV file, paste copied rows from Excel, or load the standard 46-item Barangay Pagawan AIP template in 1 click.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3 py-2 bg-brand-primary hover:bg-brand-primary/95 text-white rounded-lg text-xs font-bold cursor-pointer shadow-sm">
-                  <FileSpreadsheet size={14} />
-                  <span>Import Excel / CSV</span>
-                  <input
-                    type="file"
-                    accept=".xlsx,.xls,.csv"
-                    className="hidden"
-                    onChange={handleImportAIPFile}
-                  />
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() => setShowPasteBox(p => !p)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-gray-50 text-gray-800 border border-gray-300 rounded-lg text-xs font-bold shadow-sm"
-                >
-                  <ClipboardPaste size={14} />
-                  <span>Paste from Excel</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleLoadStandardTemplate}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-brand-secondary hover:bg-brand-secondary/95 text-white rounded-lg text-xs font-bold shadow-sm"
-                >
-                  <Wand2 size={14} />
-                  <span>Load Pagawan AIP (46 Items)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => downloadOfficialAIPTemplate(bulkYear || 2025)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-gray-50 text-brand-primary border border-emerald-300 rounded-lg text-xs font-bold"
-                  title="Download 12-column official AIP Excel template"
-                >
-                  <Download size={14} />
-                  <span>Excel Template</span>
-                </button>
-              </div>
+          {/* Import Excel / CSV Bar */}
+          <div className="bg-emerald-50/60 p-3.5 rounded-xl border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-brand-secondary uppercase tracking-wider">
+                Import AIP Spreadsheet
+              </p>
+              <p className="text-[11px] text-gray-600">
+                Upload an Excel (`.xlsx`, `.xls`) or `.csv` AIP file to populate the project rows automatically.
+              </p>
             </div>
-
-            {showPasteBox && (
-              <div className="bg-white p-3 rounded-lg border border-emerald-200 space-y-2">
-                <p className="text-[11px] font-semibold text-gray-600">
-                  Copy rows directly from your official 12-column AIP Excel/Google Sheet (`Ctrl+C`) and paste below (`Ctrl+V`):
-                </p>
-                <textarea
-                  rows={4}
-                  value={pasteText}
-                  onChange={(e) => setPasteText(e.target.value)}
-                  placeholder="Paste Excel / spreadsheet rows here..."
-                  className="w-full p-2 border border-gray-300 rounded-lg text-xs font-mono focus:outline-none focus:ring-1 focus:ring-brand-primary"
-                />
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowPasteBox(false);
-                      setPasteText('');
-                    }}
-                    className="px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-bold text-gray-700"
-                  >
-                    Close
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleParsePastedAIP}
-                    className="px-3 py-1.5 bg-brand-primary text-white rounded-lg text-xs font-bold"
-                  >
-                    Parse &amp; Fill Rows
-                  </button>
-                </div>
-              </div>
-            )}
+            <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-brand-primary hover:bg-brand-primary/95 text-white rounded-lg text-xs font-bold cursor-pointer shadow-sm">
+              <FileSpreadsheet size={14} />
+              <span>Import Excel / CSV</span>
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={handleImportAIPFile}
+              />
+            </label>
           </div>
 
           {/* Top Batch Controls */}
@@ -1279,13 +1173,14 @@ export const Budget: React.FC = () => {
                           item.checked ? 'bg-emerald-50/50 border-emerald-200' : 'bg-amber-50/40 border-amber-200'
                         }`}
                       >
-                        <label className="flex items-start gap-3 cursor-pointer flex-1 select-none">
+                        <label className={`flex items-start gap-3 flex-1 select-none ${matchedDoc ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
                           <input
                             type="checkbox"
                             checked={item.checked}
-                            disabled={checklistBusy}
+                            disabled={checklistBusy || !matchedDoc}
+                            title={!matchedDoc ? 'Attach a supporting file first before checking' : 'Checked (supporting file attached)'}
                             onChange={(e) => handleToggleChecklistItem(item.label, e.target.checked)}
-                            className="mt-0.5 w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary cursor-pointer"
+                            className="mt-0.5 w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary disabled:opacity-50 disabled:cursor-not-allowed"
                           />
                           <div>
                             <p className={`text-xs font-bold ${item.checked ? 'text-emerald-900' : 'text-gray-850'}`}>
@@ -1295,13 +1190,9 @@ export const Budget: React.FC = () => {
                               <p className="text-[11px] text-emerald-700 font-medium">
                                 File attached ({formatBytes(matchedDoc.file_size)}) • {formatDate(matchedDoc.created_at)}
                               </p>
-                            ) : item.checked ? (
-                              <p className="text-[11px] text-emerald-700 font-medium">
-                                Marked complete / verified
-                              </p>
                             ) : (
                               <p className="text-[11px] text-amber-700 font-medium">
-                                Pending — check box or upload file to complete
+                                File required — attach a supporting file to check this item
                               </p>
                             )}
                           </div>
