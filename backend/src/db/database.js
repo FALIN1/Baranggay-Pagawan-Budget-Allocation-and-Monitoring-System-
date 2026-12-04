@@ -3,6 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
 require('dotenv').config();
+const { UN_SDGS } = require('../utils/sdgConstants');
 
 const dbPath = process.env.DB_PATH || path.join(__dirname, '../../data/barangay.db');
 
@@ -162,12 +163,36 @@ function initDatabase() {
       ip_address TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
+    -- Sustainable Development Goals (UN 17 SDGs)
+    CREATE TABLE IF NOT EXISTS sdgs (
+      id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 17),
+      number INTEGER UNIQUE NOT NULL CHECK(number BETWEEN 1 AND 17),
+      name TEXT NOT NULL,
+      color TEXT NOT NULL,
+      icon TEXT NOT NULL
+    );
+
+    -- Project to SDG junction table (many-to-many, prevents duplicates)
+    CREATE TABLE IF NOT EXISTS project_sdgs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      budget_item_id INTEGER NOT NULL REFERENCES budget_items(id) ON DELETE CASCADE,
+      sdg_id INTEGER NOT NULL REFERENCES sdgs(id) ON DELETE CASCADE,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(budget_item_id, sdg_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_project_sdgs_budget ON project_sdgs(budget_item_id);
+    CREATE INDEX IF NOT EXISTS idx_project_sdgs_sdg ON project_sdgs(sdg_id);
   `);
 
   console.log('Database tables verified/created successfully.');
 
   // Run safe incremental migrations for existing databases
   migrateSchema();
+
+  // Seed canonical 17 UN SDGs
+  seedSDGs();
 
   // Seed default admin accounts
   seedAdmins();
@@ -239,6 +264,25 @@ function migrateSchema() {
   if (!docCols.includes('requirement_label')) {
     db.exec('ALTER TABLE documents ADD COLUMN requirement_label TEXT');
   }
+}
+
+function seedSDGs() {
+  const upsertStmt = db.prepare(`
+    INSERT INTO sdgs (id, number, name, color, icon)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      number = excluded.number,
+      name = excluded.name,
+      color = excluded.color,
+      icon = excluded.icon
+  `);
+
+  const seedTx = db.transaction((items) => {
+    for (const sdg of items) {
+      upsertStmt.run(sdg.id, sdg.number, sdg.name, sdg.color, sdg.icon);
+    }
+  });
+  seedTx(UN_SDGS);
 }
 
 function seedAdmins() {

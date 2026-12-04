@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
+const { getSdgDashboardSummary } = require('../utils/sdgs');
 
 // GET /api/dashboard/stats - summary cards
 router.get('/stats', authenticateToken, (req, res) => {
@@ -107,11 +108,23 @@ router.get('/charts', authenticateToken, (req, res) => {
       monthlyComparison: monthlyData,
       budgetByDepartment: deptBudgetData,
       expenditureBreakdown: deptExpData,
-      recentActivity: combined
+      recentActivity: combined,
+      sdgBreakdown: getSdgDashboardSummary(currentYear)
     });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving chart data.' });
+  }
+});
+
+// GET /api/dashboard/sdg-summary - SDG project & budget statistics for dashboard & resident portal
+router.get('/sdg-summary', authenticateToken, (req, res) => {
+  try {
+    const summary = getSdgDashboardSummary(req.query.year || null);
+    res.json(summary);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error retrieving SDG dashboard summary.' });
   }
 });
 

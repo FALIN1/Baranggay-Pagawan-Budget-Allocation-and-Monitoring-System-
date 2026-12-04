@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { BudgetItem } from '../types';
 import { formatCurrency, formatBytes, formatDate } from '../utils/formatters';
 import {
   parseOfficialAIPFile,
   ParsedAIPItem
 } from '../utils/aipImporter';
+import { UN_SDGS, BudgetItemWithSDGs } from '../utils/sdgs';
+import { SDGBadges, SDGPicker, ProjectDetailsModal } from '../components/SDGComponents';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -25,7 +27,9 @@ import {
   FileText,
   Square,
   ArrowUpCircle,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Eye,
+  Target
 } from 'lucide-react';
 
 const DEPARTMENTS = [
@@ -64,6 +68,7 @@ interface BulkRow {
   description: string;
   required_documents: string[];
   newDocInput: string;
+  sdg_ids: number[];
 }
 
 function createEmptyBulkRow(defaultDocs: string[]): BulkRow {
@@ -76,13 +81,15 @@ function createEmptyBulkRow(defaultDocs: string[]): BulkRow {
     funding_source: 'General Fund',
     description: '',
     required_documents: [...defaultDocs],
-    newDocInput: ''
+    newDocInput: '',
+    sdg_ids: []
   };
 }
 
 export const Budget: React.FC = () => {
   const { user } = useAuth();
-  const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
+  const [searchParams] = useSearchParams();
+  const [budgetItems, setBudgetItems] = useState<BudgetItemWithSDGs[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -90,13 +97,16 @@ export const Budget: React.FC = () => {
   // Filters
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [yearFilter, setYearFilter] = useState('');
+  const [yearFilter, setYearFilter] = useState(() => searchParams.get('year') || '');
+  const [sdgFilter, setSdgFilter] = useState(() => searchParams.get('sdg_id') || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
 
-  // Edit Item Modal states (no single-item creation)
-  const [editingItem, setEditingItem] = useState<BudgetItem | null>(null);
+  // Project Details & Edit Item Modal states (no single-item creation)
+  const [viewingItem, setViewingItem] = useState<BudgetItemWithSDGs | null>(null);
+  const [editingItem, setEditingItem] = useState<BudgetItemWithSDGs | null>(null);
   const [editReqDocs, setEditReqDocs] = useState<string[]>([]);
+  const [editSdgIds, setEditSdgIds] = useState<number[]>([]);
   const [customEditDoc, setCustomEditDoc] = useState('');
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
 
@@ -109,9 +119,10 @@ export const Budget: React.FC = () => {
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [bulkImportInfo, setBulkImportInfo] = useState<string | null>(null);
+  const [sdgModalRowId, setSdgModalRowId] = useState<string | null>(null);
 
   // Required Docs Checklist & Supporting Files Modal states
-  const [docProject, setDocProject] = useState<BudgetItem | null>(null);
+  const [docProject, setDocProject] = useState<BudgetItemWithSDGs | null>(null);
   const [newChecklistLabel, setNewChecklistLabel] = useState('');
   const [checklistBusy, setChecklistBusy] = useState(false);
   const [docUploadingSlot, setDocUploadingSlot] = useState<string | null>(null);
@@ -145,12 +156,12 @@ export const Budget: React.FC = () => {
     }
   };
 
-  const fetchBudgetItems = async (): Promise<BudgetItem[]> => {
+  const fetchBudgetItems = async (): Promise<BudgetItemWithSDGs[]> => {
     setLoading(true);
     setError(null);
     try {
       const res = await api.get(
-        `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&search=${encodeURIComponent(searchQuery)}`
+        `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&sdg_id=${encodeURIComponent(sdgFilter)}&search=${encodeURIComponent(searchQuery)}`
       );
       setBudgetItems(res.data);
       fetchAvailableYears();
@@ -164,16 +175,28 @@ export const Budget: React.FC = () => {
   };
 
   useEffect(() => {
+    const paramSdg = searchParams.get('sdg_id') || '';
+    const paramYear = searchParams.get('year') || '';
+    if (paramSdg && paramSdg !== sdgFilter) setSdgFilter(paramSdg);
+    if (paramYear && paramYear !== yearFilter) setYearFilter(paramYear);
+  }, [searchParams]);
+
+  useEffect(() => {
     fetchBudgetItems();
-  }, [deptFilter, statusFilter, yearFilter, searchQuery]);
+  }, [deptFilter, statusFilter, yearFilter, sdgFilter, searchQuery]);
 
   // Open Edit modal (existing project only)
-  const handleEditClick = (item: BudgetItem) => {
+  const handleEditClick = (item: BudgetItemWithSDGs) => {
     setEditingItem(item);
     setEditReqDocs(
       item.required_documents && item.required_documents.length > 0
         ? item.required_documents
         : []
+    );
+    setEditSdgIds(
+      item.sdg_ids && item.sdg_ids.length > 0
+        ? item.sdg_ids
+        : (item.sdgs ? item.sdgs.map(s => s.id) : [])
     );
     setCustomEditDoc('');
     setValue('title', item.title);
@@ -213,7 +236,8 @@ export const Budget: React.FC = () => {
       funding_source: item.funding_source || 'General Fund',
       description: item.description || '',
       required_documents: [...bulkDefaultDocs],
-      newDocInput: ''
+      newDocInput: '',
+      sdg_ids: []
     }));
   };
 
@@ -350,7 +374,8 @@ export const Budget: React.FC = () => {
           // All checklist items start unchecked (checked: false)
           required_documents: (r.required_documents.length > 0 ? r.required_documents : ['Supporting Document']).map(
             label => ({ label, checked: false })
-          )
+          ),
+          sdg_ids: r.sdg_ids
         }))
       };
 
@@ -378,7 +403,8 @@ export const Budget: React.FC = () => {
     try {
       await api.put(`/budget/${editingItem.id}`, {
         ...data,
-        required_documents: editReqDocs
+        required_documents: editReqDocs,
+        sdg_ids: editSdgIds
       });
       setEditingItem(null);
       fetchBudgetItems();
@@ -401,7 +427,7 @@ export const Budget: React.FC = () => {
   };
 
   // Required Docs Checklist Modal actions
-  const openDocsModal = (item: BudgetItem) => {
+  const openDocsModal = (item: BudgetItemWithSDGs) => {
     setDocProject(item);
     setNewChecklistLabel('');
     setDocModalError(null);
@@ -549,7 +575,7 @@ export const Budget: React.FC = () => {
     return sum + (isNaN(val) ? 0 : val);
   }, 0);
 
-  const renderStatusCell = (row: BudgetItem) => {
+  const renderStatusCell = (row: BudgetItemWithSDGs) => {
     const checkedCount = row.checked_count ?? row.uploaded_count ?? 0;
     const reqCount = row.required_count ?? 0;
 
@@ -596,25 +622,51 @@ export const Budget: React.FC = () => {
 
   // Table Columns config
   const columns = [
-    { header: 'Project Title', accessor: 'title', render: (row: BudgetItem) => (
+    { header: 'Project Title', accessor: 'title', render: (row: BudgetItemWithSDGs) => (
       <div className="font-bold text-gray-850">
-        <p className="truncate max-w-[200px]" title={row.title}>{row.title}</p>
+        <button
+          type="button"
+          onClick={() => setViewingItem(row)}
+          className="text-left hover:text-brand-primary transition-colors truncate max-w-[200px] block focus:outline-none"
+          title={`View details for ${row.title}`}
+        >
+          {row.title}
+        </button>
         <span className="text-[10px] text-gray-400 font-medium block">FY {row.aip_year}</span>
       </div>
     )},
     { header: 'Department', accessor: 'department' },
-    { header: 'Category', accessor: 'category', render: (row: BudgetItem) => (
+    { header: 'Category', accessor: 'category', render: (row: BudgetItemWithSDGs) => (
       <span className="text-xs font-semibold text-gray-500">{row.category}</span>
     )},
-    { header: 'Allocated Budget', accessor: 'allocated_amount', render: (row: BudgetItem) => (
+    { header: 'Allocated Budget', accessor: 'allocated_amount', render: (row: BudgetItemWithSDGs) => (
       <span className="font-semibold text-brand-primary">{formatCurrency(row.allocated_amount)}</span>
+    )},
+    { header: 'Aligned SDGs', accessor: 'sdg_ids', render: (row: BudgetItemWithSDGs) => (
+      <div className="max-w-[180px]">
+        <SDGBadges
+          sdgIds={row.sdg_ids}
+          sdgs={row.sdgs}
+          compact
+          onSelectSdg={(id) => setSdgFilter(String(id))}
+          emptyText="Optional / None"
+        />
+      </div>
     )},
     { header: 'Status', accessor: 'status', render: renderStatusCell },
     { header: 'Funding Source', accessor: 'funding_source' },
     {
       header: 'Actions',
-      render: (row: BudgetItem) => (
+      render: (row: BudgetItemWithSDGs) => (
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setViewingItem(row)}
+            className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-lg transition-colors focus:outline-none"
+            title="View project details & aligned SDGs"
+          >
+            <Eye size={15} />
+          </button>
           {canManageProjectDocs && (
             <button
               onClick={() => openDocsModal(row)}
@@ -718,7 +770,7 @@ export const Budget: React.FC = () => {
       <datalist id="budget-year-options">
         {availableYears.map(y => <option key={y} value={y} />)}
       </datalist>
-      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
         <div className="flex flex-col">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Fiscal Year (Any Year)</label>
           <input
@@ -740,6 +792,23 @@ export const Budget: React.FC = () => {
           >
             <option value="">All Departments</option>
             {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+          </select>
+        </div>
+
+        <div className="flex flex-col">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Aligned SDG</label>
+          <select
+            value={sdgFilter}
+            onChange={(e) => setSdgFilter(e.target.value)}
+            className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary"
+          >
+            <option value="">All SDGs</option>
+            <option value="none">No SDG Aligned</option>
+            {UN_SDGS.map(sdg => (
+              <option key={sdg.id} value={String(sdg.id)}>
+                SDG {sdg.number} – {sdg.name}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -910,7 +979,7 @@ export const Budget: React.FC = () => {
                 <option key={fs} value={fs} />
               ))}
             </datalist>
-            <table className="min-w-[980px] w-full text-left border-collapse">
+            <table className="min-w-[1140px] w-full text-left border-collapse">
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-200 text-[10px] font-bold uppercase tracking-wider text-gray-500">
                   <th className="py-2.5 px-2 w-8 text-center">#</th>
@@ -919,6 +988,7 @@ export const Budget: React.FC = () => {
                   <th className="py-2.5 px-2 w-36">Category *</th>
                   <th className="py-2.5 px-2 w-32">Allocated (₱) *</th>
                   <th className="py-2.5 px-2 w-32">Funding Source</th>
+                  <th className="py-2.5 px-2 w-44">Aligned SDGs (Optional)</th>
                   <th className="py-2.5 px-2 w-60">Required Docs Checklist (Unchecked)</th>
                   <th className="py-2.5 px-2 w-36">Description</th>
                   <th className="py-2.5 px-2 w-10"></th>
@@ -979,6 +1049,21 @@ export const Budget: React.FC = () => {
                         placeholder="General Fund"
                         className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-brand-primary"
                       />
+                    </td>
+                    <td className="py-2 px-1.5">
+                      <div className="space-y-1.5">
+                        {row.sdg_ids.length > 0 && (
+                          <SDGBadges sdgIds={row.sdg_ids} compact emptyText="" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSdgModalRowId(row.localId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-300 bg-white hover:bg-emerald-50 hover:border-brand-primary text-gray-700 text-[11px] font-bold transition-colors"
+                        >
+                          <Target size={12} className="text-brand-primary" />
+                          <span>{row.sdg_ids.length > 0 ? `Edit SDGs (${row.sdg_ids.length})` : '+ Select SDGs'}</span>
+                        </button>
+                      </div>
                     </td>
                     <td className="py-2 px-1.5">
                       <div className="space-y-1.5">
@@ -1468,6 +1553,15 @@ export const Budget: React.FC = () => {
           </div>
 
           <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+              Aligned UN Sustainable Development Goals (Optional)
+            </label>
+            <div className="bg-gray-50 p-3 rounded-xl border border-gray-200">
+              <SDGPicker selectedIds={editSdgIds} onChange={setEditSdgIds} compact />
+            </div>
+          </div>
+
+          <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Project Description</label>
             <textarea
               {...register('description')}
@@ -1493,6 +1587,50 @@ export const Budget: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {/* Bulk AIP Row SDG Selector Sub-Modal */}
+      <Modal
+        isOpen={sdgModalRowId !== null}
+        onClose={() => setSdgModalRowId(null)}
+        title={`Select Aligned UN SDGs (Optional)${
+          (() => {
+            const targetRow = bulkRows.find(r => r.localId === sdgModalRowId);
+            return targetRow?.title.trim() ? ` — ${targetRow.title.trim()}` : '';
+          })()
+        }`}
+        size="lg"
+      >
+        {sdgModalRowId && (() => {
+          const targetRow = bulkRows.find(r => r.localId === sdgModalRowId);
+          if (!targetRow) return null;
+          return (
+            <div className="space-y-4">
+              <p className="text-xs text-gray-600">
+                Select one or more UN Sustainable Development Goals aligned with this project, or leave empty if there is no specific SDG alignment.
+              </p>
+              <SDGPicker
+                selectedIds={targetRow.sdg_ids}
+                onChange={(nextIds) => updateBulkRow(targetRow.localId, { sdg_ids: nextIds })}
+              />
+              <div className="flex justify-end pt-2 border-t border-gray-200">
+                <button
+                  type="button"
+                  onClick={() => setSdgModalRowId(null)}
+                  className="px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95"
+                >
+                  Done ({targetRow.sdg_ids.length} selected)
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
+
+      {/* AIP Project Details Modal (Displays Aligned SDGs) */}
+      <ProjectDetailsModal
+        project={viewingItem}
+        onClose={() => setViewingItem(null)}
+      />
 
       {/* Delete Confirmation Modal */}
       <Modal

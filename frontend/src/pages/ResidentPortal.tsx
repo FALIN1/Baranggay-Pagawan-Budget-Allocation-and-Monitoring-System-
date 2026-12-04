@@ -4,9 +4,12 @@ import { useAuth } from '../context/AuthContext';
 import { BudgetReport, Document as DocType, DashboardStats } from '../types';
 import { formatCurrency, formatDate, formatBytes } from '../utils/formatters';
 import { exportTableToPDF } from '../utils/exporters';
+import { UN_SDGS, getSdgMeta, BudgetItemWithSDGs, SDGDashboardSummary } from '../utils/sdgs';
+import { SDGBadges, ProjectDetailsModal } from '../components/SDGComponents';
 import { 
   LogOut, Wallet, TrendingUp, TrendingDown, ClipboardList, 
-  FolderOpen, Info, Download, Eye, FileText, FileSpreadsheet, Image, File
+  FolderOpen, Info, Download, Eye, FileText, FileSpreadsheet, Image, File,
+  Target, Filter, Search, X
 } from 'lucide-react';
 import { BarChart, Bar, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import Modal from '../components/Modal';
@@ -20,6 +23,12 @@ export const ResidentPortal: React.FC = () => {
   const [reports, setReports] = useState<BudgetReport[]>([]);
   const [documents, setDocuments] = useState<DocType[]>([]);
   const [chartData, setChartData] = useState<{ name: string; value: number }[]>([]);
+  const [sdgSummary, setSdgSummary] = useState<SDGDashboardSummary | null>(null);
+  const [aipProjects, setAipProjects] = useState<BudgetItemWithSDGs[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [selectedSdgFilter, setSelectedSdgFilter] = useState<string>('');
+  const [projectSearch, setProjectSearch] = useState<string>('');
+  const [showAllSdgGoals, setShowAllSdgGoals] = useState<boolean>(false);
   const [loading, setLoading] = useState(true);
 
   // Tabs: dashboard, reports, documents, about
@@ -27,23 +36,26 @@ export const ResidentPortal: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState<number>(2024);
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
 
-  // Modal
+  // Modals
   const [viewingReport, setViewingReport] = useState<BudgetReport | null>(null);
+  const [viewingProject, setViewingProject] = useState<BudgetItemWithSDGs | null>(null);
 
   const fetchPortalData = async () => {
     setLoading(true);
     try {
-      const [statsRes, reportsRes, docsRes, chartsRes, yearsRes] = await Promise.all([
+      const [statsRes, reportsRes, docsRes, chartsRes, yearsRes, sdgRes] = await Promise.all([
         api.get(`/dashboard/stats?year=${selectedYear}`),
         api.get('/reports'), // Will only return published reports for residents
         api.get('/documents'), // Will only return public docs for residents
         api.get(`/dashboard/charts?year=${selectedYear}`),
-        api.get('/dashboard/years').catch(() => ({ data: [] }))
+        api.get('/dashboard/years').catch(() => ({ data: [] })),
+        api.get(`/dashboard/sdg-summary?year=${selectedYear}`).catch(() => ({ data: null }))
       ]);
       setStats(statsRes.data);
       setReports(reportsRes.data);
       setDocuments(docsRes.data);
       setChartData(chartsRes.data.budgetByDepartment || []);
+      setSdgSummary(sdgRes.data || chartsRes.data.sdgBreakdown || null);
       if (Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
         setAvailableYears(yearsRes.data);
       }
@@ -54,9 +66,29 @@ export const ResidentPortal: React.FC = () => {
     }
   };
 
+  const fetchFilteredProjects = async () => {
+    setProjectsLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('year', String(selectedYear));
+      if (selectedSdgFilter) params.set('sdg_id', selectedSdgFilter);
+      if (projectSearch.trim()) params.set('search', projectSearch.trim());
+      const res = await api.get(`/budget?${params.toString()}`);
+      setAipProjects(res.data || []);
+    } catch (err) {
+      console.error('Failed to load AIP projects for transparency portal:', err);
+    } finally {
+      setProjectsLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchPortalData();
   }, [selectedYear]);
+
+  useEffect(() => {
+    fetchFilteredProjects();
+  }, [selectedYear, selectedSdgFilter, projectSearch]);
 
   const handleDownloadDoc = async (id: number, title: string, path: string) => {
     try {
@@ -240,6 +272,256 @@ export const ResidentPortal: React.FC = () => {
                       <Bar dataKey="value" fill="#10802E" radius={[4, 4, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+
+            {/* Public Transparency SDG Section */}
+            <div className="bg-white p-4 sm:p-6 rounded-2xl border border-gray-200 shadow-sm space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Target size={18} className="text-brand-primary" />
+                    <h3 className="text-sm sm:text-base font-bold text-gray-800">
+                      Sustainable Development Goals (SDG) Alignment — FY {selectedYear}
+                    </h3>
+                  </div>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Live project counts and allocated budgets per UN Sustainable Development Goal. Click any goal to filter projects below.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAllSdgGoals(prev => !prev)}
+                  className="self-start sm:self-auto px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 transition-colors"
+                >
+                  {showAllSdgGoals ? 'Show Active SDGs Only' : 'Show All 17 UN SDGs'}
+                </button>
+              </div>
+
+              {/* Non-double-counted overall summary */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+                    Overall Barangay AIP Budget
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold text-brand-secondary mt-0.5 block">
+                    {formatCurrency(sdgSummary?.overallTotalBudget ?? stats.totalBudget)}
+                  </span>
+                  <span className="text-[10px] text-emerald-700 font-medium block mt-0.5">
+                    Distinct total across {sdgSummary?.overallTotalProjects ?? 0} project(s) (no multi-SDG double-counting)
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+                    SDG-Aligned Projects
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold text-gray-800 mt-0.5 block">
+                    {sdgSummary?.alignedProjectsCount ?? 0} / {sdgSummary?.overallTotalProjects ?? 0} Projects
+                  </span>
+                  <span className="text-[10px] text-gray-500 font-medium block mt-0.5">
+                    Distinct aligned budget: {formatCurrency(sdgSummary?.alignedBudgetTotal ?? 0)}
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+                    UN Goals Supported
+                  </span>
+                  <span className="text-base sm:text-lg font-extrabold text-brand-primary mt-0.5 block">
+                    {sdgSummary?.activeSdgsCount ?? 0} of 17 SDGs
+                  </span>
+                  <span className="text-[10px] text-gray-500 font-medium block mt-0.5">
+                    Calculated from saved FY {selectedYear} AIP projects
+                  </span>
+                </div>
+              </div>
+
+              {/* SDG Breakdown Grid */}
+              {(() => {
+                const allSdgRows = sdgSummary?.sdgs || UN_SDGS.map(s => ({
+                  id: s.id,
+                  number: s.number,
+                  name: s.name,
+                  color: s.color,
+                  icon: s.iconKey,
+                  project_count: 0,
+                  total_budget: 0,
+                  approved_budget: 0
+                }));
+                const visibleRows = showAllSdgGoals
+                  ? allSdgRows
+                  : allSdgRows.filter(r => r.project_count > 0);
+
+                if (visibleRows.length === 0) {
+                  return (
+                    <div className="p-6 text-center rounded-xl border border-dashed border-gray-300 bg-gray-50 text-xs text-gray-500">
+                      No projects in FY {selectedYear} are aligned to an SDG yet. Click &ldquo;Show All 17 UN SDGs&rdquo; above to inspect all goals.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {visibleRows.map(row => {
+                      const meta = getSdgMeta(row.id);
+                      const Icon = meta?.icon || Target;
+                      const badgeTextColor = meta?.textColor || '#FFFFFF';
+                      const isActive = selectedSdgFilter === String(row.id);
+
+                      return (
+                        <button
+                          key={row.id}
+                          type="button"
+                          onClick={() => setSelectedSdgFilter(isActive ? '' : String(row.id))}
+                          className={`p-3.5 rounded-xl border text-left transition-all flex items-start gap-3 focus:outline-none ${
+                            isActive
+                              ? 'border-brand-primary bg-emerald-50/70 ring-2 ring-brand-primary/30 shadow-sm'
+                              : row.project_count > 0
+                                ? 'border-gray-200 bg-white hover:border-brand-primary/60 hover:shadow-xs'
+                                : 'border-gray-150 bg-gray-50/60 opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <span
+                            style={{ backgroundColor: row.color, color: badgeTextColor }}
+                            className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 shadow-xs"
+                          >
+                            <Icon size={20} />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
+                                SDG {row.number}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                row.project_count > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-100 text-gray-500'
+                              }`}>
+                                {row.project_count} {row.project_count === 1 ? 'Project' : 'Projects'}
+                              </span>
+                            </div>
+                            <p className="text-xs font-bold text-gray-800 leading-snug mt-0.5 truncate" title={row.name}>
+                              {row.name}
+                            </p>
+                            <p className="text-xs font-extrabold text-brand-primary mt-1.5">
+                              {formatCurrency(row.total_budget)}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Filterable Transparency AIP Projects Table */}
+            <div className="bg-white p-4 sm:p-6 rounded-2xl border border-gray-200 shadow-sm space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-gray-800">
+                    Barangay AIP Projects — FY {selectedYear}
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Browse approved and planned barangay programs and filter them by Sustainable Development Goal.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="relative">
+                    <Filter size={13} className="absolute left-2.5 top-2.5 text-gray-400" />
+                    <select
+                      value={selectedSdgFilter}
+                      onChange={(e) => setSelectedSdgFilter(e.target.value)}
+                      className="pl-8 pr-3 py-2 border border-gray-300 rounded-lg text-xs font-semibold bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                    >
+                      <option value="">Filter: All SDGs</option>
+                      <option value="none">No SDG Aligned</option>
+                      {UN_SDGS.map(sdg => (
+                        <option key={sdg.id} value={String(sdg.id)}>
+                          SDG {sdg.number} – {sdg.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="relative">
+                    <Search size={13} className="absolute left-2.5 top-2.5 text-gray-400" />
+                    <input
+                      type="text"
+                      value={projectSearch}
+                      onChange={(e) => setProjectSearch(e.target.value)}
+                      placeholder="Search projects..."
+                      className="pl-8 pr-3 py-2 border border-gray-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                    />
+                  </div>
+
+                  {selectedSdgFilter && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSdgFilter('')}
+                      className="inline-flex items-center justify-center gap-1 px-2.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg text-xs font-bold"
+                    >
+                      <X size={13} />
+                      <span>Clear SDG</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {projectsLoading ? (
+                <div className="py-10 text-center text-xs text-gray-500">Loading AIP projects...</div>
+              ) : aipProjects.length === 0 ? (
+                <div className="py-10 text-center rounded-xl border border-dashed border-gray-200 bg-gray-50 text-xs text-gray-500">
+                  No AIP projects match the current filter in FY {selectedYear}.
+                </div>
+              ) : (
+                <div className="overflow-x-auto scroll-touch">
+                  <table className="w-full min-w-[700px] text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-gray-200 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                        <th className="py-2.5 px-2">Project</th>
+                        <th className="py-2.5 px-2">Department</th>
+                        <th className="py-2.5 px-2">Category</th>
+                        <th className="py-2.5 px-2">Aligned SDGs</th>
+                        <th className="py-2.5 px-2 text-right">Allocated Budget</th>
+                        <th className="py-2.5 px-2 text-center">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {aipProjects.map(proj => (
+                        <tr key={proj.id} className="hover:bg-gray-50/70">
+                          <td className="py-3 px-2 font-bold text-gray-850">
+                            {proj.title}
+                          </td>
+                          <td className="py-3 px-2 text-gray-600">{proj.department}</td>
+                          <td className="py-3 px-2 text-gray-500 font-semibold">{proj.category}</td>
+                          <td className="py-3 px-2">
+                            <SDGBadges
+                              sdgIds={proj.sdg_ids}
+                              sdgs={proj.sdgs}
+                              compact
+                              onSelectSdg={(id) => setSelectedSdgFilter(String(id))}
+                              emptyText="None specified"
+                            />
+                          </td>
+                          <td className="py-3 px-2 text-right font-bold text-brand-primary">
+                            {formatCurrency(proj.allocated_amount)}
+                          </td>
+                          <td className="py-3 px-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => setViewingProject(proj)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-brand-primary text-brand-primary hover:bg-emerald-50 rounded-lg text-[11px] font-bold transition-colors"
+                            >
+                              <Eye size={13} />
+                              <span>View</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
@@ -486,6 +768,12 @@ export const ResidentPortal: React.FC = () => {
           </div>
         )}
       </Modal>
+
+      {/* Project Details Modal with Aligned SDGs */}
+      <ProjectDetailsModal
+        project={viewingProject}
+        onClose={() => setViewingProject(null)}
+      />
 
       {/* Footer */}
       <footer className="bg-emerald-950 text-emerald-400 text-center py-4 text-xs font-medium border-t border-emerald-900 mt-auto">

@@ -40,6 +40,7 @@ const reportRoutes = require('./routes/reports');
 const dashboardRoutes = require('./routes/dashboard');
 const notificationRoutes = require('./routes/notifications');
 const auditRoutes = require('./routes/audit');
+const sdgRoutes = require('./routes/sdgs');
 
 // Route Registration
 app.use('/api/auth', authRoutes);
@@ -53,6 +54,7 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/audit', auditRoutes);
+app.use('/api/sdgs', sdgRoutes);
 
 // Multer global error handler
 app.use((err, req, res, next) => {

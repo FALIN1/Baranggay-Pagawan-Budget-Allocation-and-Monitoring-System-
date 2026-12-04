@@ -9,10 +9,15 @@ const {
   getProjectDocSummary,
   syncBudgetItemDocumentStatus
 } = require('../utils/projectDocuments');
+const {
+  validateSdgIds,
+  replaceProjectSdgs,
+  attachSdgsToProjects
+} = require('../utils/sdgs');
 
 // GET /api/budget - list all budget items, prioritized so planned/complete-document projects appear at the top
 router.get('/', authenticateToken, (req, res) => {
-  const { department, status, year, search } = req.query;
+  const { department, status, year, search, sdg_id } = req.query;
 
   try {
     let query = 'SELECT b.*, u.full_name AS created_by_name FROM budget_items b LEFT JOIN users u ON b.created_by = u.id WHERE 1=1';
@@ -34,6 +39,19 @@ router.get('/', authenticateToken, (req, res) => {
       query += ' AND (b.title LIKE ? OR b.description LIKE ? OR b.funding_source LIKE ?)';
       params.push(`%${search}%`, `%${search}%`, `%${search}%`);
     }
+    if (sdg_id !== undefined && String(sdg_id).trim() !== '') {
+      const sdgStr = String(sdg_id).trim().toLowerCase();
+      if (sdgStr === 'none') {
+        query += ' AND NOT EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = b.id)';
+      } else {
+        const checkSdg = validateSdgIds([sdgStr]);
+        if (!checkSdg.valid || checkSdg.ids.length !== 1) {
+          return res.status(400).json({ message: 'Invalid sdg_id filter parameter. Must be 1 through 17 or "none".' });
+        }
+        query += ' AND EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = b.id AND ps.sdg_id = ?)';
+        params.push(checkSdg.ids[0]);
+      }
+    }
 
     query += `
       ORDER BY
@@ -51,7 +69,7 @@ router.get('/', authenticateToken, (req, res) => {
 
     const items = db.prepare(query).all(...params);
 
-    const enriched = items.map(item => {
+    const enriched = attachSdgsToProjects(items).map(item => {
       const docSummary = getProjectDocSummary(item);
       return {
         ...item,
@@ -89,6 +107,25 @@ router.get('/summary', authenticateToken, (req, res) => {
   }
 });
 
+// GET /api/budget/:id - retrieve a single AIP project with doc checklist and aligned SDGs
+router.get('/:id', authenticateToken, (req, res) => {
+  try {
+    const item = db.prepare('SELECT b.*, u.full_name AS created_by_name FROM budget_items b LEFT JOIN users u ON b.created_by = u.id WHERE b.id = ?').get(req.params.id);
+    if (!item) {
+      return res.status(404).json({ message: 'Budget item not found.' });
+    }
+    const [withSdgs] = attachSdgsToProjects([item]);
+    const summary = getProjectDocSummary(withSdgs);
+    res.json({
+      ...withSdgs,
+      ...summary
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error retrieving budget item.' });
+  }
+});
+
 // GET /api/budget/:id/documents - get supporting document checklist & uploads for a project
 router.get('/:id/documents', authenticateToken, (req, res) => {
   try {
@@ -96,14 +133,138 @@ router.get('/:id/documents', authenticateToken, (req, res) => {
     if (!item) {
       return res.status(404).json({ message: 'Budget item not found.' });
     }
-    const summary = getProjectDocSummary(item);
+    const [withSdgs] = attachSdgsToProjects([item]);
+    const summary = getProjectDocSummary(withSdgs);
     res.json({
-      project: item,
+      project: withSdgs,
       ...summary
     });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving project supporting documents.' });
+  }
+});
+
+// Helper to build normalized checklist and sync Fund Status for newly inserted project(s)
+function insertBudgetItemsWithSync(rows, yearNum, userId) {
+  const insertStmt = db.prepare(`
+    INSERT INTO budget_items (
+      title, department, category, allocated_amount, used_amount, status,
+      funding_source, aip_year, description, required_documents, created_by
+    )
+    VALUES (?, ?, ?, ?, 0, 'pending_documents', ?, ?, ?, ?, ?)
+  `);
+  const findFundStmt = db.prepare(`
+    SELECT id, fund_name, total_amount
+    FROM fund_status
+    WHERE (LOWER(fund_name) = LOWER(?) OR LOWER(funding_type) = LOWER(?)) AND fiscal_year = ?
+    LIMIT 1
+  `);
+  const insertFundStmt = db.prepare(`
+    INSERT INTO fund_status (fund_name, total_amount, available_amount, used_amount, funding_type, fiscal_year, updated_by)
+    VALUES (?, ?, ?, 0, ?, ?, ?)
+  `);
+  const touchFundStmt = db.prepare(`
+    UPDATE fund_status SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+  `);
+
+  const createdIds = [];
+  let totalAllocation = 0;
+  const fundingTotals = new Map();
+  const syncedFunds = { created: [], updated: [] };
+
+  const tx = db.transaction((entries) => {
+    for (const row of entries) {
+      const amt = parseFloat(row.allocated_amount);
+      totalAllocation += amt;
+      const sourceLabel = (row.funding_source && String(row.funding_source).trim()) || 'General Fund';
+      const sourceKey = sourceLabel.toLowerCase();
+      const existingGroup = fundingTotals.get(sourceKey);
+      if (existingGroup) {
+        existingGroup.amount += amt;
+      } else {
+        fundingTotals.set(sourceKey, { label: sourceLabel, amount: amt });
+      }
+
+      let checklist = parseChecklist(row.required_documents, true);
+      if (checklist.length === 0) {
+        checklist = DEFAULT_REQUIRED_DOCUMENTS.map(label => ({ label, checked: false }));
+      }
+
+      const result = insertStmt.run(
+        String(row.title).trim(),
+        row.department,
+        row.category,
+        amt,
+        sourceLabel,
+        yearNum,
+        row.description ? String(row.description).trim() : '',
+        JSON.stringify(checklist),
+        userId
+      );
+      const newId = result.lastInsertRowid;
+      createdIds.push(newId);
+
+      if (row._validatedSdgIds && row._validatedSdgIds.length > 0) {
+        replaceProjectSdgs(newId, row._validatedSdgIds);
+      }
+    }
+
+    for (const { label, amount } of fundingTotals.values()) {
+      const existingFund = findFundStmt.get(label, label, yearNum);
+      if (!existingFund) {
+        insertFundStmt.run(label, amount, amount, label, yearNum, userId);
+        syncedFunds.created.push(label);
+      } else {
+        touchFundStmt.run(userId, existingFund.id);
+        syncedFunds.updated.push(existingFund.fund_name);
+      }
+    }
+  });
+
+  tx(rows);
+  return { createdIds, totalAllocation, syncedFunds };
+}
+
+// POST /api/budget - create a single AIP project (captain/treasurer)
+router.post('/', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
+  const { title, department, category, allocated_amount, funding_source, aip_year, description, required_documents, sdg_ids } = req.body;
+  const yearNum = parseInt(aip_year, 10);
+  if (!yearNum || isNaN(yearNum)) {
+    return res.status(400).json({ message: 'Valid Fiscal Year (AIP Year) is required.' });
+  }
+  if (!title || !String(title).trim()) {
+    return res.status(400).json({ message: 'Project title is required.' });
+  }
+  if (!department || !category) {
+    return res.status(400).json({ message: 'Department and category are required.' });
+  }
+  const amt = parseFloat(allocated_amount);
+  if (isNaN(amt) || amt <= 0) {
+    return res.status(400).json({ message: 'Allocated amount must be greater than 0.' });
+  }
+
+  const sdgValidation = validateSdgIds(sdg_ids);
+  if (!sdgValidation.valid) {
+    return res.status(400).json({ message: sdgValidation.error });
+  }
+
+  try {
+    const { createdIds } = insertBudgetItemsWithSync(
+      [{ title, department, category, allocated_amount: amt, funding_source, description, required_documents, _validatedSdgIds: sdgValidation.ids }],
+      yearNum,
+      req.user.id
+    );
+    const newId = createdIds[0];
+    logAudit(req.user.id, 'BUDGET_CREATE', 'budget_items', newId, `Created AIP project: ${String(title).trim()} (FY ${yearNum})`, req.ip);
+    res.status(201).json({
+      message: 'AIP project created successfully.',
+      id: newId,
+      sdg_ids: sdgValidation.ids
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error creating AIP project.' });
   }
 });
 
@@ -121,6 +282,7 @@ router.post('/bulk', authenticateToken, roleCheck(['captain', 'treasurer']), (re
     return res.status(400).json({ message: 'Please include at least one project in the Annual Investment Program.' });
   }
 
+  const normalizedItems = [];
   for (let i = 0; i < items.length; i++) {
     const row = items[i];
     if (!row.title || !String(row.title).trim()) {
@@ -133,83 +295,15 @@ router.post('/bulk', authenticateToken, roleCheck(['captain', 'treasurer']), (re
     if (isNaN(amt) || amt <= 0) {
       return res.status(400).json({ message: `Row ${i + 1}: Allocated amount must be greater than 0.` });
     }
+    const sdgCheck = validateSdgIds(row.sdg_ids);
+    if (!sdgCheck.valid) {
+      return res.status(400).json({ message: `Row ${i + 1}: ${sdgCheck.error}` });
+    }
+    normalizedItems.push({ ...row, _validatedSdgIds: sdgCheck.ids });
   }
 
   try {
-    const insertStmt = db.prepare(`
-      INSERT INTO budget_items (
-        title, department, category, allocated_amount, used_amount, status,
-        funding_source, aip_year, description, required_documents, created_by
-      )
-      VALUES (?, ?, ?, ?, 0, 'pending_documents', ?, ?, ?, ?, ?)
-    `);
-
-    const createdIds = [];
-    let totalAllocation = 0;
-    const fundingTotals = new Map();
-    const syncedFunds = { created: [], updated: [] };
-
-    const findFundStmt = db.prepare(`
-      SELECT id, fund_name, total_amount
-      FROM fund_status
-      WHERE (LOWER(fund_name) = LOWER(?) OR LOWER(funding_type) = LOWER(?)) AND fiscal_year = ?
-      LIMIT 1
-    `);
-    const insertFundStmt = db.prepare(`
-      INSERT INTO fund_status (fund_name, total_amount, available_amount, used_amount, funding_type, fiscal_year, updated_by)
-      VALUES (?, ?, ?, 0, ?, ?, ?)
-    `);
-    const touchFundStmt = db.prepare(`
-      UPDATE fund_status SET updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-    `);
-
-    const bulkTx = db.transaction((rows) => {
-      for (const row of rows) {
-        const amt = parseFloat(row.allocated_amount);
-        totalAllocation += amt;
-        const sourceLabel = (row.funding_source && String(row.funding_source).trim()) || 'General Fund';
-        const sourceKey = sourceLabel.toLowerCase();
-        const existingGroup = fundingTotals.get(sourceKey);
-        if (existingGroup) {
-          existingGroup.amount += amt;
-        } else {
-          fundingTotals.set(sourceKey, { label: sourceLabel, amount: amt });
-        }
-
-        // Force all checklist items to checked: false on creation
-        let checklist = parseChecklist(row.required_documents, true);
-        if (checklist.length === 0) {
-          checklist = DEFAULT_REQUIRED_DOCUMENTS.map(label => ({ label, checked: false }));
-        }
-
-        const result = insertStmt.run(
-          String(row.title).trim(),
-          row.department,
-          row.category,
-          amt,
-          sourceLabel,
-          yearNum,
-          row.description ? String(row.description).trim() : '',
-          JSON.stringify(checklist),
-          req.user.id
-        );
-        createdIds.push(result.lastInsertRowid);
-      }
-
-      // Automatically create or update matching Fund Status accounts per funding_source + aip_year
-      for (const { label, amount } of fundingTotals.values()) {
-        const existingFund = findFundStmt.get(label, label, yearNum);
-        if (!existingFund) {
-          insertFundStmt.run(label, amount, amount, label, yearNum, req.user.id);
-          syncedFunds.created.push(label);
-        } else {
-          touchFundStmt.run(req.user.id, existingFund.id);
-          syncedFunds.updated.push(existingFund.fund_name);
-        }
-      }
-    });
-
-    bulkTx(items);
+    const { createdIds, totalAllocation, syncedFunds } = insertBudgetItemsWithSync(normalizedItems, yearNum, req.user.id);
 
     logAudit(
       req.user.id,
@@ -311,12 +405,49 @@ router.post('/:id/checklist', authenticateToken, roleCheck(['captain', 'treasure
   }
 });
 
+// PUT /api/budget/:id/sdgs - replace SDG alignments for a budget item (treasurer/captain only)
+router.put('/:id/sdgs', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
+  const sdgValidation = validateSdgIds(req.body?.sdg_ids ?? []);
+  if (!sdgValidation.valid) {
+    return res.status(400).json({ message: sdgValidation.error });
+  }
+
+  try {
+    const item = db.prepare('SELECT id, title FROM budget_items WHERE id = ?').get(req.params.id);
+    if (!item) {
+      return res.status(404).json({ message: 'Budget item not found.' });
+    }
+
+    db.transaction(() => {
+      replaceProjectSdgs(item.id, sdgValidation.ids);
+      db.prepare('UPDATE budget_items SET updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(item.id);
+    })();
+
+    const [updated] = attachSdgsToProjects([item]);
+    logAudit(req.user.id, 'BUDGET_SDG_UPDATE', 'project_sdgs', item.id, `Updated SDG alignments for "${item.title}": [${sdgValidation.ids.join(', ')}]`, req.ip);
+
+    res.json({
+      message: 'Project SDG alignments updated successfully.',
+      sdgs: updated.sdgs,
+      sdg_ids: updated.sdg_ids
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error updating project SDG alignments.' });
+  }
+});
+
 // PUT /api/budget/:id - update budget item (treasurer/captain only)
 router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
   const {
     title, department, category, allocated_amount, used_amount,
-    status, funding_source, aip_year, description, required_documents
+    status, funding_source, aip_year, description, required_documents, sdg_ids
   } = req.body;
+
+  const sdgValidation = validateSdgIds(sdg_ids);
+  if (!sdgValidation.valid) {
+    return res.status(400).json({ message: sdgValidation.error });
+  }
 
   try {
     const item = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(req.params.id);
@@ -359,19 +490,25 @@ router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req,
       WHERE id = ?
     `);
 
-    stmt.run(
-      title || item.title,
-      department || item.department,
-      category || item.category,
-      allocated_amount !== undefined ? allocated_amount : item.allocated_amount,
-      used_amount !== undefined ? used_amount : item.used_amount,
-      requestedStatus,
-      funding_source || item.funding_source,
-      aip_year !== undefined ? parseInt(aip_year, 10) : item.aip_year,
-      description !== undefined ? description : item.description,
-      JSON.stringify(nextChecklist),
-      req.params.id
-    );
+    db.transaction(() => {
+      stmt.run(
+        title || item.title,
+        department || item.department,
+        category || item.category,
+        allocated_amount !== undefined ? allocated_amount : item.allocated_amount,
+        used_amount !== undefined ? used_amount : item.used_amount,
+        requestedStatus,
+        funding_source || item.funding_source,
+        aip_year !== undefined ? parseInt(aip_year, 10) : item.aip_year,
+        description !== undefined ? description : item.description,
+        JSON.stringify(nextChecklist),
+        req.params.id
+      );
+
+      if (sdgValidation.provided) {
+        replaceProjectSdgs(req.params.id, sdgValidation.ids);
+      }
+    })();
 
     syncBudgetItemDocumentStatus(req.params.id);
 
