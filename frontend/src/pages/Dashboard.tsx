@@ -12,7 +12,9 @@ import {
   Wallet, TrendingUp, TrendingDown, DollarSign, 
   Clock, FolderKanban, Plus, FileSpreadsheet, UserCog, ArrowUpRight, Target
 } from 'lucide-react';
-import { getSdgMeta, SDGDashboardSummary } from '../utils/sdgs';
+import Modal from '../components/Modal';
+import Badge from '../components/Badge';
+import { UN_SDGS, getSdgMeta, SDGDashboardSummary, SDGSummaryRow, BudgetItemWithSDGs } from '../utils/sdgs';
 
 const COLORS = ['#10802E', '#274C0A', '#1E40AF', '#854D0E', '#9D174D', '#15803D', '#4338CA'];
 
@@ -22,9 +24,18 @@ export const Dashboard: React.FC = () => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [charts, setCharts] = useState<DashboardCharts | null>(null);
   const [sdgSummary, setSdgSummary] = useState<SDGDashboardSummary | null>(null);
+  const [sdgYear, setSdgYear] = useState<string>('2024');
+  const [sdgLoading, setSdgLoading] = useState(false);
+  const [selectedSdg, setSelectedSdg] = useState<SDGSummaryRow | null>(null);
+  const [sdgProjects, setSdgProjects] = useState<BudgetItemWithSDGs[]>([]);
+  const [sdgProjectsLoading, setSdgProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedYear, setSelectedYear] = useState(2024);
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+
+  useEffect(() => {
+    setSdgYear(String(selectedYear));
+  }, [selectedYear]);
 
   useEffect(() => {
     const fetchDashboardData = async () => {
@@ -50,6 +61,41 @@ export const Dashboard: React.FC = () => {
 
     fetchDashboardData();
   }, [selectedYear]);
+
+  useEffect(() => {
+    const fetchSdgCoverage = async () => {
+      setSdgLoading(true);
+      try {
+        const query = sdgYear ? `?year=${encodeURIComponent(sdgYear)}` : '';
+        const res = await api.get(`/dashboard/sdg-summary${query}`);
+        setSdgSummary(res.data);
+      } catch (err) {
+        console.error('Failed to load SDG coverage summary:', err);
+      } finally {
+        setSdgLoading(false);
+      }
+    };
+
+    fetchSdgCoverage();
+  }, [sdgYear]);
+
+  const handleOpenSdgProjects = async (sdg: SDGSummaryRow) => {
+    setSelectedSdg(sdg);
+    setSdgProjects([]);
+    setSdgProjectsLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('sdg_id', String(sdg.id));
+      params.set('approved_only', 'true');
+      if (sdgYear) params.set('year', sdgYear);
+      const res = await api.get(`/budget?${params.toString()}`);
+      setSdgProjects(res.data || []);
+    } catch (err) {
+      console.error('Failed to load projects for SDG:', err);
+    } finally {
+      setSdgProjectsLoading(false);
+    }
+  };
 
   if (loading || !stats || !charts) {
     return (
@@ -362,52 +408,125 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* UN Sustainable Development Goals Alignment Overview */}
+      {/* SDG Coverage Summary Section */}
       <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Target size={18} className="text-brand-primary" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3">
+          <div className="flex items-start gap-2.5">
+            <Target size={19} className="text-brand-primary mt-0.5 flex-shrink-0" />
             <div>
-              <h3 className="text-xs sm:text-sm font-bold text-gray-700 uppercase tracking-wider">
-                UN SDG Alignment — FY {selectedYear}
+              <h3 className="text-xs sm:text-sm font-bold text-gray-800 uppercase tracking-wider">
+                SDG Coverage Summary
               </h3>
-              <p className="text-[11px] text-gray-500">
-                Overall Barangay Budget: <strong>{formatCurrency(sdgSummary?.overallTotalBudget ?? stats.totalBudget)}</strong> (distinct project total, no multi-SDG double-counting) • {sdgSummary?.alignedProjectsCount ?? 0} SDG-aligned project(s)
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                Approved AIP projects ({sdgYear ? `FY ${sdgYear}` : 'All AIP Years'}). Click any SDG to view its associated projects.
               </p>
             </div>
           </div>
-          <button
-            onClick={() => navigate(`/admin/budget?year=${selectedYear}`)}
-            className="text-brand-primary font-bold text-xs hover:underline flex items-center gap-1 focus:outline-none self-start sm:self-auto"
-          >
-            <span>Open AIP Projects</span>
-            <ArrowUpRight size={14} />
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="sdg-aip-year-filter" className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                AIP Year
+              </label>
+              <select
+                id="sdg-aip-year-filter"
+                value={sdgYear}
+                onChange={(e) => setSdgYear(e.target.value)}
+                className="px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-brand-primary"
+              >
+                <option value="">All AIP Years</option>
+                {availableYears.map(yr => (
+                  <option key={yr} value={String(yr)}>FY {yr}</option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={() => navigate(`/admin/budget${sdgYear ? `?year=${sdgYear}` : ''}`)}
+              className="text-brand-primary font-bold text-xs hover:underline flex items-center gap-1 focus:outline-none"
+            >
+              <span>Open AIP Projects</span>
+              <ArrowUpRight size={14} />
+            </button>
+          </div>
         </div>
 
+        {/* Approved-Project Coverage Metrics */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 block">
+              Total Approved Projects
+            </span>
+            <span className="text-lg font-extrabold text-brand-secondary mt-0.5 block">
+              {sdgSummary?.approvedTotalProjects ?? 0}
+            </span>
+            <span className="text-[10px] text-emerald-700 font-medium block mt-0.5">
+              {sdgSummary?.approvedAlignedProjectsCount ?? 0} aligned with at least 1 SDG
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+              Total SDGs Covered
+            </span>
+            <span className="text-lg font-extrabold text-brand-primary mt-0.5 block">
+              {sdgSummary?.approvedActiveSdgsCount ?? 0} / 17
+            </span>
+            <span className="text-[10px] text-gray-500 font-medium block mt-0.5">
+              UN Sustainable Development Goals covered
+            </span>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-gray-50 border border-gray-200">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+              Total Approved Budget (No Double-Counting)
+            </span>
+            <span className="text-lg font-extrabold text-gray-800 mt-0.5 block">
+              {formatCurrency(sdgSummary?.approvedTotalBudget ?? 0)}
+            </span>
+            <span className="text-[10px] text-gray-500 font-medium block mt-0.5">
+              SDG-aligned: {formatCurrency(sdgSummary?.approvedAlignedBudgetTotal ?? 0)}
+            </span>
+          </div>
+        </div>
+
+        {/* All 17 SDGs Grid */}
         {(() => {
-          const activeSdgs = (sdgSummary?.sdgs || []).filter(s => s.project_count > 0);
-          if (activeSdgs.length === 0) {
-            return (
-              <div className="p-4 text-center rounded-lg border border-dashed border-gray-200 bg-gray-50 text-xs text-gray-400">
-                No FY {selectedYear} AIP projects are tagged with Sustainable Development Goals yet.
-              </div>
-            );
-          }
+          const byId = new Map((sdgSummary?.sdgs || []).map(s => [s.id, s]));
+          const all17Rows: SDGSummaryRow[] = UN_SDGS.map(base => {
+            const found = byId.get(base.id);
+            return found || {
+              id: base.id,
+              number: base.number,
+              name: base.name,
+              color: base.color,
+              icon: base.iconKey,
+              project_count: 0,
+              total_budget: 0,
+              approved_project_count: 0,
+              approved_budget: 0
+            };
+          });
 
           return (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {activeSdgs.map(sdg => {
+            <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 transition-opacity ${sdgLoading ? 'opacity-60' : 'opacity-100'}`}>
+              {all17Rows.map(sdg => {
                 const meta = getSdgMeta(sdg.id);
                 const Icon = meta?.icon || Target;
                 const badgeTextColor = meta?.textColor || '#FFFFFF';
+                const hasProjects = sdg.approved_project_count > 0;
+
                 return (
                   <button
                     key={sdg.id}
                     type="button"
-                    onClick={() => navigate(`/admin/budget?year=${selectedYear}&sdg_id=${sdg.id}`)}
-                    className="p-3 rounded-xl border border-gray-200 hover:border-brand-primary bg-gray-50/50 hover:bg-emerald-50/40 text-left transition-all flex items-center gap-3 focus:outline-none"
-                    title={`View FY ${selectedYear} projects aligned with SDG ${sdg.number}`}
+                    onClick={() => handleOpenSdgProjects(sdg)}
+                    className={`p-3 rounded-xl border text-left transition-all flex items-center gap-3 focus:outline-none ${
+                      hasProjects
+                        ? 'border-gray-200 hover:border-brand-primary bg-white hover:bg-emerald-50/40 shadow-xs'
+                        : 'border-gray-150 bg-gray-50/70 hover:bg-gray-100/70 opacity-80'
+                    }`}
+                    title={`View approved projects aligned with SDG ${sdg.number} – ${sdg.name}`}
                   >
                     <span
                       style={{ backgroundColor: sdg.color, color: badgeTextColor }}
@@ -418,10 +537,16 @@ export const Dashboard: React.FC = () => {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-[10px] font-extrabold text-gray-500 uppercase">SDG {sdg.number}</span>
-                        <span className="text-[10px] font-bold text-emerald-700">{sdg.project_count} proj</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          hasProjects ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-200/70 text-gray-500'
+                        }`}>
+                          {sdg.approved_project_count} {sdg.approved_project_count === 1 ? 'project' : 'projects'}
+                        </span>
                       </div>
-                      <p className="text-xs font-bold text-gray-800 truncate">{sdg.name}</p>
-                      <p className="text-xs font-extrabold text-brand-primary mt-0.5">{formatCurrency(sdg.total_budget)}</p>
+                      <p className="text-xs font-bold text-gray-800 truncate mt-0.5" title={sdg.name}>{sdg.name}</p>
+                      <p className={`text-xs font-extrabold mt-0.5 ${hasProjects ? 'text-brand-primary' : 'text-gray-400'}`}>
+                        {formatCurrency(sdg.approved_budget)}
+                      </p>
                     </div>
                   </button>
                 );
@@ -430,6 +555,95 @@ export const Dashboard: React.FC = () => {
           );
         })()}
       </div>
+
+      {/* SDG Associated Approved Projects Modal */}
+      <Modal
+        isOpen={selectedSdg !== null}
+        onClose={() => setSelectedSdg(null)}
+        title={selectedSdg ? `SDG ${selectedSdg.number} – ${selectedSdg.name} (${sdgYear ? `FY ${sdgYear}` : 'All Years'})` : 'SDG Projects'}
+        size="lg"
+      >
+        {selectedSdg && (
+          <div className="space-y-4">
+            <div className="bg-white p-3.5 rounded-xl border border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-gray-600">
+                Showing <strong>approved</strong> AIP projects (`planned`, `ongoing`, `completed`) aligned with{' '}
+                <strong>SDG {selectedSdg.number} – {selectedSdg.name}</strong>.
+              </div>
+              <div className="text-xs font-extrabold text-brand-primary whitespace-nowrap">
+                {selectedSdg.approved_project_count} project(s) • {formatCurrency(selectedSdg.approved_budget)}
+              </div>
+            </div>
+
+            {sdgProjectsLoading ? (
+              <div className="py-10 text-center text-xs text-gray-500">Loading approved projects...</div>
+            ) : sdgProjects.length === 0 ? (
+              <div className="py-10 text-center bg-white rounded-xl border border-dashed border-gray-200 text-xs text-gray-500">
+                No approved AIP projects aligned with SDG {selectedSdg.number} for {sdgYear ? `FY ${sdgYear}` : 'any year'}.
+              </div>
+            ) : (
+              <div className="bg-white rounded-xl border border-gray-200 overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="bg-gray-50 border-b border-gray-200 text-[10px] font-bold uppercase tracking-wider text-gray-500">
+                      <th className="py-2.5 px-3">Project Title</th>
+                      <th className="py-2.5 px-3">Department</th>
+                      <th className="py-2.5 px-3 text-right">Approved Budget</th>
+                      <th className="py-2.5 px-3 text-center">Implementation Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {sdgProjects.map(proj => {
+                      const variantMap: Record<string, 'blue' | 'yellow' | 'green' | 'gray'> = {
+                        planned: 'blue',
+                        ongoing: 'yellow',
+                        completed: 'green'
+                      };
+                      return (
+                        <tr key={proj.id} className="hover:bg-gray-50/70">
+                          <td className="py-2.5 px-3 font-bold text-gray-850">
+                            <div>{proj.title}</div>
+                            <span className="text-[10px] text-gray-400 font-medium">FY {proj.aip_year}</span>
+                          </td>
+                          <td className="py-2.5 px-3 text-gray-600">{proj.department}</td>
+                          <td className="py-2.5 px-3 text-right font-bold text-brand-primary">
+                            {formatCurrency(proj.allocated_amount)}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <Badge text={proj.status} variant={variantMap[proj.status] || 'gray'} />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setSelectedSdg(null)}
+                className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = selectedSdg.id;
+                  setSelectedSdg(null);
+                  navigate(`/admin/budget?sdg_id=${id}${sdgYear ? `&year=${sdgYear}` : ''}`);
+                }}
+                className="px-4 py-2 bg-brand-primary text-white rounded-lg text-xs font-bold hover:bg-brand-primary/95 flex items-center gap-1"
+              >
+                <span>Open in Budget Management</span>
+                <ArrowUpRight size={14} />
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

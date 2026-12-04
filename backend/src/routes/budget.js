@@ -17,7 +17,7 @@ const {
 
 // GET /api/budget - list all budget items, prioritized so planned/complete-document projects appear at the top
 router.get('/', authenticateToken, (req, res) => {
-  const { department, status, year, search, sdg_id } = req.query;
+  const { department, status, year, search, sdg_id, approved_only } = req.query;
 
   try {
     let query = 'SELECT b.*, u.full_name AS created_by_name FROM budget_items b LEFT JOIN users u ON b.created_by = u.id WHERE 1=1';
@@ -30,6 +30,9 @@ router.get('/', authenticateToken, (req, res) => {
     if (status) {
       query += ' AND b.status = ?';
       params.push(status);
+    }
+    if (String(approved_only).toLowerCase() === 'true' || approved_only === '1') {
+      query += " AND b.status IN ('planned', 'ongoing', 'completed')";
     }
     if (year) {
       query += ' AND b.aip_year = ?';

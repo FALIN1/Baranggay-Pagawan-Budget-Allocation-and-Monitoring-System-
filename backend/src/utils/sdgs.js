@@ -101,58 +101,55 @@ function attachSdgsToProjects(projects) {
 function getSdgDashboardSummary(year) {
   const parsedYear = year ? parseInt(year, 10) : null;
   const hasYear = Number.isInteger(parsedYear) && parsedYear > 0;
+  const yearParams = hasYear ? [parsedYear] : [];
+  const biYearFilter = hasYear ? 'AND bi.aip_year = ?' : '';
+  const plainYearWhere = hasYear ? 'WHERE aip_year = ?' : '';
+  const approvedIn = "('planned', 'ongoing', 'completed')";
 
-  const overallRow = hasYear
-    ? db.prepare(`
-        SELECT COUNT(id) AS total_projects, COALESCE(SUM(allocated_amount), 0) AS total_budget
-        FROM budget_items
-        WHERE aip_year = ?
-      `).get(parsedYear)
-    : db.prepare(`
-        SELECT COUNT(id) AS total_projects, COALESCE(SUM(allocated_amount), 0) AS total_budget
-        FROM budget_items
-      `).get();
+  const overallRow = db.prepare(`
+    SELECT COUNT(id) AS total_projects, COALESCE(SUM(allocated_amount), 0) AS total_budget
+    FROM budget_items
+    ${plainYearWhere}
+  `).get(...yearParams);
 
-  const alignedRow = hasYear
-    ? db.prepare(`
-        SELECT COUNT(DISTINCT bi.id) AS aligned_projects_count,
-               COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
-        FROM budget_items bi
-        WHERE bi.aip_year = ?
-          AND EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
-      `).get(parsedYear)
-    : db.prepare(`
-        SELECT COUNT(DISTINCT bi.id) AS aligned_projects_count,
-               COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
-        FROM budget_items bi
-        WHERE EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
-      `).get();
+  const approvedOverallRow = db.prepare(`
+    SELECT COUNT(id) AS approved_projects, COALESCE(SUM(allocated_amount), 0) AS approved_budget
+    FROM budget_items
+    WHERE status IN ${approvedIn} ${hasYear ? 'AND aip_year = ?' : ''}
+  `).get(...yearParams);
 
-  const sdgRows = hasYear
-    ? db.prepare(`
-        SELECT s.id, s.number, s.name, s.color, s.icon,
-               COUNT(DISTINCT bi.id) AS project_count,
-               COALESCE(SUM(bi.allocated_amount), 0) AS total_budget,
-               COALESCE(SUM(CASE WHEN bi.status IN ('planned', 'ongoing', 'completed') THEN bi.allocated_amount ELSE 0 END), 0) AS approved_budget
-        FROM sdgs s
-        LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
-        LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id AND bi.aip_year = ?
-        GROUP BY s.id, s.number, s.name, s.color, s.icon
-        ORDER BY s.number ASC
-      `).all(parsedYear)
-    : db.prepare(`
-        SELECT s.id, s.number, s.name, s.color, s.icon,
-               COUNT(DISTINCT bi.id) AS project_count,
-               COALESCE(SUM(bi.allocated_amount), 0) AS total_budget,
-               COALESCE(SUM(CASE WHEN bi.status IN ('planned', 'ongoing', 'completed') THEN bi.allocated_amount ELSE 0 END), 0) AS approved_budget
-        FROM sdgs s
-        LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
-        LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id
-        GROUP BY s.id, s.number, s.name, s.color, s.icon
-        ORDER BY s.number ASC
-      `).all();
+  const alignedRow = db.prepare(`
+    SELECT COUNT(DISTINCT bi.id) AS aligned_projects_count,
+           COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
+    FROM budget_items bi
+    WHERE EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
+      ${biYearFilter}
+  `).get(...yearParams);
+
+  const approvedAlignedRow = db.prepare(`
+    SELECT COUNT(DISTINCT bi.id) AS aligned_projects_count,
+           COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
+    FROM budget_items bi
+    WHERE bi.status IN ${approvedIn}
+      AND EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
+      ${biYearFilter}
+  `).get(...yearParams);
+
+  const sdgRows = db.prepare(`
+    SELECT s.id, s.number, s.name, s.color, s.icon,
+           COUNT(DISTINCT bi.id) AS project_count,
+           COALESCE(SUM(bi.allocated_amount), 0) AS total_budget,
+           COUNT(DISTINCT CASE WHEN bi.status IN ${approvedIn} THEN bi.id END) AS approved_project_count,
+           COALESCE(SUM(CASE WHEN bi.status IN ${approvedIn} THEN bi.allocated_amount ELSE 0 END), 0) AS approved_budget
+    FROM sdgs s
+    LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
+    LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter}
+    GROUP BY s.id, s.number, s.name, s.color, s.icon
+    ORDER BY s.number ASC
+  `).all(...yearParams);
 
   const activeSdgsCount = sdgRows.filter(r => r.project_count > 0).length;
+  const approvedActiveSdgsCount = sdgRows.filter(r => r.approved_project_count > 0).length;
 
   return {
     year: hasYear ? parsedYear : null,
@@ -161,6 +158,11 @@ function getSdgDashboardSummary(year) {
     alignedProjectsCount: alignedRow.aligned_projects_count || 0,
     alignedBudgetTotal: alignedRow.aligned_budget_total || 0,
     activeSdgsCount,
+    approvedTotalProjects: approvedOverallRow.approved_projects || 0,
+    approvedTotalBudget: approvedOverallRow.approved_budget || 0,
+    approvedAlignedProjectsCount: approvedAlignedRow.aligned_projects_count || 0,
+    approvedAlignedBudgetTotal: approvedAlignedRow.aligned_budget_total || 0,
+    approvedActiveSdgsCount,
     sdgs: sdgRows
   };
 }

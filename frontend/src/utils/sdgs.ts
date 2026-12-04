@@ -38,6 +38,7 @@ export interface SDGSummaryRow {
   icon: string;
   project_count: number;
   total_budget: number;
+  approved_project_count: number;
   approved_budget: number;
 }
 
@@ -48,6 +49,11 @@ export interface SDGDashboardSummary {
   alignedProjectsCount: number;
   alignedBudgetTotal: number;
   activeSdgsCount: number;
+  approvedTotalProjects: number;
+  approvedTotalBudget: number;
+  approvedAlignedProjectsCount: number;
+  approvedAlignedBudgetTotal: number;
+  approvedActiveSdgsCount: number;
   sdgs: SDGSummaryRow[];
 }
 
