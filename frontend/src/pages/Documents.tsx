@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { Document, BudgetItem } from '../types';
+import { Document } from '../types';
 import { formatDate, formatBytes } from '../utils/formatters';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -28,7 +28,6 @@ const DOC_TYPES = ['Ordinance', 'Resolution', 'Budget Report', 'Transparency Rep
 export const Documents: React.FC = () => {
   const { user } = useAuth();
   const [documents, setDocuments] = useState<Document[]>([]);
-  const [budgetProjects, setBudgetProjects] = useState<BudgetItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -44,31 +43,21 @@ export const Documents: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const canUpload = ['captain', 'secretary'].includes(user?.role || '');
-  const canUploadProjectDoc = ['captain', 'secretary', 'treasurer'].includes(user?.role || '');
 
-  const { register, handleSubmit, watch, reset, formState: { errors } } = useForm({
+  const { register, handleSubmit, reset, formState: { errors } } = useForm({
     defaultValues: {
       title: '',
       type: 'Transparency Report',
       department: 'General Administration',
-      budget_item_id: '',
-      requirement_label: '',
       is_public: false
     }
   });
 
-  const selectedProjectId = watch('budget_item_id');
-  const selectedProjectObj = budgetProjects.find(p => String(p.id) === String(selectedProjectId));
-
   const fetchDocuments = async () => {
     setLoading(true);
     try {
-      const [docsRes, budgetRes] = await Promise.all([
-        api.get(`/documents?department=${deptFilter}&type=${typeFilter}&search=${searchQuery}`),
-        api.get('/budget')
-      ]);
+      const docsRes = await api.get(`/documents?department=${deptFilter}&type=${typeFilter}&search=${searchQuery}`);
       setDocuments(docsRes.data);
-      setBudgetProjects(budgetRes.data);
     } catch (err) {
       console.error('Failed to load documents:', err);
     } finally {
@@ -99,12 +88,6 @@ export const Documents: React.FC = () => {
     formData.append('title', data.title);
     formData.append('type', data.type);
     formData.append('department', data.department);
-    if (data.budget_item_id) {
-      formData.append('budget_item_id', String(data.budget_item_id));
-    }
-    if (data.requirement_label) {
-      formData.append('requirement_label', data.requirement_label);
-    }
     formData.append('is_public', String(data.is_public));
     formData.append('file', selectedFile);
 
@@ -210,17 +193,15 @@ export const Documents: React.FC = () => {
 
         {/* Buttons */}
         <div className="flex items-center gap-3 w-full sm:w-auto">
-          {canUploadProjectDoc && (
+          {canUpload && (
             <button
               onClick={() => {
                 setUploadError(null);
                 setSelectedFile(null);
                 reset({
                   title: '',
-                  type: user?.role === 'treasurer' ? 'AIP' : 'Transparency Report',
+                  type: 'Transparency Report',
                   department: 'General Administration',
-                  budget_item_id: '',
-                  requirement_label: '',
                   is_public: false
                 });
                 setIsUploadOpen(true);
@@ -302,11 +283,6 @@ export const Documents: React.FC = () => {
                   <span className="text-[10px] text-gray-450 font-bold block uppercase tracking-wider mt-0.5">
                     {doc.type} • {doc.department || 'General'}
                   </span>
-                  {doc.budget_item_title && (
-                    <span className="inline-block mt-1 px-2 py-0.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded text-[10px] font-bold truncate max-w-full">
-                      Project: {doc.budget_item_title}{doc.requirement_label ? ` (${doc.requirement_label})` : ''}
-                    </span>
-                  )}
                 </div>
               </div>
 
@@ -365,7 +341,7 @@ export const Documents: React.FC = () => {
                   >
                     <Download size={14} />
                   </button>
-                  {(canUpload || (user?.role === 'treasurer' && doc.budget_item_id)) && (
+                  {canUpload && (
                     <button
                       onClick={() => setDeleteConfirmId(doc.id)}
                       className="p-1.5 bg-gray-50 text-red-600 hover:bg-red-50 rounded-lg transition-colors focus:outline-none"
@@ -427,47 +403,6 @@ export const Documents: React.FC = () => {
                 {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
               </select>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
-                Link to AIP Project {user?.role === 'treasurer' ? '(Required)' : '(Optional)'}
-              </label>
-              <select
-                {...register('budget_item_id', {
-                  required: user?.role === 'treasurer' ? 'Treasurers must attach uploads to an AIP project' : false
-                })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
-              >
-                <option value="">None (General Barangay Document)</option>
-                {budgetProjects.map(p => (
-                  <option key={p.id} value={p.id}>
-                    FY {p.aip_year} - {p.title}
-                  </option>
-                ))}
-              </select>
-              {errors.budget_item_id && (
-                <p className="text-red-500 text-[10px] mt-1 font-semibold">{String(errors.budget_item_id.message)}</p>
-              )}
-            </div>
-
-            {selectedProjectObj && (
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
-                  Supporting Document Type / Slot
-                </label>
-                <select
-                  {...register('requirement_label')}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
-                >
-                  <option value="Supporting Document">General Supporting Document</option>
-                  {(selectedProjectObj.required_documents || []).map(reqDoc => (
-                    <option key={reqDoc} value={reqDoc}>{reqDoc}</option>
-                  ))}
-                </select>
-              </div>
-            )}
           </div>
 
           {/* Custom File Upload Box */}

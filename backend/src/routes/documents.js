@@ -72,6 +72,9 @@ router.get('/', authenticateToken, (req, res) => {
     if (budget_item_id) {
       query += ' AND d.budget_item_id = ?';
       params.push(parseInt(budget_item_id, 10));
+    } else {
+      // AIP project supporting documents stay isolated within their project only
+      query += ' AND d.budget_item_id IS NULL';
     }
 
     if (search) {
@@ -116,7 +119,8 @@ router.post('/', authenticateToken, roleCheck(['captain', 'secretary', 'treasure
     }
   }
 
-  const isPublicVal = (is_public === 'true' || is_public === '1') ? 1 : 0;
+  // Supporting files added inside an AIP project remain strictly private to that project
+  const isPublicVal = !parsedBudgetItemId && (is_public === 'true' || is_public === '1') ? 1 : 0;
 
   try {
     const stmt = db.prepare(`
@@ -179,6 +183,9 @@ router.put('/:id/publish', authenticateToken, roleCheck(['captain', 'secretary']
     if (!doc) {
       return res.status(404).json({ message: 'Document not found.' });
     }
+    if (doc.budget_item_id) {
+      return res.status(400).json({ message: 'AIP project supporting documents remain stored within that project and cannot be published elsewhere.' });
+    }
 
     const newPublicState = doc.is_public === 1 ? 0 : 1;
     db.prepare('UPDATE documents SET is_public = ? WHERE id = ?').run(newPublicState, req.params.id);
@@ -202,7 +209,7 @@ router.get('/:id/download', authenticateToken, (req, res) => {
       return res.status(404).json({ message: 'Document not found.' });
     }
 
-    if (req.user.role === 'resident' && doc.is_public !== 1) {
+    if (req.user.role === 'resident' && (doc.is_public !== 1 || doc.budget_item_id)) {
       return res.status(403).json({ message: 'Access denied. Document is not public.' });
     }
 
@@ -274,7 +281,7 @@ router.delete('/:id', authenticateToken, roleCheck(['captain', 'secretary', 'tre
 // GET /api/documents/export-zip - Download all documents as a zip file (Admin only)
 router.get('/export-zip', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
   try {
-    const docs = db.prepare('SELECT * FROM documents').all();
+    const docs = db.prepare('SELECT * FROM documents WHERE budget_item_id IS NULL').all();
     if (docs.length === 0) {
       return res.status(400).json({ message: 'No documents to export.' });
     }

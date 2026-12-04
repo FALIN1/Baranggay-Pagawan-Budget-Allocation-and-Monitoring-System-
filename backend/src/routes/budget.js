@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const fs = require('fs');
+const path = require('path');
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
@@ -546,10 +548,20 @@ router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (r
       return res.status(400).json({ message: 'Cannot delete budget item because it has associated expenditures.' });
     }
 
+    const projectDocs = db.prepare('SELECT file_path FROM documents WHERE budget_item_id = ?').all(req.params.id);
+
     db.transaction(() => {
-      db.prepare('UPDATE documents SET budget_item_id = NULL WHERE budget_item_id = ?').run(req.params.id);
+      db.prepare('DELETE FROM documents WHERE budget_item_id = ?').run(req.params.id);
       db.prepare('DELETE FROM budget_items WHERE id = ?').run(req.params.id);
     })();
+
+    const uploadsDir = path.join(__dirname, '../../uploads');
+    for (const d of projectDocs) {
+      const fpath = path.join(uploadsDir, d.file_path);
+      if (fs.existsSync(fpath)) {
+        try { fs.unlinkSync(fpath); } catch {}
+      }
+    }
 
     logAudit(req.user.id, 'BUDGET_DELETE', 'budget_items', req.params.id, `Deleted budget item: ${item.title}`, req.ip);
 
