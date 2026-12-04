@@ -407,7 +407,9 @@ export const Budget: React.FC = () => {
         sdg_ids: editSdgIds
       });
       setEditingItem(null);
-      fetchBudgetItems();
+      await fetchBudgetItems();
+      setFeedbackBanner({ type: 'success', text: `Updated "${data.title || editingItem.title}"${editSdgIds.length > 0 ? ` (${editSdgIds.length} SDG aligned)` : ''}.` });
+      setTimeout(() => setFeedbackBanner(null), 5000);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error updating budget item.');
     }

@@ -512,9 +512,16 @@ router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req,
 
     syncBudgetItemDocumentStatus(req.params.id);
 
+    const updatedItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(req.params.id);
+    const [withSdgs] = attachSdgsToProjects(updatedItem ? [updatedItem] : []);
+
     logAudit(req.user.id, 'BUDGET_UPDATE', 'budget_items', req.params.id, `Updated budget item: ${title || item.title}`, req.ip);
 
-    res.json({ message: 'Budget item updated successfully.' });
+    res.json({
+      message: 'Budget item updated successfully.',
+      sdgs: withSdgs?.sdgs || [],
+      sdg_ids: withSdgs?.sdg_ids || []
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error updating budget item.' });
