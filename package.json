@@ -3,13 +3,14 @@
   "version": "1.0.0",
   "description": "Barangay Pagawan Budget Allocation and Monitoring System",
   "scripts": {
-    "build": "cd frontend && npm install && npm run build && cd ../backend && npm install",
+    "build": "npm --prefix frontend install --no-fund && npm --prefix frontend run build && npm --prefix backend install --no-fund",
+    "prestart": "node -e \"const fs=require('fs'),cp=require('child_process');const req=['express','multer','nodemailer','yazl','better-sqlite3'];if(req.some(p=>!fs.existsSync('backend/node_modules/'+p)))cp.execSync('npm --prefix backend install --no-fund',{stdio:'inherit'})\"",
     "start": "node backend/src/index.js",
-    "dev": "node backend/src/index.js",
-    "dev:backend": "cd backend && npm run dev",
-    "dev:frontend": "cd frontend && npm run dev"
+    "dev": "npm run prestart && node --watch backend/src/index.js",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=18.11.0"
   }
 }

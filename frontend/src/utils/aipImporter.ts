@@ -1,4 +1,5 @@
-import * as XLSX from 'xlsx';
+import { readSheet } from 'read-excel-file/browser';
+import writeXlsxFile from 'write-excel-file/browser';
 
 export interface ParsedAIPItem {
   title: string;
@@ -315,31 +316,97 @@ function parseMatrixRows(matrix: unknown[][]): ParsedAIPResult {
   return { detectedYear, items };
 }
 
-export async function parseOfficialAIPFile(file: File): Promise<ParsedAIPResult> {
-  const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) {
-    return { detectedYear: null, items: [] };
+function parseDelimitedMatrix(text: string, forcedDelimiter?: string): string[][] {
+  const cleanText = text.replace(/^\uFEFF/, '');
+  const firstNonEmptyLine = cleanText.split(/\r?\n/).find(l => l.trim() !== '') || '';
+  const delimiter = forcedDelimiter || (firstNonEmptyLine.includes('\t') ? '\t' : ',');
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < cleanText.length; i++) {
+    const ch = cleanText[i];
+    const next = cleanText[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r' && next === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
   }
-  const sheet = workbook.Sheets[firstSheetName];
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+
+  return rows.filter(r => r.some(c => c.trim() !== ''));
+}
+
+export async function parseOfficialAIPFile(file: File): Promise<ParsedAIPResult> {
+  const lowerName = (file.name || '').toLowerCase();
+
+  if (lowerName.endsWith('.csv') || lowerName.endsWith('.tsv') || lowerName.endsWith('.txt')) {
+    const text = await file.text();
+    const matrix = parseDelimitedMatrix(text, lowerName.endsWith('.tsv') ? '\t' : undefined);
+    return parseMatrixRows(matrix);
+  }
+
+  // Detect legacy binary .xls (OLE2 compound file signature: D0 CF 11 E0)
+  const headerSlice = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+  const isOleBinary =
+    headerSlice.length >= 4 &&
+    headerSlice[0] === 0xd0 &&
+    headerSlice[1] === 0xcf &&
+    headerSlice[2] === 0x11 &&
+    headerSlice[3] === 0xe0;
+
+  if (isOleBinary || (lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx'))) {
+    throw new Error(
+      'Legacy binary .xls files are not supported directly. Please open the file in Excel or Google Sheets and Save As .xlsx or .csv, then import again.'
+    );
+  }
+
+  const sheetData = await readSheet(file);
+  const matrix: unknown[][] = sheetData.map(row =>
+    row.map(cell => {
+      if (cell instanceof Date) return cell.toLocaleDateString('en-US');
+      return cell ?? '';
+    })
+  );
   return parseMatrixRows(matrix);
 }
 
 export function parsePastedAIPText(text: string): ParsedAIPResult {
-  const lines = text
-    .split(/\r?\n/)
-    .map(l => l.trimEnd())
-    .filter(l => l.trim() !== '');
-
-  const matrix = lines.map(line => {
-    if (line.includes('\t')) {
-      return line.split('\t');
-    }
-    return line.split(',');
-  });
-
+  const matrix = parseDelimitedMatrix(text);
   return parseMatrixRows(matrix);
 }
 
@@ -398,7 +465,7 @@ export const STANDARD_PAGAWAN_AIP_TEMPLATE: ParsedAIPItem[] = [
   { title: 'Appropriation for Sangguniang Kabataan (SK)', department: 'Sangguniang Kabataan (SK)', category: 'Capital Outlay', allocated_amount: '427479.42', funding_source: 'SK Fund 10%', description: 'AIP Ref: 9000-5 | 10% Sangguniang Kabataan Allocation' }
 ];
 
-export function downloadOfficialAIPTemplate(year: number) {
+export async function downloadOfficialAIPTemplate(year: number) {
   const rows: (string | number)[][] = [
     [`FY ${year || 2025} ANNUAL INVESTMENT PROGRAM (AIP)`],
     ['By Program / Project / Activity by Sector — Barangay Pagawan, Manticao, Misamis Oriental'],
@@ -439,8 +506,7 @@ export function downloadOfficialAIPTemplate(year: number) {
     ]);
   }
 
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, `FY ${year || 2025} AIP`);
-  XLSX.writeFile(wb, `Barangay_Pagawan_FY_${year || 2025}_AIP_Template.xlsx`);
+  await writeXlsxFile(rows, {
+    sheet: `FY ${year || 2025} AIP`
+  }).toFile(`Barangay_Pagawan_FY_${year || 2025}_AIP_Template.xlsx`);
 }

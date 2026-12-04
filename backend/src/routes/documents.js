@@ -3,7 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const archiver = require('archiver');
+const yazl = require('yazl');
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
@@ -286,26 +286,43 @@ router.get('/export-zip', authenticateToken, roleCheck(['captain', 'treasurer', 
       return res.status(400).json({ message: 'No documents to export.' });
     }
 
-    res.attachment('barangay-documents-export.zip');
-    const archive = archiver('zip', { zlib: { level: 9 } });
-    
-    archive.on('error', (err) => {
-      console.error('Archiver error:', err);
-      if (!res.headersSent) {
-        res.status(500).json({ message: 'Error creating zip archive.' });
-      }
-    });
-
-    archive.pipe(res);
+    const zipfile = new yazl.ZipFile();
+    const usedNames = new Set();
+    let addedFiles = 0;
 
     for (const doc of docs) {
       const filePath = path.join(uploadsDir, doc.file_path);
-      if (fs.existsSync(filePath)) {
-        archive.file(filePath, { name: doc.title + path.extname(doc.file_path) });
+      if (!fs.existsSync(filePath)) continue;
+
+      const ext = path.extname(doc.file_path);
+      const baseTitle = String(doc.title || 'document').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'document';
+      let entryName = `${baseTitle}${ext}`;
+      let counter = 2;
+      while (usedNames.has(entryName.toLowerCase())) {
+        entryName = `${baseTitle} (${counter})${ext}`;
+        counter++;
       }
+      usedNames.add(entryName.toLowerCase());
+      zipfile.addFile(filePath, entryName);
+      addedFiles++;
     }
 
-    archive.finalize();
+    if (addedFiles === 0) {
+      return res.status(404).json({ message: 'Document files could not be found on server storage.' });
+    }
+
+    res.attachment('barangay-documents-export.zip');
+    zipfile.outputStream.on('error', (err) => {
+      console.error('Zip stream error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ message: 'Error creating zip archive.' });
+      } else {
+        res.destroy(err);
+      }
+    });
+
+    zipfile.outputStream.pipe(res);
+    zipfile.end();
   } catch (err) {
     console.error(err);
     if (!res.headersSent) {
