@@ -63,10 +63,13 @@ export const Dashboard: React.FC = () => {
   }, [selectedYear]);
 
   useEffect(() => {
+    const trimmed = sdgYear.trim();
+    if (trimmed !== '' && !/^\d{4}$/.test(trimmed)) return;
+
     const fetchSdgCoverage = async () => {
       setSdgLoading(true);
       try {
-        const query = sdgYear ? `?year=${encodeURIComponent(sdgYear)}` : '';
+        const query = trimmed ? `?year=${encodeURIComponent(trimmed)}` : '';
         const res = await api.get(`/dashboard/sdg-summary${query}`);
         setSdgSummary(res.data);
       } catch (err) {
@@ -79,6 +82,8 @@ export const Dashboard: React.FC = () => {
     fetchSdgCoverage();
   }, [sdgYear]);
 
+  const activeSdgYear = /^\d{4}$/.test(sdgYear.trim()) ? sdgYear.trim() : '';
+
   const handleOpenSdgProjects = async (sdg: SDGSummaryRow) => {
     setSelectedSdg(sdg);
     setSdgProjects([]);
@@ -87,7 +92,7 @@ export const Dashboard: React.FC = () => {
       const params = new URLSearchParams();
       params.set('sdg_id', String(sdg.id));
       params.set('approved_only', 'true');
-      if (sdgYear) params.set('year', sdgYear);
+      if (activeSdgYear) params.set('year', activeSdgYear);
       const res = await api.get(`/budget?${params.toString()}`);
       setSdgProjects(res.data || []);
     } catch (err) {
@@ -418,31 +423,46 @@ export const Dashboard: React.FC = () => {
                 SDG Coverage Summary
               </h3>
               <p className="text-[11px] text-gray-500 mt-0.5">
-                Approved AIP projects ({sdgYear ? `FY ${sdgYear}` : 'All AIP Years'}). Click any SDG to view its associated projects.
+                Approved AIP projects ({activeSdgYear ? `FY ${activeSdgYear}` : 'All AIP Years'}). Click any SDG to view its associated projects.
               </p>
             </div>
           </div>
 
+          <datalist id="dashboard-sdg-year-options">
+            {availableYears.map(yr => (
+              <option key={yr} value={yr} />
+            ))}
+          </datalist>
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="flex items-center gap-1.5">
               <label htmlFor="sdg-aip-year-filter" className="text-[10px] font-bold uppercase tracking-wider text-gray-500">
                 AIP Year
               </label>
-              <select
+              <input
                 id="sdg-aip-year-filter"
+                type="number"
+                min={1900}
+                max={9999}
+                list="dashboard-sdg-year-options"
+                placeholder="All Years (type year)"
                 value={sdgYear}
                 onChange={(e) => setSdgYear(e.target.value)}
-                className="px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-brand-primary"
-              >
-                <option value="">All AIP Years</option>
-                {availableYears.map(yr => (
-                  <option key={yr} value={String(yr)}>FY {yr}</option>
-                ))}
-              </select>
+                className="w-40 px-3 py-1.5 border border-gray-300 rounded-lg text-xs font-semibold bg-white text-gray-700 focus:outline-none focus:ring-1 focus:ring-brand-primary"
+              />
+              {sdgYear.trim() !== '' && (
+                <button
+                  type="button"
+                  onClick={() => setSdgYear('')}
+                  className="px-2 py-1.5 text-[11px] font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+                  title="Show all AIP years"
+                >
+                  All Years
+                </button>
+              )}
             </div>
 
             <button
-              onClick={() => navigate(`/admin/budget${sdgYear ? `?year=${sdgYear}` : ''}`)}
+              onClick={() => navigate(`/admin/budget${activeSdgYear ? `?year=${activeSdgYear}` : ''}`)}
               className="text-brand-primary font-bold text-xs hover:underline flex items-center gap-1 focus:outline-none"
             >
               <span>Open AIP Projects</span>

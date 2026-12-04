@@ -115,7 +115,7 @@ export function Table<T extends Record<string, any>>({
               </tr>
             ) : (
               paginatedData.map((row, rowIdx) => (
-                <tr key={rowIdx} className="hover:bg-gray-50/60 transition-colors">
+                <tr key={row.id ?? rowIdx} className="hover:bg-gray-50/60 transition-colors">
                   {columns.map((col, colIdx) => (
                     <td key={colIdx} className="px-3 sm:px-6 py-3 sm:py-4 text-gray-700 whitespace-nowrap">
                       {col.render 

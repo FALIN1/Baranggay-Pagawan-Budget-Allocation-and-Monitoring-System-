@@ -515,15 +515,17 @@ router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req,
 
     syncBudgetItemDocumentStatus(req.params.id);
 
-    const updatedItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(req.params.id);
+    const updatedItem = db.prepare('SELECT b.*, u.full_name AS created_by_name FROM budget_items b LEFT JOIN users u ON b.created_by = u.id WHERE b.id = ?').get(req.params.id);
     const [withSdgs] = attachSdgsToProjects(updatedItem ? [updatedItem] : []);
+    const hydratedItem = withSdgs ? { ...withSdgs, ...getProjectDocSummary(withSdgs) } : null;
 
     logAudit(req.user.id, 'BUDGET_UPDATE', 'budget_items', req.params.id, `Updated budget item: ${title || item.title}`, req.ip);
 
     res.json({
       message: 'Budget item updated successfully.',
       sdgs: withSdgs?.sdgs || [],
-      sdg_ids: withSdgs?.sdg_ids || []
+      sdg_ids: withSdgs?.sdg_ids || [],
+      item: hydratedItem
     });
   } catch (err) {
     console.error(err);

@@ -156,8 +156,11 @@ export const Budget: React.FC = () => {
     }
   };
 
-  const fetchBudgetItems = async (): Promise<BudgetItemWithSDGs[]> => {
-    setLoading(true);
+  const fetchBudgetItems = async (options?: { silent?: boolean }): Promise<BudgetItemWithSDGs[]> => {
+    const silent = options?.silent ?? false;
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await api.get(
@@ -170,7 +173,9 @@ export const Budget: React.FC = () => {
       setError(err.response?.data?.message || 'Failed to fetch budget items.');
       return [];
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -392,7 +397,7 @@ export const Budget: React.FC = () => {
     }
   };
 
-  // Edit Save
+  // Edit Save (updates state in-place without unmounting table or resetting scroll/page)
   const onEditSubmit = async (data: any) => {
     if (!editingItem) return;
     if (editReqDocs.length === 0) {
@@ -400,16 +405,46 @@ export const Budget: React.FC = () => {
       return;
     }
 
+    const scrollContainer = document.querySelector('main');
+    const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
+    const editedId = editingItem.id;
+
     try {
-      await api.put(`/budget/${editingItem.id}`, {
+      const res = await api.put(`/budget/${editedId}`, {
         ...data,
         required_documents: editReqDocs,
         sdg_ids: editSdgIds
       });
+
+      const updatedItem: BudgetItemWithSDGs | null = res.data?.item || null;
+      if (updatedItem) {
+        setBudgetItems(prev => {
+          const matchesSdg =
+            !sdgFilter ||
+            (sdgFilter === 'none'
+              ? (updatedItem.sdg_ids || []).length === 0
+              : (updatedItem.sdg_ids || []).includes(parseInt(sdgFilter, 10)));
+          const matchesDept = !deptFilter || updatedItem.department === deptFilter;
+          const matchesStatus = !statusFilter || updatedItem.status === statusFilter;
+          const matchesYear = !yearFilter || String(updatedItem.aip_year) === yearFilter;
+
+          if (!matchesSdg || !matchesDept || !matchesStatus || !matchesYear) {
+            return prev.filter(p => p.id !== editedId);
+          }
+          return prev.map(p => (p.id === editedId ? updatedItem : p));
+        });
+      } else {
+        await fetchBudgetItems({ silent: true });
+      }
+
       setEditingItem(null);
-      await fetchBudgetItems();
-      setFeedbackBanner({ type: 'success', text: `Updated "${data.title || editingItem.title}"${editSdgIds.length > 0 ? ` (${editSdgIds.length} SDG aligned)` : ''}.` });
-      setTimeout(() => setFeedbackBanner(null), 5000);
+      requestAnimationFrame(() => {
+        if (scrollContainer) {
+          scrollContainer.scrollTop = prevScrollTop;
+        } else {
+          window.scrollTo(0, prevScrollTop);
+        }
+      });
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error updating budget item.');
     }
@@ -418,10 +453,17 @@ export const Budget: React.FC = () => {
   // Delete Action
   const handleDeleteConfirm = async () => {
     if (!deleteConfirmId) return;
+    const scrollContainer = document.querySelector('main');
+    const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
     try {
       await api.delete(`/budget/${deleteConfirmId}`);
       setDeleteConfirmId(null);
-      fetchBudgetItems();
+      await fetchBudgetItems({ silent: true });
+      requestAnimationFrame(() => {
+        if (scrollContainer) {
+          scrollContainer.scrollTop = prevScrollTop;
+        }
+      });
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to delete budget item.');
       setDeleteConfirmId(null);
@@ -437,11 +479,18 @@ export const Budget: React.FC = () => {
   };
 
   const refreshDocModalProject = async (projectId: number) => {
-    const updatedList = await fetchBudgetItems();
+    const scrollContainer = document.querySelector('main');
+    const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
+    const updatedList = await fetchBudgetItems({ silent: true });
     const updated = updatedList.find(p => p.id === projectId);
     if (updated) {
       setDocProject(updated);
     }
+    requestAnimationFrame(() => {
+      if (scrollContainer) {
+        scrollContainer.scrollTop = prevScrollTop;
+      }
+    });
   };
 
   const handleToggleChecklistItem = async (label: string, nextChecked: boolean) => {
