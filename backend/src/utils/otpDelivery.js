@@ -14,30 +14,8 @@ function maskPhone(phone) {
   return `${cleaned.slice(0, 4)}${'*'.repeat(Math.max(cleaned.length - 7, 3))}${cleaned.slice(-3)}`;
 }
 
-async function sendEmailOTP(toEmail, fullName, code) {
-  const host = process.env.SMTP_HOST;
-  const port = parseInt(process.env.SMTP_PORT || '587', 10);
-  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
-  const from = process.env.SMTP_FROM || user;
-
-  if (!host || !user || !pass) {
-    const err = new Error(
-      'Email delivery is not configured on the server yet. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS in backend/.env and restart the server.'
-    );
-    err.statusCode = 503;
-    throw err;
-  }
-
-  const transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: { user, pass }
-  });
-
-  await transporter.sendMail({
+function buildOtpEmailPayload(from, toEmail, fullName, code) {
+  return {
     from,
     to: toEmail,
     subject: 'Barangay Pagawan Budget System - Password Reset Verification Code',
@@ -53,17 +31,92 @@ async function sendEmailOTP(toEmail, fullName, code) {
         <p style="color: #6b7280; font-size: 12px;">This verification code expires in <strong>10 minutes</strong>.</p>
       </div>
     `
+  };
+}
+
+function isDemoFallbackEnabled() {
+  return String(process.env.OTP_ALLOW_DEMO_FALLBACK || 'true').toLowerCase() !== 'false';
+}
+
+async function tryEtherealFallback(toEmail, fullName, code) {
+  let timerId;
+  try {
+    const testAccount = await Promise.race([
+      nodemailer.createTestAccount(),
+      new Promise((_, reject) => {
+        timerId = setTimeout(() => reject(new Error('Ethereal timeout')), 3500);
+      })
+    ]);
+    clearTimeout(timerId);
+
+    const transporter = nodemailer.createTransport({
+      host: testAccount.smtp.host,
+      port: testAccount.smtp.port,
+      secure: testAccount.smtp.secure,
+      auth: {
+        user: testAccount.user,
+        pass: testAccount.pass
+      }
+    });
+
+    const info = await transporter.sendMail(
+      buildOtpEmailPayload(`"Barangay Pagawan System" <${testAccount.user}>`, toEmail, fullName, code)
+    );
+    return nodemailer.getTestMessageUrl(info) || null;
+  } catch (ethErr) {
+    if (timerId) clearTimeout(timerId);
+    console.warn('[EMAIL DEMO OTP] Ethereal unavailable, using local fallback:', ethErr.message);
+    return null;
+  }
+}
+
+async function sendEmailOTP(toEmail, fullName, code) {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const port = parseInt(process.env.SMTP_PORT || '587', 10);
+  const secure = process.env.SMTP_SECURE === 'true' || port === 465;
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = (process.env.SMTP_PASS || '').trim();
+  const from = (process.env.SMTP_FROM || user).trim();
+
+  if (!host || !user || !pass) {
+    if (!isDemoFallbackEnabled()) {
+      const err = new Error(
+        'Email delivery is not configured on the server yet. Please set SMTP_HOST, SMTP_USER, and SMTP_PASS in backend/.env and restart the server.'
+      );
+      err.statusCode = 503;
+      throw err;
+    }
+
+    const previewUrl = await tryEtherealFallback(toEmail, fullName, code);
+    console.log(`[EMAIL DEMO OTP] To: ${toEmail} | Code: ${code}${previewUrl ? ` | Preview: ${previewUrl}` : ''}`);
+    return { deliveryMode: 'demo', devCode: code, previewUrl };
+  }
+
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: { user, pass }
   });
+
+  await transporter.sendMail(buildOtpEmailPayload(from, toEmail, fullName, code));
+  return { deliveryMode: 'live' };
 }
 
 async function sendSmsOTP(toNumber, fullName, code) {
   const provider = (process.env.SMS_PROVIDER || 'semaphore').toLowerCase();
   const message = `Barangay Pagawan System: Hello ${fullName || 'User'}, your password reset verification code is ${code}. Valid for 10 mins.`;
 
+  const demoResult = () => {
+    console.log(`[SMS DEMO OTP] To: ${toNumber} | Code: ${code}`);
+    return { deliveryMode: 'demo', devCode: code };
+  };
+
   if (provider === 'semaphore') {
-    const apiKey = process.env.SEMAPHORE_API_KEY;
+    const apiKey = (process.env.SEMAPHORE_API_KEY || '').trim();
     const senderName = process.env.SEMAPHORE_SENDER_NAME || 'SEMAPHORE';
     if (!apiKey) {
+      if (isDemoFallbackEnabled()) return demoResult();
       const err = new Error(
         'SMS delivery is not configured on the server yet. Please set SEMAPHORE_API_KEY (or configure Twilio/Webhook) in backend/.env and restart the server.'
       );
@@ -90,14 +143,15 @@ async function sendSmsOTP(toNumber, fullName, code) {
       err.statusCode = 502;
       throw err;
     }
-    return;
+    return { deliveryMode: 'live' };
   }
 
   if (provider === 'twilio') {
-    const sid = process.env.TWILIO_ACCOUNT_SID;
-    const token = process.env.TWILIO_AUTH_TOKEN;
-    const fromNumber = process.env.TWILIO_FROM_NUMBER;
+    const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+    const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+    const fromNumber = (process.env.TWILIO_FROM_NUMBER || '').trim();
     if (!sid || !token || !fromNumber) {
+      if (isDemoFallbackEnabled()) return demoResult();
       const err = new Error(
         'Twilio SMS credentials are not configured in backend/.env (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER).'
       );
@@ -127,13 +181,14 @@ async function sendSmsOTP(toNumber, fullName, code) {
       err.statusCode = 502;
       throw err;
     }
-    return;
+    return { deliveryMode: 'live' };
   }
 
   if (provider === 'webhook') {
-    const webhookUrl = process.env.SMS_WEBHOOK_URL;
-    const webhookKey = process.env.SMS_WEBHOOK_API_KEY;
+    const webhookUrl = (process.env.SMS_WEBHOOK_URL || '').trim();
+    const webhookKey = (process.env.SMS_WEBHOOK_API_KEY || '').trim();
     if (!webhookUrl) {
+      if (isDemoFallbackEnabled()) return demoResult();
       const err = new Error('SMS_WEBHOOK_URL is not configured in backend/.env.');
       err.statusCode = 503;
       throw err;
@@ -154,8 +209,10 @@ async function sendSmsOTP(toNumber, fullName, code) {
       err.statusCode = 502;
       throw err;
     }
-    return;
+    return { deliveryMode: 'live' };
   }
+
+  if (isDemoFallbackEnabled()) return demoResult();
 
   const err = new Error(`Unsupported SMS_PROVIDER '${provider}' configured in backend/.env.`);
   err.statusCode = 500;

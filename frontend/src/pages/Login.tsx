@@ -49,6 +49,7 @@ export const Login: React.FC = () => {
   const [resetLoading, setResetLoading] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetStatusMsg, setResetStatusMsg] = useState<string | null>(null);
+  const [demoOtpInfo, setDemoOtpInfo] = useState<{ code: string; previewUrl?: string | null; channel: 'email' | 'sms' } | null>(null);
 
   const { register, handleSubmit, watch, setValue, formState: { errors } } = useForm({
     defaultValues: {
@@ -64,6 +65,7 @@ export const Login: React.FC = () => {
     const targetUser = (usernameOverride || watchedUsername || '').trim();
     setResetError(null);
     setResetStatusMsg(null);
+    setDemoOtpInfo(null);
     setOtpCode('');
     setNewPassword('');
     setConfirmNewPassword('');
@@ -149,12 +151,20 @@ export const Login: React.FC = () => {
     setResetLoading(true);
     setResetError(null);
     setResetStatusMsg(null);
+    setDemoOtpInfo(null);
     try {
       const res = await api.post('/auth/forgot-password/send-code', {
         username: recoveryInfo.username,
         channel: selectedChannel
       });
       setResetStatusMsg(res.data.message);
+      if (res.data.deliveryMode === 'demo' && res.data.devCode) {
+        setDemoOtpInfo({
+          code: String(res.data.devCode),
+          previewUrl: res.data.previewUrl || null,
+          channel: selectedChannel
+        });
+      }
       setResetStep('verify');
     } catch (err: any) {
       setResetError(err.response?.data?.message || 'Failed to send verification code.');
@@ -502,6 +512,41 @@ export const Login: React.FC = () => {
           {/* Step 3: Verify Code & Set New Password */}
           {resetStep === 'verify' && recoveryInfo && (
             <form onSubmit={handleResetPassword} className="space-y-4">
+              {demoOtpInfo && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-bold">Local / Demo {demoOtpInfo.channel === 'email' ? 'Email' : 'SMS'} Delivery</p>
+                      <p className="text-[11px] text-amber-800">
+                        External {demoOtpInfo.channel === 'email' ? 'SMTP' : 'SMS gateway'} credentials are not set in <code>backend/.env</code> yet.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setOtpCode(demoOtpInfo.code)}
+                      className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold flex-shrink-0"
+                    >
+                      Fill Code
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white/80 px-3 py-2 rounded-lg border border-amber-200">
+                    <span className="font-mono text-sm font-extrabold tracking-widest text-gray-900">
+                      Code: {demoOtpInfo.code}
+                    </span>
+                    {demoOtpInfo.previewUrl && (
+                      <a
+                        href={demoOtpInfo.previewUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-bold text-brand-primary hover:underline"
+                      >
+                        Open Test Email Inbox →
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
                   6-Digit Verification Code

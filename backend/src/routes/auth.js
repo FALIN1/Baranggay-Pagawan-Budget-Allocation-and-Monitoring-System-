@@ -200,11 +200,12 @@ router.post('/forgot-password/send-code', async (req, res) => {
 
     const codeId = insertRes.lastInsertRowid;
 
+    let deliveryResult;
     try {
       if (channel === 'email') {
-        await sendEmailOTP(destination, user.full_name, code);
+        deliveryResult = await sendEmailOTP(destination, user.full_name, code);
       } else {
-        await sendSmsOTP(destination, user.full_name, code);
+        deliveryResult = await sendSmsOTP(destination, user.full_name, code);
       }
     } catch (deliveryErr) {
       // Remove the code record if real delivery failed so user gets an accurate failure notice
@@ -215,14 +216,21 @@ router.post('/forgot-password/send-code', async (req, res) => {
       });
     }
 
-    logAudit(user.id, 'PASSWORD_RESET_CODE_SENT', 'users', user.id, `Sent password reset verification code via ${channel}`, req.ip);
+    logAudit(user.id, 'PASSWORD_RESET_CODE_SENT', 'users', user.id, `Sent password reset verification code via ${channel} (${deliveryResult?.deliveryMode || 'live'})`, req.ip);
 
     res.json({
       message: channel === 'email'
         ? `Verification code sent to ${maskEmail(destination)}.`
         : `Verification code sent to ${maskPhone(destination)}.`,
       channel,
-      maskedDestination: channel === 'email' ? maskEmail(destination) : maskPhone(destination)
+      maskedDestination: channel === 'email' ? maskEmail(destination) : maskPhone(destination),
+      deliveryMode: deliveryResult?.deliveryMode || 'live',
+      ...(deliveryResult?.deliveryMode === 'demo'
+        ? {
+            devCode: deliveryResult.devCode,
+            previewUrl: deliveryResult.previewUrl || null
+          }
+        : {})
     });
   } catch (err) {
     console.error(err);
