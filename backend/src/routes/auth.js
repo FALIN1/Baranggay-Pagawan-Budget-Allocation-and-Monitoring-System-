@@ -8,10 +8,16 @@ const path = require('path');
 const fs = require('fs');
 const { db, logAudit, notifyAdmins } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
-const { maskEmail, maskPhone, sendEmailOTP, sendSmsOTP } = require('../utils/otpDelivery');
+const { maskEmail, isSmtpConfigured, sendEmailOTP } = require('../utils/otpDelivery');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_for_barangay_budget';
 const MAX_LOGIN_ATTEMPTS = 3;
+const OTP_EXPIRY_MINUTES = 5;
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
+const MAX_OTP_ATTEMPTS = 5;
+
+// Tracks per-email request timestamps in memory to enforce a 60s cooldown uniformly without leaking account existence
+const emailResendCooldowns = new Map();
 
 // Setup multer storage for resident registration ID upload
 const uploadsDir = path.join(__dirname, '../../uploads');
@@ -47,9 +53,7 @@ function buildRecoveryInfo(user) {
   return {
     username: user.username,
     hasEmail: Boolean(user.email && user.email.trim()),
-    hasPhone: Boolean(user.contact && user.contact.trim()),
     maskedEmail: maskEmail(user.email),
-    maskedPhone: maskPhone(user.contact),
     isLocked: Boolean(user.is_locked)
   };
 }
@@ -82,7 +86,7 @@ router.post('/login', (req, res) => {
         locked: true,
         attemptsRemaining: 0,
         ...buildRecoveryInfo(user),
-        message: 'Account locked after 3 failed login attempts. You must change your password via verification code sent to your registered mobile number or email.'
+        message: 'Account locked after 3 failed login attempts. Reset your password using your registered email address.'
       });
     }
 
@@ -100,7 +104,7 @@ router.post('/login', (req, res) => {
           locked: true,
           attemptsRemaining: 0,
           ...buildRecoveryInfo({ ...user, is_locked: 1 }),
-          message: 'Maximum 3 login attempts reached. Your account is now locked. Please change your password using your registered email or mobile number.'
+          message: 'Maximum 3 login attempts reached. Your account is now locked. Reset your password via your registered email address.'
         });
       }
 
@@ -145,105 +149,204 @@ router.post('/login', (req, res) => {
   }
 });
 
-// POST /api/auth/forgot-password/lookup
-router.post('/forgot-password/lookup', (req, res) => {
-  const { username } = req.body;
-  if (!username || !username.trim()) {
-    return res.status(400).json({ message: 'Username is required.' });
+// Helper: resolve account by email or username
+function findUserByEmailOrUsername(email, username) {
+  if (email && String(email).trim()) {
+    return db.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) ORDER BY id ASC LIMIT 1').get(String(email).trim());
+  }
+  if (username && String(username).trim()) {
+    return db.prepare('SELECT * FROM users WHERE username = ?').get(String(username).trim());
+  }
+  return null;
+}
+
+// Helper: verify latest active OTP for a user with attempt limiting & expiry check
+function verifyLatestOtpForUser(user, rawCode) {
+  if (!user) {
+    return { valid: false, status: 400, message: 'Verification code is invalid or has expired. Please request a new code.' };
   }
 
-  try {
-    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
-    if (!user) {
-      return res.status(404).json({ message: 'Account not found. Please check your username.' });
+  const record = db.prepare(`
+    SELECT * FROM password_reset_codes
+    WHERE user_id = ? AND channel = 'email' AND used = 0 AND expires_at > datetime('now')
+    ORDER BY id DESC LIMIT 1
+  `).get(user.id);
+
+  if (!record) {
+    return { valid: false, status: 400, message: 'Verification code is invalid or has expired. Please request a new code.' };
+  }
+
+  if ((record.attempts || 0) >= MAX_OTP_ATTEMPTS) {
+    db.prepare('UPDATE password_reset_codes SET used = 1 WHERE id = ?').run(record.id);
+    return { valid: false, status: 429, message: 'Too many invalid verification attempts. Please request a new verification code.' };
+  }
+
+  const isCodeValid = bcrypt.compareSync(String(rawCode).trim(), record.code_hash);
+  if (!isCodeValid) {
+    const nextAttempts = (record.attempts || 0) + 1;
+    const exhausted = nextAttempts >= MAX_OTP_ATTEMPTS;
+    db.prepare('UPDATE password_reset_codes SET attempts = ?, used = CASE WHEN ? = 1 THEN 1 ELSE used END WHERE id = ?')
+      .run(nextAttempts, exhausted ? 1 : 0, record.id);
+
+    if (exhausted) {
+      return { valid: false, status: 429, message: 'Maximum verification attempts exceeded. Please request a new verification code.' };
     }
-    res.json(buildRecoveryInfo(user));
+    return {
+      valid: false,
+      status: 400,
+      message: `Incorrect verification code. ${MAX_OTP_ATTEMPTS - nextAttempts} attempt(s) remaining.`
+    };
+  }
+
+  return { valid: true, record };
+}
+
+// Shared handler: generate, hash, store (5-min expiry), and send 6-digit OTP via Gmail SMTP
+async function handleOtpRequest(req, res, { emailInput, usernameInput }) {
+  const emailTrimmed = emailInput ? String(emailInput).trim() : '';
+  let user = null;
+  let targetEmail = emailTrimmed;
+
+  if (emailTrimmed) {
+    if (!/^\S+@\S+\.\S+$/.test(emailTrimmed)) {
+      return res.status(400).json({ message: 'Please enter a valid email address.' });
+    }
+    user = db.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) ORDER BY id ASC LIMIT 1').get(emailTrimmed);
+  } else if (usernameInput && String(usernameInput).trim()) {
+    user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(usernameInput).trim());
+    targetEmail = user && user.email ? user.email.trim() : '';
+  } else {
+    return res.status(400).json({ message: 'Registered email address is required.' });
+  }
+
+  if (!isSmtpConfigured()) {
+    return res.status(503).json({
+      message: 'Gmail SMTP is not configured on the server yet. Set SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, and SMTP_PASS (Google App Password) in backend/.env and restart the server.'
+    });
+  }
+
+  const cooldownKey = (targetEmail || `user:${String(usernameInput || '').trim().toLowerCase()}`).toLowerCase();
+  const nowMs = Date.now();
+  const lastSentMs = emailResendCooldowns.get(cooldownKey) || 0;
+  let remainingSeconds = Math.ceil((OTP_RESEND_COOLDOWN_SECONDS * 1000 - (nowMs - lastSentMs)) / 1000);
+
+  if (user && remainingSeconds <= 0) {
+    const recentDbRow = db.prepare(`
+      SELECT CAST((strftime('%s', 'now') - strftime('%s', created_at)) AS INTEGER) AS elapsed_sec
+      FROM password_reset_codes
+      WHERE user_id = ? AND channel = 'email'
+      ORDER BY id DESC LIMIT 1
+    `).get(user.id);
+    if (recentDbRow && typeof recentDbRow.elapsed_sec === 'number' && recentDbRow.elapsed_sec < OTP_RESEND_COOLDOWN_SECONDS) {
+      remainingSeconds = OTP_RESEND_COOLDOWN_SECONDS - recentDbRow.elapsed_sec;
+    }
+  }
+
+  if (remainingSeconds > 0) {
+    return res.status(429).json({
+      message: `Please wait ${remainingSeconds} second(s) before requesting another verification code.`,
+      retryAfter: remainingSeconds
+    });
+  }
+
+  const genericSuccessMessage = 'If an account is registered with that email address, a 6-digit verification code has been sent via Gmail SMTP.';
+
+  // Set cooldown upfront regardless of account existence to prevent email enumeration via timing/429
+  emailResendCooldowns.set(cooldownKey, nowMs);
+
+  if (!user || !user.email || !user.email.trim()) {
+    return res.json({
+      message: genericSuccessMessage,
+      cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+      expiresInMinutes: OTP_EXPIRY_MINUTES
+    });
+  }
+
+  const destination = user.email.trim();
+  const code = String(crypto.randomInt(100000, 1000000));
+  const codeHash = bcrypt.hashSync(code, 10);
+
+  // Invalidate any previous unused OTPs for this user
+  db.prepare('UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0').run(user.id);
+
+  const insertRes = db.prepare(`
+    INSERT INTO password_reset_codes (user_id, channel, destination, code_hash, expires_at)
+    VALUES (?, 'email', ?, ?, datetime('now', '+5 minutes'))
+  `).run(user.id, destination, codeHash);
+
+  const codeId = insertRes.lastInsertRowid;
+
+  try {
+    await sendEmailOTP(destination, user.full_name, code);
+  } catch (deliveryErr) {
+    db.prepare('DELETE FROM password_reset_codes WHERE id = ?').run(codeId);
+    emailResendCooldowns.delete(cooldownKey);
+    console.error('Gmail SMTP OTP delivery failed:', deliveryErr.message);
+    return res.status(deliveryErr.statusCode || 502).json({
+      message: 'Failed to send verification email via Gmail SMTP. Please verify your Gmail SMTP configuration and try again.'
+    });
+  }
+
+  logAudit(user.id, 'PASSWORD_RESET_CODE_SENT', 'users', user.id, `Sent 5-minute password reset OTP via Gmail SMTP to ${maskEmail(destination)}`, req.ip);
+
+  return res.json({
+    message: genericSuccessMessage,
+    cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS,
+    expiresInMinutes: OTP_EXPIRY_MINUTES
+  });
+}
+
+// POST /api/auth/forgot-password/request - Email-only OTP request via Gmail SMTP
+router.post('/forgot-password/request', async (req, res) => {
+  try {
+    return await handleOtpRequest(req, res, { emailInput: req.body?.email });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: 'Error looking up account recovery options.' });
+    return res.status(500).json({ message: 'Server error while processing password reset request.' });
   }
 });
 
-// POST /api/auth/forgot-password/send-code
+// POST /api/auth/forgot-password/send-code - Email-only OTP request (supports locked-account recovery)
 router.post('/forgot-password/send-code', async (req, res) => {
-  const { username, channel } = req.body;
+  try {
+    return await handleOtpRequest(req, res, { emailInput: req.body?.email, usernameInput: req.body?.username });
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ message: 'Server error while sending verification code.' });
+  }
+});
 
-  if (!username || !['email', 'sms'].includes(channel)) {
-    return res.status(400).json({ message: 'Username and a valid delivery channel (email or sms) are required.' });
+// POST /api/auth/forgot-password/verify-otp - Verify 6-digit OTP before resetting password
+router.post('/forgot-password/verify-otp', (req, res) => {
+  const { email, username, code } = req.body || {};
+
+  if ((!email && !username) || !code || !/^\d{6}$/.test(String(code).trim())) {
+    return res.status(400).json({ message: 'Valid email address and 6-digit verification code are required.' });
   }
 
   try {
-    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
-    if (!user) {
-      return res.status(404).json({ message: 'Account not found.' });
+    const user = findUserByEmailOrUsername(email, username);
+    const result = verifyLatestOtpForUser(user, code);
+    if (!result.valid) {
+      return res.status(result.status).json({ message: result.message });
     }
 
-    const destination = channel === 'email' ? (user.email || '').trim() : (user.contact || '').trim();
-    if (!destination) {
-      return res.status(400).json({
-        message: channel === 'email'
-          ? 'No registered email address is saved on this account. Please contact an administrator to update your email or use your mobile number.'
-          : 'No registered mobile number is saved on this account. Please contact an administrator or use your email.'
-      });
-    }
-
-    const code = String(crypto.randomInt(100000, 1000000));
-    const codeHash = bcrypt.hashSync(code, 10);
-
-    // Invalidate previous unused codes for this user
-    db.prepare('UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0').run(user.id);
-
-    const insertRes = db.prepare(`
-      INSERT INTO password_reset_codes (user_id, channel, destination, code_hash, expires_at)
-      VALUES (?, ?, ?, ?, datetime('now', '+10 minutes'))
-    `).run(user.id, channel, destination, codeHash);
-
-    const codeId = insertRes.lastInsertRowid;
-
-    let deliveryResult;
-    try {
-      if (channel === 'email') {
-        deliveryResult = await sendEmailOTP(destination, user.full_name, code);
-      } else {
-        deliveryResult = await sendSmsOTP(destination, user.full_name, code);
-      }
-    } catch (deliveryErr) {
-      // Remove the code record if real delivery failed so user gets an accurate failure notice
-      db.prepare('DELETE FROM password_reset_codes WHERE id = ?').run(codeId);
-      console.error('OTP delivery failed:', deliveryErr.message);
-      return res.status(deliveryErr.statusCode || 500).json({
-        message: deliveryErr.message || 'Failed to deliver verification code.'
-      });
-    }
-
-    logAudit(user.id, 'PASSWORD_RESET_CODE_SENT', 'users', user.id, `Sent password reset verification code via ${channel} (${deliveryResult?.deliveryMode || 'live'})`, req.ip);
-
-    res.json({
-      message: channel === 'email'
-        ? `Verification code sent to ${maskEmail(destination)}.`
-        : `Verification code sent to ${maskPhone(destination)}.`,
-      channel,
-      maskedDestination: channel === 'email' ? maskEmail(destination) : maskPhone(destination),
-      deliveryMode: deliveryResult?.deliveryMode || 'live',
-      ...(deliveryResult?.deliveryMode === 'demo'
-        ? {
-            devCode: deliveryResult.devCode,
-            previewUrl: deliveryResult.previewUrl || null
-          }
-        : {})
+    return res.json({
+      verified: true,
+      message: 'Verification code confirmed. You may now set a new password.'
     });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: 'Server error while sending verification code.' });
+    return res.status(500).json({ message: 'Server error while verifying code.' });
   }
 });
 
-// POST /api/auth/forgot-password/reset
+// POST /api/auth/forgot-password/reset - Verify OTP, consume once, and update password securely
 router.post('/forgot-password/reset', (req, res) => {
-  const { username, code, new_password } = req.body;
+  const { email, username, code, new_password } = req.body || {};
 
-  if (!username || !code || !new_password) {
-    return res.status(400).json({ message: 'Username, verification code, and new password are required.' });
+  if ((!email && !username) || !code || !new_password) {
+    return res.status(400).json({ message: 'Registered email, 6-digit verification code, and new password are required.' });
   }
 
   if (String(new_password).length < 6) {
@@ -251,46 +354,26 @@ router.post('/forgot-password/reset', (req, res) => {
   }
 
   try {
-    const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
-    if (!user) {
-      return res.status(404).json({ message: 'Account not found.' });
+    const user = findUserByEmailOrUsername(email, username);
+    const result = verifyLatestOtpForUser(user, code);
+    if (!result.valid) {
+      return res.status(result.status).json({ message: result.message });
     }
 
-    const record = db.prepare(`
-      SELECT * FROM password_reset_codes
-      WHERE user_id = ? AND used = 0 AND expires_at > datetime('now')
-      ORDER BY id DESC LIMIT 1
-    `).get(user.id);
-
-    if (!record) {
-      return res.status(400).json({ message: 'Verification code is invalid or has expired. Please request a new code.' });
-    }
-
-    if ((record.attempts || 0) >= 5) {
-      db.prepare('UPDATE password_reset_codes SET used = 1 WHERE id = ?').run(record.id);
-      return res.status(400).json({ message: 'Too many invalid verification attempts. Please request a new code.' });
-    }
-
-    const isCodeValid = bcrypt.compareSync(String(code).trim(), record.code_hash);
-    if (!isCodeValid) {
-      db.prepare('UPDATE password_reset_codes SET attempts = attempts + 1 WHERE id = ?').run(record.id);
-      return res.status(400).json({ message: 'Incorrect verification code. Please check the code and try again.' });
-    }
-
-    const hashedPassword = bcrypt.hashSync(new_password, 10);
+    const hashedPassword = bcrypt.hashSync(new_password, 12);
 
     db.transaction(() => {
       db.prepare('UPDATE users SET password = ?, failed_login_attempts = 0, is_locked = 0 WHERE id = ?')
         .run(hashedPassword, user.id);
-      db.prepare('UPDATE password_reset_codes SET used = 1 WHERE id = ?').run(record.id);
+      db.prepare('UPDATE password_reset_codes SET used = 1 WHERE id = ?').run(result.record.id);
     })();
 
-    logAudit(user.id, 'PASSWORD_RESET', 'users', user.id, `Password changed and account unlocked via ${record.channel} verification`, req.ip);
+    logAudit(user.id, 'PASSWORD_RESET', 'users', user.id, 'Password changed and account unlocked via Gmail SMTP OTP verification', req.ip);
 
-    res.json({ message: 'Password updated and account unlocked! You can now login with your new password.' });
+    return res.json({ message: 'Password updated successfully! You can now log in with your new password.' });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: 'Server error while resetting password.' });
+    return res.status(500).json({ message: 'Server error while resetting password.' });
   }
 });
 
