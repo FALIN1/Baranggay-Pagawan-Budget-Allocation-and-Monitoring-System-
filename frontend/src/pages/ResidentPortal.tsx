@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { BarChart, Bar, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import Modal from '../components/Modal';
+import pagawanSeal from '../assets/pagawan_seal.png';
 import Badge from '../components/Badge';
 
 const COLORS = ['#10802E', '#274C0A', '#1E40AF', '#854D0E', '#9D174D', '#15803D', '#4338CA'];
@@ -140,11 +141,11 @@ export const ResidentPortal: React.FC = () => {
       <header className="bg-brand-secondary text-white shadow-md">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full border-2 border-emerald-700 overflow-hidden shadow-md flex-shrink-0">
+            <div className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full border-2 border-emerald-700 bg-black overflow-hidden shadow-md flex-shrink-0">
               <img 
-                src="/pagawan_seal.png" 
+                src={pagawanSeal} 
                 alt="Barangay Pagawan Seal" 
-                className="w-full h-full object-cover scale-[1.01]"
+                className="w-full h-full object-cover scale-[1.03] block"
               />
             </div>
             <div className="min-w-0">
@@ -700,11 +701,11 @@ export const ResidentPortal: React.FC = () => {
             >
               {/* Header Letterhead */}
               <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-3 sm:gap-4 border-b border-brand-secondary pb-4">
-                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary overflow-hidden shadow-md flex-shrink-0">
+                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary bg-black overflow-hidden shadow-md flex-shrink-0">
                   <img 
-                    src="/pagawan_seal.png" 
+                    src={pagawanSeal} 
                     alt="Barangay Pagawan Seal" 
-                    className="w-full h-full object-cover scale-[1.01]"
+                    className="w-full h-full object-cover scale-[1.03] block"
                   />
                 </div>
                 <div>

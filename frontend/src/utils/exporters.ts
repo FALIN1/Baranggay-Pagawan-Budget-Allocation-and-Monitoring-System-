@@ -1,5 +1,6 @@
 import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
+import pagawanSeal from '../assets/pagawan_seal.png';
 
 /**
  * Exports data to a CSV file.
@@ -74,7 +75,7 @@ export const exportTableToPDF = async (
     // Drawing Barangay Pagawan Official Header
     // Add circular logo
     try {
-      pdf.addImage('/pagawan_seal.png', 'PNG', 15, 7, 25, 25);
+      pdf.addImage(pagawanSeal, 'PNG', 15, 7, 25, 25);
     } catch (e) {
       // Fallback if image isn't loaded/accessible
       pdf.setDrawColor(16, 128, 46); // Primary Green

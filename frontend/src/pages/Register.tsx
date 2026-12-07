@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ShieldCheck, Upload, AlertCircle, ArrowLeft, Eye, EyeOff } from 'lucide-react';
+import pagawanSeal from '../assets/pagawan_seal.png';
 
 export const Register: React.FC = () => {
   const { register: registerApi } = useAuth();
@@ -91,11 +92,11 @@ export const Register: React.FC = () => {
         
         {/* Header */}
         <div className="flex flex-col items-center mb-5 sm:mb-6">
-          <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-full border-2 border-brand-primary overflow-hidden mb-3 shadow-md flex-shrink-0">
+          <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-full border-2 border-brand-primary bg-black overflow-hidden mb-3 shadow-md flex-shrink-0">
             <img 
-              src="/pagawan_seal.png" 
+              src={pagawanSeal} 
               alt="Barangay Pagawan Seal" 
-              className="w-full h-full object-cover scale-[1.01]"
+              className="w-full h-full object-cover scale-[1.03] block"
             />
           </div>
           <h2 className="text-lg sm:text-xl font-bold text-brand-secondary font-sans">Resident Registration</h2>

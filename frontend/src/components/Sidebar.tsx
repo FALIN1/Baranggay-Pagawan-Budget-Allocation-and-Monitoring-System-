@@ -2,6 +2,7 @@ import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { formatRoleLabel } from '../utils/formatters';
+import pagawanSeal from '../assets/pagawan_seal.png';
 import { 
   LayoutDashboard, 
   Wallet, 
@@ -69,11 +70,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
             <X size={22} />
           </button>
 
-          <div className="w-40 h-40 lg:w-44 lg:h-44 rounded-full border-2 border-emerald-700 overflow-hidden mb-3 shadow-lg flex-shrink-0">
+          <div className="w-40 h-40 lg:w-44 lg:h-44 rounded-full border-2 border-emerald-700 bg-black overflow-hidden mb-3 shadow-lg flex-shrink-0">
             <img 
-              src="/pagawan_seal.png" 
+              src={pagawanSeal} 
               alt="Barangay Pagawan Seal" 
-              className="w-full h-full object-cover scale-[1.01]"
+              className="w-full h-full object-cover scale-[1.03] block"
             />
           </div>
           <div className="text-center">
