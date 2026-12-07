@@ -69,11 +69,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
             <X size={22} />
           </button>
 
-          <img 
-            src="/pagawan_seal.png" 
-            alt="Barangay Pagawan Seal" 
-            className="w-40 h-40 lg:w-44 lg:h-44 rounded-full border-2 border-emerald-700 bg-white mb-3 object-contain shadow-lg"
-          />
+          <div className="w-40 h-40 lg:w-44 lg:h-44 rounded-full border-2 border-emerald-700 overflow-hidden mb-3 shadow-lg flex-shrink-0">
+            <img 
+              src="/pagawan_seal.png" 
+              alt="Barangay Pagawan Seal" 
+              className="w-full h-full object-cover scale-[1.01]"
+            />
+          </div>
           <div className="text-center">
             <h1 className="font-bold text-base leading-tight tracking-wider uppercase">PAGAWAN</h1>
             <p className="text-[10px] text-emerald-300 tracking-wider font-semibold uppercase mt-0.5">Budget Allocation & Monitoring</p>

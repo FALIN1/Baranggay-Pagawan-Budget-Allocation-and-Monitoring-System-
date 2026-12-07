@@ -91,11 +91,13 @@ export const Register: React.FC = () => {
         
         {/* Header */}
         <div className="flex flex-col items-center mb-5 sm:mb-6">
-          <img 
-            src="/pagawan_seal.png" 
-            alt="Barangay Pagawan Seal" 
-            className="w-36 h-36 sm:w-44 sm:h-44 rounded-full border-2 border-brand-primary bg-white mb-3 object-contain shadow-md"
-          />
+          <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-full border-2 border-brand-primary overflow-hidden mb-3 shadow-md flex-shrink-0">
+            <img 
+              src="/pagawan_seal.png" 
+              alt="Barangay Pagawan Seal" 
+              className="w-full h-full object-cover scale-[1.01]"
+            />
+          </div>
           <h2 className="text-lg sm:text-xl font-bold text-brand-secondary font-sans">Resident Registration</h2>
           <p className="text-[10px] sm:text-xs text-gray-500 font-semibold tracking-wider uppercase mt-1">Barangay Pagawan Portal</p>
         </div>

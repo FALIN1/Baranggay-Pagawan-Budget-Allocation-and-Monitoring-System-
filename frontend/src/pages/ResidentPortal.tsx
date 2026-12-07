@@ -140,11 +140,13 @@ export const ResidentPortal: React.FC = () => {
       <header className="bg-brand-secondary text-white shadow-md">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-            <img 
-              src="/pagawan_seal.png" 
-              alt="Barangay Pagawan Seal" 
-              className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full border-2 border-emerald-700 bg-white object-contain shadow-md flex-shrink-0"
-            />
+            <div className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full border-2 border-emerald-700 overflow-hidden shadow-md flex-shrink-0">
+              <img 
+                src="/pagawan_seal.png" 
+                alt="Barangay Pagawan Seal" 
+                className="w-full h-full object-cover scale-[1.01]"
+              />
+            </div>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base md:text-lg font-bold tracking-wider leading-tight truncate">BARANGAY PAGAWAN</h1>
               <p className="text-[10px] sm:text-xs text-emerald-300 font-semibold uppercase truncate">Budget & Transparency Portal</p>
@@ -698,11 +700,13 @@ export const ResidentPortal: React.FC = () => {
             >
               {/* Header Letterhead */}
               <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-3 sm:gap-4 border-b border-brand-secondary pb-4">
-                <img 
-                  src="/pagawan_seal.png" 
-                  alt="Barangay Pagawan Seal" 
-                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary bg-white object-contain shadow-md flex-shrink-0"
-                />
+                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary overflow-hidden shadow-md flex-shrink-0">
+                  <img 
+                    src="/pagawan_seal.png" 
+                    alt="Barangay Pagawan Seal" 
+                    className="w-full h-full object-cover scale-[1.01]"
+                  />
+                </div>
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-brand-secondary tracking-wide uppercase leading-tight">Barangay Pagawan</h2>
                   <p className="text-xs text-gray-500 font-semibold">MUNICIPALITY OF MANTICAO, MISAMIS ORIENTAL</p>

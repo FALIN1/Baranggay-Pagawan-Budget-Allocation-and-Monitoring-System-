@@ -694,11 +694,13 @@ export const Reports: React.FC = () => {
               className="p-4 sm:p-8 bg-white border border-gray-200 shadow-inner rounded-xl space-y-5 sm:space-y-6 text-gray-800 overflow-x-auto"
             >
               <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-3 sm:gap-4 border-b border-brand-secondary pb-4">
-                <img
-                  src="/pagawan_seal.png"
-                  alt="Barangay Pagawan Seal"
-                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary bg-white object-contain shadow-md flex-shrink-0"
-                />
+                <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary overflow-hidden shadow-md flex-shrink-0">
+                  <img
+                    src="/pagawan_seal.png"
+                    alt="Barangay Pagawan Seal"
+                    className="w-full h-full object-cover scale-[1.01]"
+                  />
+                </div>
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-brand-secondary tracking-wide uppercase leading-tight">Barangay Pagawan</h2>
                   <p className="text-xs text-gray-500 font-semibold">MUNICIPALITY OF MANTICAO, MISAMIS ORIENTAL</p>

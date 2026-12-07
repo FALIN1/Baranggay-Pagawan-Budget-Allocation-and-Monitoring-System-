@@ -205,11 +205,13 @@ export const Login: React.FC = () => {
     <div className="min-h-screen flex items-center justify-center px-3 sm:px-4 py-6 sm:py-12">
       <div className="w-full max-w-md bg-white/95 backdrop-blur-md rounded-2xl shadow-xl border border-white/20 p-5 sm:p-8 flex flex-col items-center">
         {/* Barangay Seal */}
-        <img
-          src="/pagawan_seal.png"
-          alt="Barangay Pagawan Seal"
-          className="w-40 h-40 sm:w-48 sm:h-48 md:w-52 md:h-52 rounded-full border-2 border-brand-primary bg-white mb-3 sm:mb-4 shadow-lg object-contain"
-        />
+        <div className="w-40 h-40 sm:w-48 sm:h-48 md:w-52 md:h-52 rounded-full border-2 border-brand-primary overflow-hidden mb-3 sm:mb-4 shadow-lg flex-shrink-0">
+          <img
+            src="/pagawan_seal.png"
+            alt="Barangay Pagawan Seal"
+            className="w-full h-full object-cover scale-[1.01]"
+          />
+        </div>
 
         {/* Title */}
         <h2 className="text-base sm:text-lg font-bold text-brand-secondary text-center tracking-wide font-sans uppercase">
