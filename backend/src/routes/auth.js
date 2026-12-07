@@ -9,8 +9,10 @@ const fs = require('fs');
 const { db, logAudit, notifyAdmins } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const { maskEmail, isSmtpConfigured, sendEmailOTP } = require('../utils/otpDelivery');
+const { getJwtSecret, validatePasswordStrength, sanitizePlainText } = require('../config/security');
+const { scanAndValidateUploadedFile } = require('../utils/fileScanner');
+const { SUPPORTING_ALLOWED_EXTS } = require('../utils/attachments');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_for_barangay_budget';
 const MAX_LOGIN_ATTEMPTS = 3;
 const OTP_EXPIRY_MINUTES = 5;
 const OTP_RESEND_COOLDOWN_SECONDS = 60;
@@ -30,8 +32,9 @@ const storage = multer.diskStorage({
     cb(null, uploadsDir);
   },
   filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'resident-id-' + uniqueSuffix + path.extname(file.originalname));
+    const ext = path.extname(file.originalname).toLowerCase();
+    const randomId = crypto.randomBytes(16).toString('hex');
+    cb(null, `resident-id-${Date.now()}-${randomId}${ext}`);
   }
 });
 
@@ -70,6 +73,7 @@ router.post('/login', (req, res) => {
     const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
     
     if (!user) {
+      logAudit(null, 'USER_LOGIN_FAILED', 'users', null, `Failed login attempt for unknown username: ${sanitizePlainText(username, 64)}`, req.ip);
       return res.status(401).json({ message: 'Invalid username or password.' });
     }
 
@@ -109,6 +113,7 @@ router.post('/login', (req, res) => {
       }
 
       const attemptsRemaining = MAX_LOGIN_ATTEMPTS - nextAttempts;
+      logAudit(user.id, 'USER_LOGIN_FAILED', 'users', user.id, `Failed login attempt ${nextAttempts}/${MAX_LOGIN_ATTEMPTS} for ${user.username}`, req.ip);
       return res.status(401).json({
         locked: false,
         attemptsRemaining,
@@ -122,9 +127,15 @@ router.post('/login', (req, res) => {
     }
 
     const token = jwt.sign(
-      { id: user.id, username: user.username, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '8h' }
+      {
+        id: user.id,
+        username: user.username,
+        role: user.role,
+        tv: Number(user.token_version || 0),
+        jti: crypto.randomUUID()
+      },
+      getJwtSecret(),
+      { expiresIn: process.env.JWT_EXPIRES_IN || '8h' }
     );
 
     // Log the successful login audit
@@ -349,8 +360,9 @@ router.post('/forgot-password/reset', (req, res) => {
     return res.status(400).json({ message: 'Registered email, 6-digit verification code, and new password are required.' });
   }
 
-  if (String(new_password).length < 6) {
-    return res.status(400).json({ message: 'New password must be at least 6 characters long.' });
+  const pwError = validatePasswordStrength(new_password);
+  if (pwError) {
+    return res.status(400).json({ message: pwError });
   }
 
   try {
@@ -363,7 +375,7 @@ router.post('/forgot-password/reset', (req, res) => {
     const hashedPassword = bcrypt.hashSync(new_password, 12);
 
     db.transaction(() => {
-      db.prepare('UPDATE users SET password = ?, failed_login_attempts = 0, is_locked = 0 WHERE id = ?')
+      db.prepare('UPDATE users SET password = ?, failed_login_attempts = 0, is_locked = 0, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?')
         .run(hashedPassword, user.id);
       db.prepare('UPDATE password_reset_codes SET used = 1 WHERE id = ?').run(result.record.id);
     })();
@@ -392,14 +404,30 @@ router.post('/register', upload.single('valid_id'), (req, res) => {
     return res.status(400).json({ message: 'Valid ID upload is required for registration.' });
   }
 
+  const pwError = validatePasswordStrength(password);
+  if (pwError) {
+    if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+    return res.status(400).json({ message: pwError });
+  }
+
+  const scanResult = scanAndValidateUploadedFile(req.file, { allowedExts: SUPPORTING_ALLOWED_EXTS });
+  if (!scanResult.safe) {
+    logAudit(null, 'SECURITY_FILE_QUARANTINED', 'users', null, `Quarantined invalid registration ID upload: ${scanResult.reason}`, req.ip);
+    return res.status(400).json({ message: `Uploaded Valid ID rejected by security scan: ${scanResult.reason}` });
+  }
+
   try {
-    const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
+    const cleanUsername = sanitizePlainText(username, 64);
+    const cleanFullName = sanitizePlainText(full_name, 120);
+    const cleanAddress = sanitizePlainText(address, 255);
+    const cleanContact = sanitizePlainText(contact, 40);
+    const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(cleanUsername);
     if (existing) {
       fs.unlinkSync(req.file.path);
       return res.status(400).json({ message: 'Username is already taken.' });
     }
 
-    const hashedPassword = bcrypt.hashSync(password, 10);
+    const hashedPassword = bcrypt.hashSync(password, 12);
     const validIdPath = req.file.filename;
 
     const stmt = db.prepare(`
@@ -407,7 +435,7 @@ router.post('/register', upload.single('valid_id'), (req, res) => {
       VALUES (?, ?, ?, 'resident', 'pending', ?, ?, ?, ?)
     `);
 
-    const result = stmt.run(username, hashedPassword, full_name, address, contact, email ? email.trim() : null, validIdPath);
+    const result = stmt.run(cleanUsername, hashedPassword, cleanFullName, cleanAddress, cleanContact, email ? email.trim() : null, validIdPath);
     const newUserId = result.lastInsertRowid;
 
     // Send notifications to Captain & Treasurer
@@ -430,6 +458,24 @@ router.post('/register', upload.single('valid_id'), (req, res) => {
       fs.unlinkSync(req.file.path);
     }
     res.status(500).json({ message: 'Server error during registration.' });
+  }
+});
+
+// POST /api/auth/logout - revoke current JWT server-side
+router.post('/logout', authenticateToken, (req, res) => {
+  try {
+    if (req.tokenJti) {
+      const expIso = req.tokenExp
+        ? new Date(req.tokenExp * 1000).toISOString().slice(0, 19).replace('T', ' ')
+        : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+      db.prepare('INSERT OR IGNORE INTO revoked_tokens (jti, user_id, expires_at) VALUES (?, ?, ?)').run(req.tokenJti, req.user.id, expIso);
+      db.prepare("DELETE FROM revoked_tokens WHERE expires_at < datetime('now')").run();
+    }
+    logAudit(req.user.id, 'USER_LOGOUT', 'users', req.user.id, `User ${req.user.username} logged out`, req.ip);
+    res.json({ message: 'Logged out successfully.' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error logging out.' });
   }
 });
 

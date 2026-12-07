@@ -1,9 +1,14 @@
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 require('dotenv').config();
+
+const { validateProductionConfig, isProductionEnv, getAllowedCorsOrigins } = require('./config/security');
+validateProductionConfig();
 
 const { initDatabase } = require('./db/database');
 
@@ -13,19 +18,98 @@ initDatabase();
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Middleware
-const allowedOrigins = process.env.FRONTEND_URL
-  ? process.env.FRONTEND_URL.split(',').map(origin => origin.trim()).filter(Boolean)
-  : null;
+if (isProductionEnv() || String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true') {
+  app.set('trust proxy', 1);
+}
 
+// Security Headers (Helmet + CSP + Clickjacking + MIME-sniff protection)
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'blob:'],
+      fontSrc: ["'self'", 'data:'],
+      connectSrc: ["'self'"],
+      frameSrc: ["'self'", 'blob:'],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"]
+    }
+  },
+  frameguard: { action: 'deny' },
+  hsts: isProductionEnv() ? { maxAge: 31536000, includeSubDomains: true } : false
+}));
+
+// Optional HTTPS enforcement when behind TLS-terminating reverse proxy
+if (String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true') {
+  app.use((req, res, next) => {
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      return next();
+    }
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      return res.redirect(301, `https://${req.headers.host}${req.originalUrl}`);
+    }
+    return res.status(403).json({ message: 'HTTPS is required in production.' });
+  });
+}
+
+// Strict CORS configuration (approved origins only in production)
+const allowedOrigins = getAllowedCorsOrigins();
 app.use(cors({
-  origin: allowedOrigins && allowedOrigins.length > 0 ? allowedOrigins : true,
+  origin: (origin, callback) => {
+    // Allow non-browser / same-origin requests with no Origin header
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin)) return callback(null, true);
+    if (!isProductionEnv() && allowedOrigins.length === 0) return callback(null, true);
+    const corsErr = new Error('CORS policy: Origin is not authorized.');
+    corsErr.status = 403;
+    return callback(corsErr);
+  },
   credentials: true
 }));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
 
-// Ensure upload directory exists and protect private attachments from unauthenticated static access
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+// Rate limiters
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many requests from this IP. Please try again later.' }
+});
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many login attempts from this IP. Please wait 15 minutes and try again.' }
+});
+const otpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many password recovery requests. Please wait 15 minutes and try again.' }
+});
+const registerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many registration attempts. Please try again later.' }
+});
+
+app.use('/api', apiLimiter);
+app.use('/api/auth/login', loginLimiter);
+app.use('/api/auth/forgot-password', otpLimiter);
+app.use('/api/auth/register', registerLimiter);
+
+// Ensure upload directory exists and block direct static access to ALL private/sensitive files
 const uploadsDir = path.join(__dirname, '../uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
@@ -33,15 +117,21 @@ if (!fs.existsSync(uploadsDir)) {
 const { db } = require('./db/database');
 app.use('/uploads', (req, res, next) => {
   const filename = path.basename(req.path || '');
-  if (!filename || filename.startsWith('att-')) {
-    return res.status(403).json({ message: 'Private financial attachments must be accessed through authenticated download endpoints.' });
+  if (!filename || filename.startsWith('att-') || filename.startsWith('resident-id-')) {
+    return res.status(403).json({ message: 'Private documents and IDs must be accessed through authenticated API endpoints.' });
   }
   try {
-    const doc = db.prepare('SELECT is_public, visibility, budget_item_id, income_record_id, expenditure_record_id, revision_id FROM documents WHERE file_path = ? LIMIT 1').get(filename);
-    if (doc && (doc.is_public !== 1 || doc.visibility !== 'public' || doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id)) {
-      return res.status(403).json({ message: 'Private or internal documents require authenticated access.' });
+    const doc = db.prepare(`
+      SELECT is_public, visibility, budget_item_id, income_record_id, expenditure_record_id, revision_id
+      FROM documents WHERE file_path = ? LIMIT 1
+    `).get(filename);
+    if (!doc || doc.is_public !== 1 || doc.visibility !== 'public' || doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id) {
+      return res.status(403).json({ message: 'Private or unlisted documents require authenticated access.' });
     }
-  } catch {}
+  } catch {
+    return res.status(403).json({ message: 'Access denied.' });
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   next();
 }, express.static(uploadsDir));
 
@@ -58,6 +148,7 @@ const dashboardRoutes = require('./routes/dashboard');
 const notificationRoutes = require('./routes/notifications');
 const auditRoutes = require('./routes/audit');
 const sdgRoutes = require('./routes/sdgs');
+const backupRoutes = require('./routes/backups');
 
 // Route Registration
 app.use('/api/auth', authRoutes);
@@ -72,13 +163,23 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/audit', auditRoutes);
 app.use('/api/sdgs', sdgRoutes);
+app.use('/api/backups', backupRoutes);
 
-// Multer global error handler
+// Global safe error handler (never leaks stack traces or internal details in production)
 app.use((err, req, res, next) => {
   if (err instanceof require('multer').MulterError) {
     return res.status(400).json({ message: `Upload error: ${err.message}` });
-  } else if (err) {
-    return res.status(400).json({ message: err.message });
+  }
+  if (err) {
+    const status = err.status || err.statusCode || 400;
+    if (!isProductionEnv()) {
+      console.error(err);
+    } else {
+      console.error(`[${new Date().toISOString()}] ${status} ${req.method} ${req.originalUrl}: ${err.message}`);
+    }
+    return res.status(status).json({
+      message: status >= 500 && isProductionEnv() ? 'Internal server error.' : (err.message || 'Request failed.')
+    });
   }
   next();
 });

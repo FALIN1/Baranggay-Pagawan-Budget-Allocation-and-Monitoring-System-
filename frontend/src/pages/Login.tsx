@@ -173,8 +173,8 @@ export const Login: React.FC = () => {
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 6) {
-      setResetError('New password must be at least 6 characters long.');
+    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      setResetError('Password must be at least 8 characters with letters and numbers.');
       return;
     }
     if (newPassword !== confirmNewPassword) {
@@ -500,7 +500,7 @@ export const Login: React.FC = () => {
                     required
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="At least 6 characters"
+                    placeholder="At least 8 chars (letters & numbers)"
                     className="w-full pl-3 pr-10 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
                   />
                   <button

@@ -3,17 +3,24 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const yazl = require('yazl');
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { parseChecklist, syncBudgetItemDocumentStatus } = require('../utils/projectDocuments');
+const { assertSafeUploadPath } = require('../config/security');
+const { DISALLOWED_EXTS, scanAndValidateUploadedFile } = require('../utils/fileScanner');
 const {
   supportingUpload,
+  SUPPORTING_ALLOWED_EXTS,
   cleanupUploadedFiles,
+  scanFilesOrReject,
   saveTransactionAttachments,
   inferMimeType
 } = require('../utils/attachments');
+
+const DOC_LIBRARY_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv']);
 
 // Setup multer storage for document upload
 const uploadsDir = path.join(__dirname, '../../uploads');
@@ -26,8 +33,9 @@ const storage = multer.diskStorage({
     cb(null, uploadsDir);
   },
   filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'doc-' + uniqueSuffix + path.extname(file.originalname));
+    const ext = path.extname(file.originalname).toLowerCase();
+    const randomId = crypto.randomBytes(16).toString('hex');
+    cb(null, `doc-${Date.now()}-${randomId}${ext}`);
   }
 });
 
@@ -35,12 +43,11 @@ const upload = multer({
   storage: storage,
   limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit
   fileFilter: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const disallowed = ['.exe', '.bat', '.cmd', '.sh', '.msi', '.vbs', '.com', '.scr', '.ps1'];
-    if (!disallowed.includes(ext)) {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    if (!DISALLOWED_EXTS.has(ext) && DOC_LIBRARY_ALLOWED_EXTS.has(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Executable and script files are not allowed. Please upload documents only.'));
+      cb(new Error('Disallowed file type. Only PDF, Office documents, images, TXT, and CSV are permitted.'));
     }
   }
 });
@@ -151,6 +158,11 @@ router.post(
       return res.status(400).json({ message: 'Please select at least one PDF, JPG, JPEG, or PNG file.' });
     }
 
+    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    if (!scanCheck.ok) {
+      return res.status(400).json({ message: `Upload rejected by security scan: ${scanCheck.reason}` });
+    }
+
     if (!incomeId && !expId && !revId && !budgetId) {
       cleanupUploadedFiles(files);
       return res.status(400).json({ message: 'Target transaction, revision, or project ID is required.' });
@@ -259,6 +271,10 @@ router.post(
     if (!req.file) {
       return res.status(400).json({ message: 'Replacement PDF, JPG, JPEG, or PNG file is required.' });
     }
+    const scanCheck = scanFilesOrReject([req.file], { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    if (!scanCheck.ok) {
+      return res.status(400).json({ message: `Replacement rejected by security scan: ${scanCheck.reason}` });
+    }
     try {
       const oldDoc = db.prepare('SELECT * FROM documents WHERE id = ?').get(req.params.id);
       if (!oldDoc) {
@@ -337,6 +353,12 @@ router.post('/', authenticateToken, roleCheck(['captain', 'secretary', 'treasure
 
   if (!req.file) {
     return res.status(400).json({ message: 'A document file is required for upload.' });
+  }
+
+  const scan = scanAndValidateUploadedFile(req.file, { allowedExts: DOC_LIBRARY_ALLOWED_EXTS, userId: req.user.id });
+  if (!scan.safe) {
+    logAudit(req.user.id, 'SECURITY_FILE_QUARANTINED', 'documents', null, `Quarantined document "${path.basename(req.file.originalname || 'unknown')}": ${scan.reason}`, req.ip);
+    return res.status(400).json({ message: `Document rejected by security scan: ${scan.reason}` });
   }
 
   if (parsedBudgetItemId) {
@@ -455,19 +477,23 @@ router.get('/:id/preview', authenticateToken, (req, res) => {
       return res.status(404).json({ message: 'Document not found.' });
     }
     if (!authorizeDocAccess(doc, req.user)) {
+      logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized preview of private document "${doc.title}"`, req.ip);
       return res.status(403).json({ message: 'Access denied. Internal supporting documents cannot be viewed by unauthorized users.' });
     }
 
-    const filePath = path.join(uploadsDir, doc.file_path);
+    const filePath = assertSafeUploadPath(uploadsDir, doc.file_path);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ message: 'Physical file not found on server.' });
     }
 
+    logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Previewed document: ${doc.title}`, req.ip);
     const ext = path.extname(doc.file_path);
     const cleanTitle = (doc.original_filename || doc.title || 'document').replace(/[/\\?%*:|"<>]/g, '_');
     const previewName = cleanTitle.toLowerCase().endsWith(ext.toLowerCase()) ? cleanTitle : cleanTitle + ext;
     res.setHeader('Content-Type', inferMimeType(doc.file_path, doc.mime_type));
     res.setHeader('Content-Disposition', `inline; filename="${previewName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
     res.sendFile(filePath);
   } catch (err) {
     console.error(err);
@@ -484,17 +510,21 @@ router.get('/:id/download', authenticateToken, (req, res) => {
     }
 
     if (!authorizeDocAccess(doc, req.user)) {
+      logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized download of private document "${doc.title}"`, req.ip);
       return res.status(403).json({ message: 'Access denied. Document is not public.' });
     }
 
-    const filePath = path.join(uploadsDir, doc.file_path);
+    const filePath = assertSafeUploadPath(uploadsDir, doc.file_path);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ message: 'Physical file not found on server.' });
     }
 
+    logAudit(req.user.id, 'DOCUMENT_DOWNLOAD', 'documents', doc.id, `Downloaded document: ${doc.title}`, req.ip);
     const ext = path.extname(doc.file_path);
     const cleanTitle = (doc.original_filename || doc.title || 'document').replace(/[/\\?%*:|"<>]/g, '_');
     const downloadName = cleanTitle.toLowerCase().endsWith(ext.toLowerCase()) ? cleanTitle : cleanTitle + ext;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
     res.download(filePath, downloadName);
   } catch (err) {
     console.error(err);

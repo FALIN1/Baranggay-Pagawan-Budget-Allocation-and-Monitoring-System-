@@ -5,7 +5,9 @@ const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const {
   supportingUpload,
+  SUPPORTING_ALLOWED_EXTS,
   cleanupUploadedFiles,
+  scanFilesOrReject,
   saveTransactionAttachments,
   loadAttachmentsMap
 } = require('../utils/attachments');
@@ -192,6 +194,10 @@ router.post(
   supportingUpload.array('files', 10),
   (req, res) => {
     const files = req.files || [];
+    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    if (!scanCheck.ok) {
+      return res.status(400).json({ message: `Supporting attachment rejected: ${scanCheck.reason}` });
+    }
     const {
       budget_item_id,
       description,
@@ -472,6 +478,10 @@ router.put(
   supportingUpload.array('files', 10),
   (req, res) => {
     const files = req.files || [];
+    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    if (!scanCheck.ok) {
+      return res.status(400).json({ message: `Supporting attachment rejected: ${scanCheck.reason}` });
+    }
     const {
       description,
       payee,

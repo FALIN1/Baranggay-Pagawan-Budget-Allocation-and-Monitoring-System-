@@ -4,7 +4,7 @@
   "description": "Barangay Pagawan Budget Allocation and Monitoring System",
   "scripts": {
     "build": "npm --prefix frontend install --no-fund && npm --prefix frontend run build && npm --prefix backend install --no-fund",
-    "prestart": "node -e \"const fs=require('fs'),cp=require('child_process');const req=['express','multer','nodemailer','yazl','better-sqlite3'];if(req.some(p=>!fs.existsSync('backend/node_modules/'+p)))cp.execSync('npm --prefix backend install --no-fund',{stdio:'inherit'})\"",
+    "prestart": "node -e \"const fs=require('fs'),cp=require('child_process');const req=['express','multer','nodemailer','yazl','better-sqlite3','helmet','express-rate-limit'];if(req.some(p=>!fs.existsSync('backend/node_modules/'+p)))cp.execSync('npm --prefix backend install --no-fund',{stdio:'inherit'})\"",
     "start": "node backend/src/index.js",
     "dev": "npm run prestart && node --watch backend/src/index.js",
     "dev:backend": "npm --prefix backend run dev",

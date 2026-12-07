@@ -21,8 +21,26 @@ export const Accounts: React.FC = () => {
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [rejectingUser, setRejectingUser] = useState<User | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
-  const [viewingIdPath, setViewingIdPath] = useState<string | null>(null);
+  const [viewingIdDoc, setViewingIdDoc] = useState<{ url: string; isPdf: boolean; name: string } | null>(null);
   const [showEditPassword, setShowEditPassword] = useState(false);
+
+  const openValidIdViewer = async (targetUser: User) => {
+    try {
+      const res = await api.get(`/users/${targetUser.id}/valid-id`, { responseType: 'blob' });
+      const blobUrl = URL.createObjectURL(res.data);
+      const isPdf = (targetUser.valid_id_path || '').toLowerCase().endsWith('.pdf') || res.data?.type === 'application/pdf';
+      setViewingIdDoc({ url: blobUrl, isPdf, name: targetUser.full_name });
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Unable to load Valid ID document.' });
+    }
+  };
+
+  const closeValidIdViewer = () => {
+    if (viewingIdDoc?.url) {
+      URL.revokeObjectURL(viewingIdDoc.url);
+    }
+    setViewingIdDoc(null);
+  };
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm({
@@ -223,7 +241,7 @@ export const Accounts: React.FC = () => {
         <div>
           {row.valid_id_path ? (
             <button
-              onClick={() => setViewingIdPath(row.valid_id_path || null)}
+              onClick={() => openValidIdViewer(row)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-bold transition-all shadow-sm focus:outline-none"
               title="Click to view attached valid ID"
             >
@@ -679,28 +697,28 @@ export const Accounts: React.FC = () => {
 
       {/* Valid ID Document Viewer Modal */}
       <Modal
-        isOpen={viewingIdPath !== null}
-        onClose={() => setViewingIdPath(null)}
-        title="Uploaded Valid ID Document"
+        isOpen={viewingIdDoc !== null}
+        onClose={closeValidIdViewer}
+        title={viewingIdDoc ? `Uploaded Valid ID Document — ${viewingIdDoc.name}` : 'Uploaded Valid ID Document'}
         size="lg"
       >
-        {viewingIdPath && (
+        {viewingIdDoc && (
           <div className="flex flex-col items-center gap-4">
-            {viewingIdPath.toLowerCase().endsWith('.pdf') ? (
+            {viewingIdDoc.isPdf ? (
               <iframe 
-                src={`/uploads/${viewingIdPath}`} 
+                src={viewingIdDoc.url} 
                 title="Valid ID PDF" 
                 className="w-full h-[60vh] border border-gray-300 rounded-lg"
               />
             ) : (
               <img 
-                src={`/uploads/${viewingIdPath}`} 
+                src={viewingIdDoc.url} 
                 alt="Valid ID document" 
                 className="w-full max-h-[70vh] object-contain rounded-lg border border-gray-200"
               />
             )}
             <a 
-              href={`/uploads/${viewingIdPath}`} 
+              href={viewingIdDoc.url} 
               target="_blank" 
               rel="noreferrer"
               className="text-xs font-bold text-brand-primary hover:underline"

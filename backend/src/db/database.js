@@ -282,6 +282,15 @@ function initDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_project_sdgs_budget ON project_sdgs(budget_item_id);
     CREATE INDEX IF NOT EXISTS idx_project_sdgs_sdg ON project_sdgs(sdg_id);
+
+    -- Revoked JWT tracking (for secure server-side logout invalidation)
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+      jti TEXT PRIMARY KEY,
+      user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+      expires_at DATETIME NOT NULL,
+      revoked_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
   `);
 
   console.log('Database tables verified/created successfully.');
@@ -307,6 +316,9 @@ function migrateSchema() {
   }
   if (!userCols.includes('is_locked')) {
     db.exec('ALTER TABLE users ADD COLUMN is_locked BOOLEAN DEFAULT 0');
+  }
+  if (!userCols.includes('token_version')) {
+    db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 0');
   }
 
   // 2. Budget items table (needs 'pending_documents' status & required_documents JSON column)

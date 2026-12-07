@@ -18,7 +18,9 @@ const {
 } = require('../utils/sdgs');
 const {
   supportingUpload,
+  SUPPORTING_ALLOWED_EXTS,
   cleanupUploadedFiles,
+  scanFilesOrReject,
   saveTransactionAttachments,
   loadAttachmentsMap
 } = require('../utils/attachments');
@@ -604,6 +606,10 @@ router.post(
   supportingUpload.array('files', 10),
   (req, res) => {
     const files = req.files || [];
+    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    if (!scanCheck.ok) {
+      return res.status(400).json({ message: `Supporting attachment rejected: ${scanCheck.reason}` });
+    }
     const { budget_item_id, requested_amount, reason, submit_now, attachment_category } = req.body;
 
     const projectId = parseInt(budget_item_id, 10);
@@ -725,6 +731,10 @@ router.put(
   supportingUpload.array('files', 10),
   (req, res) => {
     const files = req.files || [];
+    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    if (!scanCheck.ok) {
+      return res.status(400).json({ message: `Supporting attachment rejected: ${scanCheck.reason}` });
+    }
     const { requested_amount, reason, resubmit, attachment_category } = req.body;
 
     try {

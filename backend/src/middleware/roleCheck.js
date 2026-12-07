@@ -1,3 +1,5 @@
+const { logAudit } = require('../db/database');
+
 function roleCheck(allowedRoles = []) {
   return (req, res, next) => {
     if (!req.user) {
@@ -5,6 +7,14 @@ function roleCheck(allowedRoles = []) {
     }
 
     if (!allowedRoles.includes(req.user.role)) {
+      logAudit(
+        req.user.id,
+        'UNAUTHORIZED_ACCESS_ATTEMPT',
+        'security',
+        null,
+        `Role "${req.user.role}" attempted restricted action ${req.method} ${req.originalUrl}`,
+        req.ip
+      );
       return res.status(403).json({ message: 'Forbidden. You do not have permission to access this resource.' });
     }
 

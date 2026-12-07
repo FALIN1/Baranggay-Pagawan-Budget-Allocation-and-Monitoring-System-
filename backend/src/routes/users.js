@@ -6,6 +6,13 @@ const fs = require('fs');
 const { db, logAudit, createNotification } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
+const {
+  parsePositiveInt,
+  validatePasswordStrength,
+  sanitizePlainText,
+  assertSafeUploadPath
+} = require('../config/security');
+const { inferMimeType } = require('../utils/attachments');
 
 // GET /api/users - List all users, filter by role/status
 router.get('/', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
@@ -124,7 +131,11 @@ router.put('/:id/suspend', authenticateToken, roleCheck(['captain', 'treasurer',
     }
 
     const newStatus = user.status === 'suspended' ? 'active' : 'suspended';
-    db.prepare('UPDATE users SET status = ? WHERE id = ?').run(newStatus, req.params.id);
+    if (newStatus === 'suspended') {
+      db.prepare('UPDATE users SET status = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?').run(newStatus, req.params.id);
+    } else {
+      db.prepare('UPDATE users SET status = ? WHERE id = ?').run(newStatus, req.params.id);
+    }
 
     // Log Audit
     logAudit(req.user.id, `USER_${newStatus.toUpperCase()}`, 'users', req.params.id, `${newStatus.charAt(0).toUpperCase() + newStatus.slice(1)} user account: ${user.username}`, req.ip);
@@ -178,43 +189,100 @@ router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer', 'sec
   }
 });
 
-// PUT /api/users/:id - Edit user profile (Self or Captain/Treasurer admin)
+// GET /api/users/:id/valid-id - authenticated admin-only access to resident valid ID document
+router.get('/:id/valid-id', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) {
+    return res.status(400).json({ message: 'Invalid user ID.' });
+  }
+  try {
+    const user = db.prepare('SELECT id, username, valid_id_path FROM users WHERE id = ?').get(targetId);
+    if (!user || !user.valid_id_path) {
+      return res.status(404).json({ message: 'Valid ID document not found.' });
+    }
+    const uploadsDir = path.join(__dirname, '../../uploads');
+    const safePath = assertSafeUploadPath(uploadsDir, user.valid_id_path);
+    if (!fs.existsSync(safePath)) {
+      return res.status(404).json({ message: 'Valid ID file not found on server.' });
+    }
+    logAudit(req.user.id, 'VALID_ID_VIEW', 'users', targetId, `Viewed resident Valid ID for ${user.username}`, req.ip);
+    res.setHeader('Content-Type', inferMimeType(safePath));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(safePath);
+  } catch (err) {
+    console.error(err);
+    res.status(403).json({ message: 'Invalid file access request.' });
+  }
+});
+
+// PUT /api/users/:id - Edit user profile (Self or Captain admin; never allows role/status escalation)
 router.put('/:id', authenticateToken, (req, res) => {
-  const isSelf = req.user.id == req.params.id;
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) {
+    return res.status(400).json({ message: 'Invalid user ID.' });
+  }
+
+  const isSelf = req.user.id === targetId;
   const isAdmin = ['captain', 'treasurer', 'secretary'].includes(req.user.role);
 
   if (!isSelf && !isAdmin) {
+    logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted to modify user #${targetId}`, req.ip);
     return res.status(403).json({ message: 'Permission denied.' });
   }
 
-  const { full_name, address, contact, email, password } = req.body;
+  const { full_name, address, contact, email, password, role, status } = req.body;
+
+  if (role !== undefined || status !== undefined) {
+    logAudit(req.user.id, 'PRIVILEGE_ESCALATION_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted role/status modification via profile endpoint`, req.ip);
+    return res.status(403).json({ message: 'Forbidden. Role and account status cannot be modified via profile updates.' });
+  }
 
   try {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
     if (!user) {
       return res.status(404).json({ message: 'User not found.' });
     }
 
+    // Prevent non-captain admins from modifying another administrator's credentials or profile (IDOR guard)
+    if (!isSelf && user.role !== 'resident' && req.user.role !== 'captain') {
+      logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'users', targetId, `Role "${req.user.role}" attempted to modify admin account ${user.username}`, req.ip);
+      return res.status(403).json({ message: 'Only the Barangay Captain can edit other administrator accounts.' });
+    }
+
     let updateQuery = 'UPDATE users SET full_name = ?, address = ?, contact = ?, email = ?';
     const params = [
-      full_name || user.full_name,
-      address !== undefined ? address : user.address,
-      contact !== undefined ? contact : user.contact,
-      email !== undefined ? (email ? email.trim() : null) : user.email
+      full_name ? sanitizePlainText(full_name, 120) : user.full_name,
+      address !== undefined ? sanitizePlainText(address, 255) : user.address,
+      contact !== undefined ? sanitizePlainText(contact, 40) : user.contact,
+      email !== undefined ? (email ? String(email).trim() : null) : user.email
     ];
 
-    if (password && password.trim() !== '') {
-      updateQuery += ', password = ?, failed_login_attempts = 0, is_locked = 0';
-      params.push(bcrypt.hashSync(password, 10));
+    let passwordChanged = false;
+    if (password && String(password).trim() !== '') {
+      const pwError = validatePasswordStrength(password);
+      if (pwError) {
+        return res.status(400).json({ message: pwError });
+      }
+      updateQuery += ', password = ?, failed_login_attempts = 0, is_locked = 0, token_version = COALESCE(token_version, 0) + 1';
+      params.push(bcrypt.hashSync(password, 12));
+      passwordChanged = true;
     }
 
     updateQuery += ' WHERE id = ?';
-    params.push(req.params.id);
+    params.push(targetId);
 
     db.prepare(updateQuery).run(...params);
 
     // Audit log
-    logAudit(req.user.id, 'USER_UPDATE', 'users', req.params.id, `Updated details of user: ${user.username}`, req.ip);
+    logAudit(
+      req.user.id,
+      passwordChanged ? 'PASSWORD_CHANGE' : 'USER_UPDATE',
+      'users',
+      targetId,
+      `${passwordChanged ? 'Changed password and updated' : 'Updated'} details of user: ${user.username}`,
+      req.ip
+    );
 
     res.json({ message: 'User details updated successfully.' });
   } catch (err) {

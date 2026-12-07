@@ -1,7 +1,9 @@
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
-const { db } = require('../db/database');
+const crypto = require('crypto');
+const { db, logAudit } = require('../db/database');
+const { scanAndValidateUploadedFile } = require('./fileScanner');
 
 const uploadsDir = path.join(__dirname, '../../uploads');
 if (!fs.existsSync(uploadsDir)) {
@@ -18,8 +20,8 @@ const supportingStorage = multer.diskStorage({
   },
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-    cb(null, `att-${uniqueSuffix}${ext}`);
+    const randomToken = crypto.randomBytes(16).toString('hex');
+    cb(null, `att-${Date.now()}-${randomToken}${ext}`);
   }
 });
 
@@ -58,6 +60,33 @@ function cleanupUploadedFiles(files) {
       try { fs.unlinkSync(f.path); } catch {}
     }
   }
+}
+
+/**
+ * Runs signature, active-content, and optional ClamAV malware scanning on every uploaded file.
+ * Quarantines failing files, cleans up remaining files in the batch, and logs a security audit entry.
+ */
+function scanFilesOrReject(files, { allowedExts = SUPPORTING_ALLOWED_EXTS, userId = null, ip = '127.0.0.1' } = {}) {
+  if (!Array.isArray(files) || files.length === 0) {
+    return { ok: true };
+  }
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const scan = scanAndValidateUploadedFile(file, { allowedExts, userId });
+    if (!scan.safe) {
+      cleanupUploadedFiles(files.filter((_, idx) => idx !== i));
+      logAudit(
+        userId,
+        'SECURITY_FILE_QUARANTINED',
+        'documents',
+        null,
+        `Blocked & quarantined uploaded file "${path.basename(file.originalname || 'unknown')}": ${scan.reason}`,
+        ip
+      );
+      return { ok: false, reason: scan.reason };
+    }
+  }
+  return { ok: true };
 }
 
 /**
@@ -156,8 +185,10 @@ function loadAttachmentsMap(fkColumn, ids, includeArchived = false) {
 
 module.exports = {
   uploadsDir,
+  SUPPORTING_ALLOWED_EXTS,
   supportingUpload,
   cleanupUploadedFiles,
+  scanFilesOrReject,
   saveTransactionAttachments,
   loadAttachmentsMap,
   inferMimeType
