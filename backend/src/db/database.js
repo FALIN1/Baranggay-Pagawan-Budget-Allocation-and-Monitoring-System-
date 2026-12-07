@@ -13,7 +13,8 @@ if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
 }
 
-const db = new Database(dbPath, { verbose: console.log });
+const dbOptions = process.env.DB_VERBOSE === 'true' ? { verbose: console.log } : {};
+const db = new Database(dbPath, dbOptions);
 db.pragma('foreign_keys = ON');
 
 // Initialize database schema

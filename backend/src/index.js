@@ -108,20 +108,35 @@ if (fs.existsSync(frontendDist)) {
   });
 }
 
-// Start Server
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n==================================================`);
-  console.log(`  Barangay Pagawan Budget System Backend Active`);
-  console.log(`  - Local:     http://localhost:${PORT}`);
-  try {
-    const nets = os.networkInterfaces();
-    for (const name of Object.keys(nets)) {
-      for (const net of nets[name]) {
-        if (net.family === 'IPv4' && !net.internal) {
-          console.log(`  - Same Wi-Fi: http://${net.address}:${PORT}`);
+// Start Server (falls back to next port if the default port is already in use)
+const startServer = (port, remainingAttempts = 10) => {
+  const server = app.listen(port, '0.0.0.0', () => {
+    console.log(`\n==================================================`);
+    console.log(`  Barangay Pagawan Budget System Backend Active`);
+    console.log(`  - Local:     http://localhost:${port}`);
+    try {
+      const nets = os.networkInterfaces();
+      for (const name of Object.keys(nets)) {
+        for (const net of nets[name]) {
+          if (net.family === 'IPv4' && !net.internal) {
+            console.log(`  - Same Wi-Fi: http://${net.address}:${port}`);
+          }
         }
       }
+    } catch (e) {}
+    console.log(`==================================================\n`);
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE' && remainingAttempts > 0) {
+      const nextPort = Number(port) + 1;
+      console.warn(`Port ${port} is already in use. Trying port ${nextPort}...`);
+      startServer(nextPort, remainingAttempts - 1);
+      return;
     }
-  } catch (e) {}
-  console.log(`==================================================\n`);
-});
+    console.error(`Failed to start server on port ${port}: ${err.message}`);
+    process.exit(1);
+  });
+};
+
+startServer(Number(PORT) || 5000);
