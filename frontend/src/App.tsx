@@ -66,7 +66,7 @@ const AdminLayout: React.FC = () => {
     if (path.includes('/dashboard')) return 'Dashboard Analytics';
     if (path.includes('/budget')) return 'Annual Investment Program (AIP)';
     if (path.includes('/income')) return 'Income & Receipts Ledger';
-    if (path.includes('/expenditures')) return 'Disbursement Vouchers';
+    if (path.includes('/expenditures')) return 'Disbursement Management';
     if (path.includes('/funds')) return 'Fund Balance Status';
     if (path.includes('/documents')) return 'Document Repository';
     if (path.includes('/reports')) return 'Financial Reports';

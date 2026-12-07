@@ -222,7 +222,7 @@ router.post(
     if (!parsedBudgetId || !cleanDesc || !cleanDate || !cleanPayee || !cleanVoucher) {
       cleanupUploadedFiles(files);
       return res.status(400).json({
-        message: 'Linked AIP project, description, valid date, payee, and voucher/reference number are required.'
+        message: 'Linked AIP project, description, valid date, payee, and disbursement reference number are required.'
       });
     }
     if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
@@ -242,7 +242,7 @@ router.post(
       if (dupVoucher) {
         cleanupUploadedFiles(files);
         return res.status(400).json({
-          message: `Duplicate voucher/reference number "${cleanVoucher}" already exists (${dupVoucher.status}).`
+          message: `Duplicate disbursement reference number "${cleanVoucher}" already exists (${dupVoucher.status}).`
         });
       }
 
@@ -269,7 +269,7 @@ router.post(
       if (parsedAmt > remainingProjectAlloc) {
         cleanupUploadedFiles(files);
         return res.status(400).json({
-          message: `Insufficient remaining allocation for "${budgetItem.title}". Available project allocation (after approved & pending vouchers) is ₱${Math.max(0, remainingProjectAlloc).toLocaleString()}, but expenditure is ₱${parsedAmt.toLocaleString()}.`
+          message: `Insufficient remaining allocation for "${budgetItem.title}". Available project allocation (after approved & pending disbursements) is ₱${Math.max(0, remainingProjectAlloc).toLocaleString()}, but requested disbursement is ₱${parsedAmt.toLocaleString()}.`
         });
       }
 
@@ -325,7 +325,7 @@ router.post(
       })();
 
       notifyAdmins(
-        `New expenditure voucher #${cleanVoucher} (₱${parsedAmt.toLocaleString()}) for ${resolvedDept} awaits Barangay Captain approval.`,
+        `New disbursement request #${cleanVoucher} (₱${parsedAmt.toLocaleString()}) for ${resolvedDept} awaits Barangay Captain approval.`,
         'approval',
         ['captain']
       );
@@ -335,12 +335,12 @@ router.post(
         'EXPENDITURE_CREATE',
         'expenditure_records',
         newExpId,
-        `Recorded pending voucher #${cleanVoucher} for "${budgetItem.title}" (FY ${resolvedYear}, ${resolvedFundSource}): ₱${parsedAmt.toLocaleString()}${attachments.length ? ` with ${attachments.length} attachment(s)` : ''}`,
+        `Recorded pending disbursement #${cleanVoucher} for "${budgetItem.title}" (FY ${resolvedYear}, ${resolvedFundSource}): ₱${parsedAmt.toLocaleString()}${attachments.length ? ` with ${attachments.length} attachment(s)` : ''}`,
         req.ip
       );
 
       res.status(201).json({
-        message: 'Expenditure recorded successfully and queued for Barangay Captain approval. Fund balances will be deducted upon approval.',
+        message: 'Disbursement request recorded successfully and queued for Barangay Captain approval. Fund balances will be deducted upon approval.',
         id: newExpId,
         attachments
       });
@@ -390,13 +390,13 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res)
         'EXPENDITURE_REJECT',
         'expenditure_records',
         expenditure.id,
-        `Rejected voucher #${expenditure.voucher_number}: ${expenditure.description}. Reason: ${reasonText}`,
+        `Rejected disbursement #${expenditure.voucher_number}: ${expenditure.description}. Reason: ${reasonText}`,
         req.ip
       );
 
       createNotification(
         expenditure.recorded_by,
-        `Your expenditure voucher #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}) was rejected. Reason: ${reasonText}`,
+        `Your disbursement request #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}) was rejected. Reason: ${reasonText}`,
         'warning'
       );
 
@@ -446,13 +446,13 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res)
       return { util, updatedFund };
     })();
 
-    logAudit(req.user.id, 'EXPENDITURE_APPROVE', 'expenditure_records', expenditure.id, `Approved voucher #${expenditure.voucher_number}: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`, req.ip);
+    logAudit(req.user.id, 'EXPENDITURE_APPROVE', 'expenditure_records', expenditure.id, `Approved disbursement #${expenditure.voucher_number}: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`, req.ip);
     logAudit(req.user.id, 'BUDGET_UTILIZE', 'budget_items', budgetItem.id, `Used ₱${expenditure.amount.toLocaleString()} from "${budgetItem.title}"`, req.ip);
     logAudit(req.user.id, 'FUND_DECREASE', 'fund_status', fund.id, `Deducted ₱${expenditure.amount.toLocaleString()} from "${fund.fund_name}" (Available: ₱${resultSummary.updatedFund.available_amount.toLocaleString()})`, req.ip);
 
     createNotification(
       expenditure.recorded_by,
-      `Your expenditure voucher #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}) was approved and posted.`,
+      `Your disbursement request #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}) was approved and posted.`,
       'success'
     );
 
@@ -514,7 +514,7 @@ router.put(
 
       if (!nextDesc || !nextPayee || !nextVoucher || !nextDate) {
         cleanupUploadedFiles(files);
-        return res.status(400).json({ message: 'Description, payee, voucher number, and valid date are required.' });
+        return res.status(400).json({ message: 'Description, payee, disbursement reference number, and valid date are required.' });
       }
       if (!Number.isFinite(nextAmt) || nextAmt <= 0) {
         cleanupUploadedFiles(files);
@@ -528,7 +528,7 @@ router.put(
       `).get(expenditure.id, nextVoucher);
       if (dupVoucher) {
         cleanupUploadedFiles(files);
-        return res.status(400).json({ message: `Voucher number "${nextVoucher}" is already used by another active record.` });
+        return res.status(400).json({ message: `Disbursement Reference Number "${nextVoucher}" is already used by another active record.` });
       }
 
       if (expenditure.budget_item_id) {
@@ -636,7 +636,7 @@ router.post('/:id/reverse', authenticateToken, roleCheck(['captain']), (req, res
       'EXPENDITURE_REVERSE',
       'expenditure_records',
       expenditure.id,
-      `Reversed approved voucher #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}). Reason: ${String(reason).trim()}`,
+      `Reversed approved disbursement #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}). Reason: ${String(reason).trim()}`,
       req.ip
     );
 
@@ -676,7 +676,7 @@ router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (r
       'EXPENDITURE_DELETE',
       'expenditure_records',
       expenditure.id,
-      `Deleted ${expenditure.status} voucher #${expenditure.voucher_number}: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`,
+      `Deleted ${expenditure.status} disbursement #${expenditure.voucher_number}: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`,
       req.ip
     );
 

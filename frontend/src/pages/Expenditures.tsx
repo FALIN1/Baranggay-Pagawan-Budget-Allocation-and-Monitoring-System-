@@ -286,12 +286,12 @@ export const Expenditures: React.FC = () => {
       )
     },
     {
-      header: 'Description / Voucher',
+      header: 'Description / Reference',
       accessor: 'description',
       render: (row: HydratedExpenditure) => (
         <div>
           <p className="font-bold text-gray-850 truncate max-w-[180px]" title={row.description}>{row.description}</p>
-          <span className="text-[10px] text-gray-500 font-semibold block">Voucher #{row.voucher_number || 'N/A'}</span>
+          <span className="text-[10px] text-gray-500 font-semibold block">Disbursement Ref #{row.voucher_number || 'N/A'}</span>
           {row.expense_category && (
             <span className="text-[10px] text-indigo-700 font-bold">{row.expense_category}</span>
           )}
@@ -355,7 +355,7 @@ export const Expenditures: React.FC = () => {
           <button
             onClick={() => handleOpenView(row)}
             className="p-1 text-gray-600 hover:bg-gray-100 rounded-md focus:outline-none"
-            title="View voucher details & supporting documents"
+            title="View disbursement details & supporting documents"
           >
             <Eye size={14} />
           </button>
@@ -365,14 +365,14 @@ export const Expenditures: React.FC = () => {
               <button
                 onClick={() => handleEditClick(row)}
                 className="p-1 text-blue-600 hover:bg-blue-50 rounded-md focus:outline-none"
-                title="Edit pending voucher"
+                title="Edit pending disbursement"
               >
                 <Edit2 size={14} />
               </button>
               <button
                 onClick={() => setDeleteConfirmId(row.id)}
                 className="p-1 text-red-600 hover:bg-red-50 rounded-md focus:outline-none"
-                title="Delete pending voucher"
+                title="Delete pending disbursement"
               >
                 <Trash2 size={14} />
               </button>
@@ -383,7 +383,7 @@ export const Expenditures: React.FC = () => {
             <button
               onClick={() => setDeleteConfirmId(row.id)}
               className="p-1 text-red-600 hover:bg-red-50 rounded-md focus:outline-none"
-              title="Delete rejected voucher"
+              title="Delete rejected disbursement"
             >
               <Trash2 size={14} />
             </button>
@@ -395,7 +395,7 @@ export const Expenditures: React.FC = () => {
                 onClick={() => { setRejectionReason(''); setDecisionModal({ id: row.id, action: 'approved' }); }}
                 disabled={actionLoading === row.id}
                 className="p-1 text-white bg-green-600 hover:bg-green-700 rounded-md focus:outline-none"
-                title="Approve Voucher"
+                title="Approve Disbursement"
               >
                 <Check size={14} />
               </button>
@@ -403,7 +403,7 @@ export const Expenditures: React.FC = () => {
                 onClick={() => { setRejectionReason(''); setDecisionModal({ id: row.id, action: 'rejected' }); }}
                 disabled={actionLoading === row.id}
                 className="p-1 text-white bg-red-600 hover:bg-red-700 rounded-md focus:outline-none"
-                title="Reject Voucher"
+                title="Reject Disbursement"
               >
                 <X size={14} />
               </button>
@@ -433,7 +433,7 @@ export const Expenditures: React.FC = () => {
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Expenditure & Disbursement Vouchers</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Disbursement Management</h1>
           <p className="text-xs sm:text-sm text-gray-500">
             Track disbursements against Approved AIP projects with supporting documents (DV, OR, Invoices, PO, IAR). Balances deduct upon Barangay Captain approval.
           </p>
@@ -446,7 +446,7 @@ export const Expenditures: React.FC = () => {
               className="flex items-center justify-center gap-2 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px] flex-1 sm:flex-none"
             >
               <Plus size={16} />
-              <span>Record Expenditure</span>
+              <span>Record Disbursement Request</span>
             </button>
           )}
         </div>
@@ -455,19 +455,19 @@ export const Expenditures: React.FC = () => {
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Disbursed (Approved)</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Approved Disbursements</span>
           <span className="text-lg sm:text-xl font-bold text-red-600 mt-1">
             {formatCurrency(expenditures.filter(e => e.status === 'approved').reduce((sum, e) => sum + e.amount, 0))}
           </span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Captain Approval</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Disbursements</span>
           <span className="text-lg sm:text-xl font-bold text-amber-600 mt-1">
             {formatCurrency(expenditures.filter(e => e.status === 'pending').reduce((sum, e) => sum + e.amount, 0))}
           </span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Expenditure Vouchers</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Disbursement Records</span>
           <span className="text-lg sm:text-xl font-bold text-brand-secondary mt-1">{expenditures.length}</span>
         </div>
       </div>
@@ -534,7 +534,7 @@ export const Expenditures: React.FC = () => {
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Keywords</label>
           <input
             type="text"
-            placeholder="Search description, payee, voucher..."
+            placeholder="Search description, payee, reference #..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
@@ -557,7 +557,7 @@ export const Expenditures: React.FC = () => {
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title={editingExp ? `Edit Pending Voucher #${editingExp.voucher_number}` : 'Record New Expenditure'}
+        title={editingExp ? `Edit Pending Disbursement #${editingExp.voucher_number}` : 'Record Disbursement Request'}
         size="lg"
       >
         <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
@@ -610,10 +610,10 @@ export const Expenditures: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Voucher / Reference #</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Disbursement Reference Number</label>
               <input
                 type="text"
-                {...register('voucher_number', { required: 'Voucher number is required' })}
+                {...register('voucher_number', { required: 'Disbursement Reference Number is required' })}
                 placeholder="Ex. DV-2025-0104"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
@@ -649,7 +649,7 @@ export const Expenditures: React.FC = () => {
                 type="number"
                 step="0.01"
                 {...register('amount', {
-                  required: 'Voucher amount is required',
+                  required: 'Disbursement amount is required',
                   valueAsNumber: true,
                   validate: v => (v > 0 ? true : 'Amount must be greater than 0')
                 })}
@@ -718,7 +718,7 @@ export const Expenditures: React.FC = () => {
               disabled={submitting}
               className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px] disabled:opacity-50"
             >
-              {submitting ? 'Saving...' : editingExp ? 'Save Changes' : 'Submit Voucher'}
+              {submitting ? 'Saving...' : editingExp ? 'Save Changes' : 'Record Disbursement Request'}
             </button>
           </div>
         </form>
@@ -728,7 +728,7 @@ export const Expenditures: React.FC = () => {
       <Modal
         isOpen={viewingExp !== null}
         onClose={() => setViewingExp(null)}
-        title={viewingExp ? `Voucher #${viewingExp.voucher_number || viewingExp.id}` : 'Expenditure Details'}
+        title={viewingExp ? `Disbursement Details — #${viewingExp.voucher_number || viewingExp.id}` : 'Disbursement Details'}
         size="lg"
       >
         {viewingExp && (
@@ -799,7 +799,7 @@ export const Expenditures: React.FC = () => {
       <Modal
         isOpen={decisionModal !== null}
         onClose={() => setDecisionModal(null)}
-        title="Confirm Voucher Decision"
+        title="Confirm Disbursement Decision"
         size="sm"
       >
         <div className="text-center space-y-4">
@@ -817,7 +817,7 @@ export const Expenditures: React.FC = () => {
               rows={2}
               value={rejectionReason}
               onChange={(e) => setRejectionReason(e.target.value)}
-              placeholder="Optional reason for rejecting voucher..."
+              placeholder="Optional reason for rejecting disbursement..."
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs text-left focus:outline-none"
             />
           )}
@@ -847,7 +847,7 @@ export const Expenditures: React.FC = () => {
         {reverseTarget && (
           <div className="space-y-4">
             <p className="text-xs text-gray-600 leading-relaxed">
-              Reversing voucher <strong>#{reverseTarget.voucher_number}</strong> ({formatCurrency(reverseTarget.amount)}) restores the project remaining allocation and fund balance while keeping full audit history.
+              Reversing disbursement <strong>#{reverseTarget.voucher_number}</strong> ({formatCurrency(reverseTarget.amount)}) restores the project remaining allocation and fund balance while keeping full audit history.
             </p>
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Reversal Explanation (Required)</label>
@@ -879,11 +879,11 @@ export const Expenditures: React.FC = () => {
       <Modal
         isOpen={deleteConfirmId !== null}
         onClose={() => setDeleteConfirmId(null)}
-        title="Delete Unapproved Voucher"
+        title="Delete Unapproved Disbursement"
         size="sm"
       >
         <div className="text-center space-y-4">
-          <p className="text-xs text-gray-600">Delete this pending/rejected expenditure voucher? Approved disbursements cannot be deleted.</p>
+          <p className="text-xs text-gray-600">Delete this pending/rejected disbursement record? Approved disbursements cannot be deleted.</p>
           <div className="flex justify-center gap-3">
             <button onClick={() => setDeleteConfirmId(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700">Cancel</button>
             <button onClick={handleDeleteConfirm} className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg">Delete</button>

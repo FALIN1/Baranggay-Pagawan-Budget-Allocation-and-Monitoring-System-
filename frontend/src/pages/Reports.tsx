@@ -338,7 +338,7 @@ export const Reports: React.FC = () => {
               onChange={(e) => setLiveExpStatus(e.target.value)}
               className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white"
             >
-              <option value="">All Voucher Statuses</option>
+              <option value="">All Disbursement Statuses</option>
               <option value="approved">Approved</option>
               <option value="pending">Pending</option>
               <option value="rejected">Rejected</option>

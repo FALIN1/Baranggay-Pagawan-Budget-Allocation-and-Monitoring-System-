@@ -189,7 +189,7 @@ export const Dashboard: React.FC = () => {
             <Clock size={24} />
           </div>
           <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Vouchers</p>
+            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Disbursements</p>
             <p className="text-sm font-bold text-gray-850 truncate">{stats.pendingApprovals}</p>
           </div>
         </div>
@@ -242,7 +242,7 @@ export const Dashboard: React.FC = () => {
                 className="flex items-center gap-2 px-4 py-2.5 bg-indigo-700 text-white text-xs font-bold rounded-lg hover:bg-indigo-850 transition-colors"
               >
                 <Clock size={16} />
-                <span>Approve Pending Vouchers</span>
+                <span>Approve Pending Disbursements</span>
               </button>
               <button 
                 onClick={() => handleQuickAction('/admin/accounts')}
