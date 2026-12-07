@@ -44,3 +44,18 @@ export const formatBytes = (bytes: number | undefined | null): string => {
   
   return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
 };
+
+const ROLE_LABELS: Record<string, string> = {
+  captain: 'Barangay Captain',
+  treasurer: 'Barangay Treasurer',
+  secretary: 'Barangay Secretary',
+  resident: 'Resident'
+};
+
+/**
+ * Formats an account role identifier into its official Barangay title.
+ */
+export const formatRoleLabel = (role: string | undefined | null): string => {
+  if (!role) return 'System';
+  return ROLE_LABELS[role.toLowerCase()] || role;
+};

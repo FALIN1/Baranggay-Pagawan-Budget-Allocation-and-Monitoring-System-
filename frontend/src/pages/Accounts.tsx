@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { User } from '../types';
-import { formatDate } from '../utils/formatters';
+import { formatDate, formatRoleLabel } from '../utils/formatters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -280,7 +280,7 @@ export const Accounts: React.FC = () => {
       header: 'Administrative Role',
       accessor: 'role',
       render: (row: User) => (
-        <Badge text={row.role.toUpperCase()} variant={getRoleVariant(row.role)} />
+        <Badge text={formatRoleLabel(row.role)} variant={getRoleVariant(row.role)} />
       )
     },
     {
@@ -501,7 +501,7 @@ export const Accounts: React.FC = () => {
           <div>
             <div className="mb-3 px-2">
               <h3 className="text-sm font-bold text-gray-800">Authorized Officials & Administrators</h3>
-              <p className="text-xs text-gray-500">Permanent administrator accounts for Barangay Pagawan (Captain, Treasurer, Secretary).</p>
+              <p className="text-xs text-gray-500">Permanent administrator accounts for Barangay Pagawan (Barangay Captain, Barangay Treasurer, Barangay Secretary).</p>
             </div>
             <Table
               columns={adminColumns}
@@ -549,7 +549,7 @@ export const Accounts: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Contact Number (for SMS OTP)</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Contact Number</label>
             <input
               type="text"
               {...register('contact')}

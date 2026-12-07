@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api';
 import { AuditLog as AuditLogType } from '../types';
+import { formatRoleLabel } from '../utils/formatters';
 import { formatDate } from '../utils/formatters';
 import Table from '../components/Table';
 
@@ -53,7 +54,7 @@ export const AuditLog: React.FC = () => {
     { header: 'User', accessor: 'full_name', render: (row: AuditLogType) => (
       <div>
         <p className="font-bold text-gray-800">{row.full_name || 'System'}</p>
-        <span className="text-[9px] text-gray-400 font-bold block uppercase tracking-wider">({row.role || 'System'})</span>
+        <span className="text-[9px] text-gray-400 font-bold block uppercase tracking-wider">({formatRoleLabel(row.role)})</span>
       </div>
     )},
     { header: 'Action Event', accessor: 'action', render: (row: AuditLogType) => (

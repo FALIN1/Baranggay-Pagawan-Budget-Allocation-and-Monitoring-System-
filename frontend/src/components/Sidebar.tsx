@@ -1,6 +1,7 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { formatRoleLabel } from '../utils/formatters';
 import { 
   LayoutDashboard, 
   Wallet, 
@@ -106,7 +107,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
           <div className="flex items-center gap-3 px-2 py-3 mb-3">
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold truncate text-white">{user.full_name}</p>
-              <p className="text-xs text-emerald-300 capitalize truncate">{user.role}</p>
+              <p className="text-xs text-emerald-300 truncate">{formatRoleLabel(user.role)}</p>
             </div>
           </div>
           <button
