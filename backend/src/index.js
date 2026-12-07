@@ -23,6 +23,7 @@ if (isProductionEnv() || String(process.env.FORCE_HTTPS || '').toLowerCase() ===
 }
 
 // Security Headers (Helmet + CSP + Clickjacking + MIME-sniff protection)
+const forceHttps = String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true';
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -36,15 +37,16 @@ app.use(helmet({
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
       baseUri: ["'self'"],
-      formAction: ["'self'"]
+      formAction: ["'self'"],
+      upgradeInsecureRequests: forceHttps ? [] : null
     }
   },
   frameguard: { action: 'deny' },
-  hsts: isProductionEnv() ? { maxAge: 31536000, includeSubDomains: true } : false
+  hsts: isProductionEnv() && forceHttps ? { maxAge: 31536000, includeSubDomains: true } : false
 }));
 
 // Optional HTTPS enforcement when behind TLS-terminating reverse proxy
-if (String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true') {
+if (forceHttps) {
   app.use((req, res, next) => {
     if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
       return next();
@@ -56,19 +58,41 @@ if (String(process.env.FORCE_HTTPS || '').toLowerCase() === 'true') {
   });
 }
 
-// Strict CORS configuration (approved origins only in production)
+// Strict CORS configuration (allows same-origin requests, approved FRONTEND_URL origins, and local dev in non-production)
 const allowedOrigins = getAllowedCorsOrigins();
-app.use(cors({
-  origin: (origin, callback) => {
-    // Allow non-browser / same-origin requests with no Origin header
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin)) return callback(null, true);
-    if (!isProductionEnv() && allowedOrigins.length === 0) return callback(null, true);
-    const corsErr = new Error('CORS policy: Origin is not authorized.');
-    corsErr.status = 403;
-    return callback(corsErr);
-  },
-  credentials: true
+app.use(cors((req, callback) => {
+  const origin = req.headers.origin;
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+
+  if (!origin) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  let originHost = '';
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    const badOriginErr = new Error('CORS policy: Malformed Origin.');
+    badOriginErr.status = 403;
+    return callback(badOriginErr);
+  }
+
+  // Always allow same-origin browser requests (e.g., localhost:5000, Codespaces *.app.github.dev)
+  if (reqHost && originHost === reqHost) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  if (allowedOrigins.includes(origin)) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  if (!isProductionEnv() && (allowedOrigins.length === 0 || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHost) || originHost.endsWith('.app.github.dev'))) {
+    return callback(null, { origin: true, credentials: true });
+  }
+
+  const corsErr = new Error('CORS policy: Origin is not authorized.');
+  corsErr.status = 403;
+  return callback(corsErr);
 }));
 
 app.use(express.json({ limit: '1mb' }));

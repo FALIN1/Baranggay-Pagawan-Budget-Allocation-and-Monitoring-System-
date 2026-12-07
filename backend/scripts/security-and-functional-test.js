@@ -51,13 +51,18 @@ function buildTestApp(allowedOrigins = ['http://approved.example']) {
     },
     frameguard: { action: 'deny' }
   }));
-  app.use(cors({
-    origin: (origin, cb) => {
-      if (!origin || allowedOrigins.includes(origin)) return cb(null, true);
-      const err = new Error('CORS blocked');
-      err.status = 403;
-      return cb(err);
+  app.use(cors((req, cb) => {
+    const origin = req.headers.origin;
+    const reqHost = String(req.headers.host || '').toLowerCase();
+    if (!origin) return cb(null, { origin: true });
+    let originHost = '';
+    try { originHost = new URL(origin).host.toLowerCase(); } catch {}
+    if ((reqHost && originHost === reqHost) || allowedOrigins.includes(origin)) {
+      return cb(null, { origin: true });
     }
+    const err = new Error('CORS blocked');
+    err.status = 403;
+    return cb(err);
   }));
   app.use(express.json({ limit: '1mb' }));
   app.use('/uploads', (req, res) => res.status(403).json({ message: 'Blocked static access' }));
@@ -146,11 +151,17 @@ async function runTests() {
     assert.strictEqual(sqliLogin.status, 401);
     pass('SQL injection in login fails safely');
 
-    // 5. Captain login & token invalidation on logout
+    // 5. Captain, Treasurer, Secretary login (including same-origin Origin header) & token invalidation on logout
     const capLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
+      headers: { Origin: baseUrl },
       body: { username: 'captain', password: 'captain123' }
     });
     assert.strictEqual(capLogin.status, 200);
+    const secLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
+      headers: { Origin: baseUrl },
+      body: { username: 'secretary', password: 'secretary123' }
+    });
+    assert.strictEqual(secLogin.status, 200);
     const capToken = capLogin.data.token;
     const capMe1 = await reqJson(baseUrl, 'GET', '/api/auth/me', { token: capToken });
     assert.strictEqual(capMe1.status, 200);
