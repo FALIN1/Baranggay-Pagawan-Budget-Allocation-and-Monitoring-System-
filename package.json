@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Barangay Pagawan Budget Allocation and Monitoring System",
   "scripts": {
+    "prebuild": "node -e \"const fs=require('fs'),cp=require('child_process');if(fs.existsSync('frontend/node_modules')&&(!fs.existsSync('frontend/node_modules/typescript/lib/tsc.js')||!fs.existsSync('frontend/node_modules/vite/bin/vite.js'))){console.log('Repairing corrupted frontend/node_modules...');fs.rmSync('frontend/node_modules',{recursive:true,force:true});cp.execSync('npm --prefix frontend install --no-fund',{stdio:'inherit'})}\"",
     "build": "npm --prefix frontend install --no-fund && npm --prefix frontend run build && npm --prefix backend install --no-fund",
     "prestart": "node -e \"const fs=require('fs'),cp=require('child_process');const req=['express','multer','nodemailer','yazl','better-sqlite3','helmet','express-rate-limit'];if(req.some(p=>!fs.existsSync('backend/node_modules/'+p)))cp.execSync('npm --prefix backend install --no-fund',{stdio:'inherit'})\"",
     "start": "node backend/src/index.js",
