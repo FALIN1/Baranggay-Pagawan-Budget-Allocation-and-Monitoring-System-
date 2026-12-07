@@ -22,11 +22,11 @@ router.get('/', authenticateToken, roleCheck(['captain']), (req, res) => {
       params.push(action);
     }
     if (startDate) {
-      query += ' AND a.created_at >= ?';
+      query += " AND datetime(a.created_at, '+8 hours') >= ?";
       params.push(startDate + ' 00:00:00');
     }
     if (endDate) {
-      query += ' AND a.created_at <= ?';
+      query += " AND datetime(a.created_at, '+8 hours') <= ?";
       params.push(endDate + ' 23:59:59');
     }
     if (search) {

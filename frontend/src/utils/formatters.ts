@@ -12,22 +12,71 @@ export const formatCurrency = (amount: number | undefined | null): string => {
   }).format(amount);
 };
 
+export const PH_TIMEZONE = 'Asia/Manila';
+
 /**
- * Formats an ISO date string to MM/DD/YYYY.
+ * Parses a date or SQLite UTC timestamp string safely.
+ * SQLite CURRENT_TIMESTAMP produces "YYYY-MM-DD HH:MM:SS" in UTC without a Z suffix.
+ */
+export const parseServerTimestamp = (dateString: string | undefined | null): Date | null => {
+  if (!dateString) return null;
+  const raw = String(dateString).trim();
+  if (!raw) return null;
+
+  // Date-only (YYYY-MM-DD): treat as Manila local noon to prevent UTC midnight day-shift
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const d = new Date(`${raw}T12:00:00+08:00`);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  // SQLite UTC datetime ("YYYY-MM-DD HH:MM:SS" or ISO without timezone)
+  const normalized = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+    ? `${raw.replace(' ', 'T')}Z`
+    : raw;
+
+  const parsed = new Date(normalized);
+  return isNaN(parsed.getTime()) ? null : parsed;
+};
+
+/**
+ * Formats an ISO date or timestamp string to MM/DD/YYYY in Philippine Time (Asia/Manila).
  * Example: "2026-06-04" => "06/04/2026"
  */
 export const formatDate = (dateString: string | undefined | null): string => {
   if (!dateString) return 'N/A';
+  const date = parseServerTimestamp(dateString);
+  if (!date) return dateString;
   try {
-    const date = new Date(dateString);
-    if (isNaN(date.getTime())) return dateString;
-    
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    const year = date.getFullYear();
-    
-    return `${month}/${day}/${year}`;
-  } catch (error) {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: PH_TIMEZONE,
+      month: '2-digit',
+      day: '2-digit',
+      year: 'numeric'
+    }).format(date);
+  } catch {
+    return dateString;
+  }
+};
+
+/**
+ * Formats a timestamp to MM/DD/YYYY, hh:mm:ss AM/PM in Philippine Standard Time (Asia/Manila, UTC+8).
+ */
+export const formatDateTimePH = (dateString: string | undefined | null): string => {
+  if (!dateString) return 'N/A';
+  const date = parseServerTimestamp(dateString);
+  if (!date) return dateString;
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: PH_TIMEZONE,
+      month: '2-digit',
+      day: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true
+    }).format(date);
+  } catch {
     return dateString;
   }
 };

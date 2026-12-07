@@ -114,7 +114,7 @@ export const exportTableToPDF = async (
     pdf.text(title.toUpperCase(), 15, 40);
     pdf.setFont('Helvetica', 'normal');
     pdf.setFontSize(8);
-    pdf.text(`Date Exported: ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}`, 15, 44);
+    pdf.text(`Date Exported: ${new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila', hour12: true })} PHT`, 15, 44);
 
     // Table / Canvas Rendering
     const imgWidth = 180; // Margin 15mm on both sides

@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api';
 import { AuditLog as AuditLogType } from '../types';
-import { formatRoleLabel } from '../utils/formatters';
-import { formatDate } from '../utils/formatters';
+import { formatRoleLabel, formatDateTimePH } from '../utils/formatters';
 import Table from '../components/Table';
 
 const ACTIONS = [
@@ -42,15 +41,11 @@ export const AuditLog: React.FC = () => {
   }, [actionFilter, startDate, endDate, searchQuery]);
 
   const columns = [
-    { header: 'Timestamp', accessor: 'created_at', render: (row: AuditLogType) => {
-      // Date displaying date and time
-      const d = new Date(row.created_at);
-      return (
-        <span className="text-xs text-gray-500 font-medium">
-          {d.toLocaleString('en-US', { hour12: true })}
-        </span>
-      );
-    }},
+    { header: 'Timestamp (PHT)', accessor: 'created_at', render: (row: AuditLogType) => (
+      <span className="text-xs text-gray-500 font-medium whitespace-nowrap">
+        {formatDateTimePH(row.created_at)}
+      </span>
+    )},
     { header: 'User', accessor: 'full_name', render: (row: AuditLogType) => (
       <div>
         <p className="font-bold text-gray-800">{row.full_name || 'System'}</p>

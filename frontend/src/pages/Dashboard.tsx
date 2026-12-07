@@ -140,67 +140,67 @@ export const Dashboard: React.FC = () => {
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
         {/* Card 1: Approved AIP Budget */}
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-emerald-50 text-brand-primary rounded-lg">
-            <Wallet size={24} />
+        <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-emerald-50 text-brand-primary rounded-lg flex-shrink-0">
+            <Wallet size={22} />
           </div>
-          <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Approved AIP</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Approved AIP</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalBudget)}</p>
           </div>
         </div>
 
         {/* Card 2: Actual Income Received */}
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-blue-50 text-blue-600 rounded-lg">
-            <TrendingUp size={24} />
+        <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-blue-50 text-blue-600 rounded-lg flex-shrink-0">
+            <TrendingUp size={22} />
           </div>
-          <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Income Received</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Income Received</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalIncome)}</p>
           </div>
         </div>
 
         {/* Card 3: Actual Expenditures */}
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-red-50 text-red-600 rounded-lg">
-            <TrendingDown size={24} />
+        <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-red-50 text-red-600 rounded-lg flex-shrink-0">
+            <TrendingDown size={22} />
           </div>
-          <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Actual Spent</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Actual Spent</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalExpenditure)}</p>
           </div>
         </div>
 
         {/* Card 4: Available Cash Balance */}
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-purple-50 text-purple-600 rounded-lg">
-            <DollarSign size={24} />
+        <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-purple-50 text-purple-600 rounded-lg flex-shrink-0">
+            <DollarSign size={22} />
           </div>
-          <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Available Cash</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Available Cash</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.availableFunds)}</p>
           </div>
         </div>
 
         {/* Card 5: Pending Approvals */}
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-amber-50 text-amber-600 rounded-lg">
-            <Clock size={24} />
+        <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-amber-50 text-amber-600 rounded-lg flex-shrink-0">
+            <Clock size={22} />
           </div>
-          <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Disbursements</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Pending Disbursements</p>
             <p className="text-sm font-bold text-gray-850 truncate">{stats.pendingApprovals}</p>
           </div>
         </div>
 
         {/* Card 6: Active Projects */}
-        <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
-          <div className="p-3 bg-indigo-50 text-indigo-600 rounded-lg">
-            <FolderKanban size={24} />
+        <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
+          <div className="p-2.5 bg-indigo-50 text-indigo-600 rounded-lg flex-shrink-0">
+            <FolderKanban size={22} />
           </div>
-          <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Active Projects</p>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Active Projects</p>
             <p className="text-sm font-bold text-gray-850 truncate">{stats.activeProjects}</p>
           </div>
         </div>

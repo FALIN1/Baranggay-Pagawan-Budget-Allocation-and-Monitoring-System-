@@ -473,8 +473,8 @@ export const Expenditures: React.FC = () => {
       </div>
 
       {/* Filters bar */}
-      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        <div className="flex flex-col">
+      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="flex flex-col min-w-0">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">AIP Year</label>
           <input
             type="number"
@@ -482,16 +482,16 @@ export const Expenditures: React.FC = () => {
             placeholder="All Years"
             value={yearFilter}
             onChange={(e) => setYearFilter(e.target.value)}
-            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+            className="w-full min-w-0 px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
           />
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Status</label>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+            className="w-full min-w-0 px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
           >
             <option value="">All Statuses</option>
             <option value="pending">Pending</option>
@@ -500,44 +500,44 @@ export const Expenditures: React.FC = () => {
           </select>
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Department</label>
           <select
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
-            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+            className="w-full min-w-0 px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
           >
             <option value="">All Departments</option>
             {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
           </select>
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0 sm:col-span-2">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Date Range</label>
-          <div className="flex gap-1 items-center">
+          <div className="grid grid-cols-2 gap-1.5 min-w-0">
             <input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none w-full"
+              className="w-full min-w-0 px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none"
             />
             <input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none w-full"
+              className="w-full min-w-0 px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none"
             />
           </div>
         </div>
 
-        <div className="flex flex-col">
+        <div className="flex flex-col min-w-0">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Keywords</label>
           <input
             type="text"
             placeholder="Search description, payee, reference #..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
+            className="w-full min-w-0 px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
           />
         </div>
       </div>

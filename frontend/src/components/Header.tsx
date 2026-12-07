@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Menu, Bell, Check, BellOff } from 'lucide-react';
 import { useNotifications } from '../hooks/useNotifications';
-import { formatDate } from '../utils/formatters';
+import { formatDateTimePH, PH_TIMEZONE } from '../utils/formatters';
 
 interface HeaderProps {
   title: string;
@@ -25,6 +25,7 @@ export const Header: React.FC<HeaderProps> = ({ title, onMenuToggle }) => {
   }, []);
 
   const today = new Date().toLocaleDateString('en-US', {
+    timeZone: PH_TIMEZONE,
     weekday: 'long',
     year: 'numeric',
     month: 'long',
@@ -100,7 +101,7 @@ export const Header: React.FC<HeaderProps> = ({ title, onMenuToggle }) => {
                             {n.message}
                           </p>
                           <span className="text-[10px] text-gray-400 block mt-1">
-                            {formatDate(n.created_at)}
+                            {formatDateTimePH(n.created_at)}
                           </span>
                         </div>
                         {!n.is_read && (
