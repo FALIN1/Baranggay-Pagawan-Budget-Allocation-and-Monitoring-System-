@@ -116,7 +116,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="AIP Submission, Review & Approval Workflow" size="xl">
+    <Modal isOpen={isOpen} onClose={onClose} title="AIP Status" size="xl">
       <div className="space-y-4">
         <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-lg text-xs text-blue-900">
           <strong>Financial Rule:</strong> Approving an Annual Investment Program authorizes project allocations only — it does <strong>not</strong> record received income or release cash automatically.

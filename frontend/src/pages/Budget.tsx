@@ -811,7 +811,7 @@ export const Budget: React.FC = () => {
             className="flex items-center justify-center gap-2 px-3.5 py-2 bg-indigo-700 text-white text-xs font-bold rounded-lg hover:bg-indigo-800 transition-colors focus:outline-none shadow-sm min-h-[38px]"
           >
             <ShieldCheck size={16} />
-            <span>AIP Approval</span>
+            <span>AIP Status</span>
           </button>
           <button
             type="button"
