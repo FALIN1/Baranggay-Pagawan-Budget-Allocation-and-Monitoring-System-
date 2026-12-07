@@ -182,6 +182,103 @@ function initDatabase() {
       UNIQUE(budget_item_id, sdg_id)
     );
 
+    -- Schema migrations log (ensures one-time data fixes run exactly once)
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      name TEXT PRIMARY KEY,
+      applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- AIP Submissions (Fiscal Year AIP approval & resubmission workflow)
+    CREATE TABLE IF NOT EXISTS aip_submissions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      aip_year INTEGER UNIQUE NOT NULL,
+      title TEXT,
+      status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Submitted','Under Review','Returned for Correction','Resubmitted','Approved','Rejected')),
+      submitted_by INTEGER REFERENCES users(id),
+      submitted_at DATETIME,
+      reviewed_by INTEGER REFERENCES users(id),
+      reviewed_at DATETIME,
+      approved_by INTEGER REFERENCES users(id),
+      approved_at DATETIME,
+      rejected_by INTEGER REFERENCES users(id),
+      rejected_at DATETIME,
+      remarks TEXT,
+      missing_requirements TEXT DEFAULT '[]',
+      revision_count INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- AIP Approval History (preserves every submission, return, resubmission, approval, rejection)
+    CREATE TABLE IF NOT EXISTS aip_approval_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      aip_submission_id INTEGER NOT NULL REFERENCES aip_submissions(id) ON DELETE CASCADE,
+      aip_year INTEGER NOT NULL,
+      action TEXT NOT NULL,
+      from_status TEXT,
+      to_status TEXT NOT NULL,
+      remarks TEXT,
+      missing_requirements TEXT DEFAULT '[]',
+      project_count INTEGER DEFAULT 0,
+      total_allocated REAL DEFAULT 0,
+      snapshot_json TEXT,
+      acted_by INTEGER REFERENCES users(id),
+      acted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- AIP Budget Revisions & Price Adjustments (never auto-mutates approved budget_items)
+    CREATE TABLE IF NOT EXISTS aip_budget_revisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      budget_item_id INTEGER NOT NULL REFERENCES budget_items(id) ON DELETE CASCADE,
+      aip_year INTEGER NOT NULL,
+      original_amount REAL NOT NULL,
+      previous_amount REAL NOT NULL,
+      requested_amount REAL NOT NULL,
+      difference_amount REAL NOT NULL,
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Submitted','Under Review','Returned for Correction','Approved','Rejected')),
+      reviewer_remarks TEXT,
+      funding_verified BOOLEAN DEFAULT 0,
+      requested_by INTEGER REFERENCES users(id),
+      requested_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      reviewed_by INTEGER REFERENCES users(id),
+      reviewed_at DATETIME,
+      approved_by INTEGER REFERENCES users(id),
+      approved_at DATETIME,
+      rejected_by INTEGER REFERENCES users(id),
+      rejected_at DATETIME,
+      final_approved_amount REAL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- AIP Revision History
+    CREATE TABLE IF NOT EXISTS aip_revision_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      revision_id INTEGER NOT NULL REFERENCES aip_budget_revisions(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      from_status TEXT,
+      to_status TEXT NOT NULL,
+      remarks TEXT,
+      requested_amount REAL,
+      acted_by INTEGER REFERENCES users(id),
+      acted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Documented Fund Releases (distinct from AIP allocation approval and actual income receipt)
+    CREATE TABLE IF NOT EXISTS fund_releases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      fund_id INTEGER REFERENCES fund_status(id) ON DELETE SET NULL,
+      funding_source TEXT NOT NULL,
+      fiscal_year INTEGER NOT NULL,
+      amount REAL NOT NULL,
+      release_date DATE NOT NULL,
+      reference_number TEXT,
+      remarks TEXT,
+      recorded_by INTEGER REFERENCES users(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_project_sdgs_budget ON project_sdgs(budget_item_id);
     CREATE INDEX IF NOT EXISTS idx_project_sdgs_sdg ON project_sdgs(sdg_id);
   `);
@@ -256,13 +353,273 @@ function migrateSchema() {
     console.log('Migrated budget_items table successfully.');
   }
 
-  // 3. Documents table columns (link supporting documents to budget items)
+  // 3. Documents table columns (link supporting documents to budget items, income, expenditures, revisions, visibility & history)
   const docCols = db.prepare('PRAGMA table_info(documents)').all().map(c => c.name);
   if (!docCols.includes('budget_item_id')) {
     db.exec('ALTER TABLE documents ADD COLUMN budget_item_id INTEGER REFERENCES budget_items(id) ON DELETE SET NULL');
   }
   if (!docCols.includes('requirement_label')) {
     db.exec('ALTER TABLE documents ADD COLUMN requirement_label TEXT');
+  }
+  if (!docCols.includes('income_record_id')) {
+    db.exec('ALTER TABLE documents ADD COLUMN income_record_id INTEGER REFERENCES income_records(id) ON DELETE SET NULL');
+  }
+  if (!docCols.includes('expenditure_record_id')) {
+    db.exec('ALTER TABLE documents ADD COLUMN expenditure_record_id INTEGER REFERENCES expenditure_records(id) ON DELETE SET NULL');
+  }
+  if (!docCols.includes('revision_id')) {
+    db.exec('ALTER TABLE documents ADD COLUMN revision_id INTEGER REFERENCES aip_budget_revisions(id) ON DELETE SET NULL');
+  }
+  if (!docCols.includes('attachment_category')) {
+    db.exec('ALTER TABLE documents ADD COLUMN attachment_category TEXT');
+  }
+  if (!docCols.includes('original_filename')) {
+    db.exec('ALTER TABLE documents ADD COLUMN original_filename TEXT');
+  }
+  if (!docCols.includes('mime_type')) {
+    db.exec('ALTER TABLE documents ADD COLUMN mime_type TEXT');
+  }
+  if (!docCols.includes('visibility')) {
+    db.exec("ALTER TABLE documents ADD COLUMN visibility TEXT DEFAULT 'internal'");
+  }
+  if (!docCols.includes('is_archived')) {
+    db.exec('ALTER TABLE documents ADD COLUMN is_archived BOOLEAN DEFAULT 0');
+  }
+  if (!docCols.includes('replaced_by_doc_id')) {
+    db.exec('ALTER TABLE documents ADD COLUMN replaced_by_doc_id INTEGER');
+  }
+  if (!docCols.includes('archived_at')) {
+    db.exec('ALTER TABLE documents ADD COLUMN archived_at DATETIME');
+  }
+  if (!docCols.includes('archived_by')) {
+    db.exec('ALTER TABLE documents ADD COLUMN archived_by INTEGER');
+  }
+
+  // 4. Budget items additional workflow & revision columns
+  const updatedBudgetCols = db.prepare('PRAGMA table_info(budget_items)').all().map(c => c.name);
+  if (!updatedBudgetCols.includes('original_allocated_amount')) {
+    db.exec('ALTER TABLE budget_items ADD COLUMN original_allocated_amount REAL');
+  }
+  if (!updatedBudgetCols.includes('approval_status')) {
+    db.exec("ALTER TABLE budget_items ADD COLUMN approval_status TEXT DEFAULT 'Draft'");
+  }
+  if (!updatedBudgetCols.includes('approved_by')) {
+    db.exec('ALTER TABLE budget_items ADD COLUMN approved_by INTEGER REFERENCES users(id)');
+  }
+  if (!updatedBudgetCols.includes('approved_at')) {
+    db.exec('ALTER TABLE budget_items ADD COLUMN approved_at DATETIME');
+  }
+  if (!updatedBudgetCols.includes('rejection_reason')) {
+    db.exec('ALTER TABLE budget_items ADD COLUMN rejection_reason TEXT');
+  }
+
+  // 5. Income records fiscal year, funding source, reversal & audit columns
+  const incomeCols = db.prepare('PRAGMA table_info(income_records)').all().map(c => c.name);
+  if (!incomeCols.includes('fiscal_year')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN fiscal_year INTEGER');
+  }
+  if (!incomeCols.includes('funding_source')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN funding_source TEXT');
+  }
+  if (!incomeCols.includes('is_reversed')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN is_reversed BOOLEAN DEFAULT 0');
+  }
+  if (!incomeCols.includes('reversed_at')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN reversed_at DATETIME');
+  }
+  if (!incomeCols.includes('reversed_by')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN reversed_by INTEGER');
+  }
+  if (!incomeCols.includes('reversal_reason')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN reversal_reason TEXT');
+  }
+  if (!incomeCols.includes('updated_by')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN updated_by INTEGER');
+  }
+  if (!incomeCols.includes('updated_at')) {
+    db.exec('ALTER TABLE income_records ADD COLUMN updated_at DATETIME');
+  }
+
+  // 6. Expenditure records year, category, funding_source, approval timestamps & reversal columns
+  const expCols = db.prepare('PRAGMA table_info(expenditure_records)').all().map(c => c.name);
+  if (!expCols.includes('aip_year')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN aip_year INTEGER');
+  }
+  if (!expCols.includes('expense_category')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN expense_category TEXT');
+  }
+  if (!expCols.includes('funding_source')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN funding_source TEXT');
+  }
+  if (!expCols.includes('approved_at')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN approved_at DATETIME');
+  }
+  if (!expCols.includes('rejected_at')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN rejected_at DATETIME');
+  }
+  if (!expCols.includes('rejection_reason')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN rejection_reason TEXT');
+  }
+  if (!expCols.includes('is_reversed')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN is_reversed BOOLEAN DEFAULT 0');
+  }
+  if (!expCols.includes('reversed_at')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN reversed_at DATETIME');
+  }
+  if (!expCols.includes('reversed_by')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN reversed_by INTEGER');
+  }
+  if (!expCols.includes('reversal_reason')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN reversal_reason TEXT');
+  }
+  if (!expCols.includes('updated_by')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN updated_by INTEGER');
+  }
+  if (!expCols.includes('updated_at')) {
+    db.exec('ALTER TABLE expenditure_records ADD COLUMN updated_at DATETIME');
+  }
+
+  // 7. Fund status received/released/opening balance columns
+  const fundCols = db.prepare('PRAGMA table_info(fund_status)').all().map(c => c.name);
+  if (!fundCols.includes('released_amount')) {
+    db.exec('ALTER TABLE fund_status ADD COLUMN released_amount REAL DEFAULT 0');
+  }
+  if (!fundCols.includes('received_amount')) {
+    db.exec('ALTER TABLE fund_status ADD COLUMN received_amount REAL DEFAULT 0');
+  }
+  if (!fundCols.includes('opening_balance')) {
+    db.exec('ALTER TABLE fund_status ADD COLUMN opening_balance REAL DEFAULT 0');
+  }
+
+  // 8. Budget reports extra metrics columns
+  const reportCols = db.prepare('PRAGMA table_info(budget_reports)').all().map(c => c.name);
+  if (!reportCols.includes('approved_budget')) {
+    db.exec('ALTER TABLE budget_reports ADD COLUMN approved_budget REAL DEFAULT 0');
+  }
+  if (!reportCols.includes('available_fund_balance')) {
+    db.exec('ALTER TABLE budget_reports ADD COLUMN available_fund_balance REAL DEFAULT 0');
+  }
+  if (!reportCols.includes('pending_expenditures')) {
+    db.exec('ALTER TABLE budget_reports ADD COLUMN pending_expenditures REAL DEFAULT 0');
+  }
+  if (!reportCols.includes('pending_revisions_count')) {
+    db.exec('ALTER TABLE budget_reports ADD COLUMN pending_revisions_count INTEGER DEFAULT 0');
+  }
+  if (!reportCols.includes('approved_revisions_count')) {
+    db.exec('ALTER TABLE budget_reports ADD COLUMN approved_revisions_count INTEGER DEFAULT 0');
+  }
+  if (!reportCols.includes('details_json')) {
+    db.exec('ALTER TABLE budget_reports ADD COLUMN details_json TEXT');
+  }
+
+  // Indexes for performance & attachment lookups
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_docs_budget_item ON documents(budget_item_id);
+    CREATE INDEX IF NOT EXISTS idx_docs_income ON documents(income_record_id);
+    CREATE INDEX IF NOT EXISTS idx_docs_expenditure ON documents(expenditure_record_id);
+    CREATE INDEX IF NOT EXISTS idx_docs_revision ON documents(revision_id);
+    CREATE INDEX IF NOT EXISTS idx_revisions_budget_item ON aip_budget_revisions(budget_item_id);
+    CREATE INDEX IF NOT EXISTS idx_revisions_year ON aip_budget_revisions(aip_year);
+  `);
+
+  // One-time safe data integrity backfill migration
+  const migKey = '2026_12_07_financial_integrity_v2';
+  const alreadyMigrated = db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(migKey);
+  if (!alreadyMigrated) {
+    db.transaction(() => {
+      db.exec(`
+        UPDATE budget_items
+        SET original_allocated_amount = allocated_amount
+        WHERE original_allocated_amount IS NULL;
+
+        UPDATE budget_items
+        SET approval_status = CASE
+          WHEN status IN ('planned', 'ongoing', 'completed') THEN 'Approved'
+          ELSE 'Draft'
+        END
+        WHERE approval_status IS NULL OR approval_status = '';
+
+        UPDATE income_records
+        SET fiscal_year = CAST(strftime('%Y', date) AS INTEGER)
+        WHERE fiscal_year IS NULL AND date IS NOT NULL;
+
+        UPDATE income_records
+        SET funding_source = category
+        WHERE funding_source IS NULL OR funding_source = '';
+
+        UPDATE expenditure_records
+        SET aip_year = COALESCE(
+          (SELECT b.aip_year FROM budget_items b WHERE b.id = expenditure_records.budget_item_id),
+          CAST(strftime('%Y', date) AS INTEGER)
+        )
+        WHERE aip_year IS NULL;
+
+        UPDATE expenditure_records
+        SET funding_source = (SELECT b.funding_source FROM budget_items b WHERE b.id = expenditure_records.budget_item_id)
+        WHERE funding_source IS NULL AND budget_item_id IS NOT NULL;
+
+        UPDATE expenditure_records
+        SET expense_category = (SELECT b.category FROM budget_items b WHERE b.id = expenditure_records.budget_item_id)
+        WHERE expense_category IS NULL AND budget_item_id IS NOT NULL;
+
+        UPDATE documents
+        SET visibility = CASE WHEN is_public = 1 AND budget_item_id IS NULL AND income_record_id IS NULL AND expenditure_record_id IS NULL AND revision_id IS NULL THEN 'public' ELSE 'internal' END;
+      `);
+
+      // Seed aip_submissions headers for existing years without overwriting any projects
+      const years = db.prepare('SELECT DISTINCT aip_year FROM budget_items WHERE aip_year IS NOT NULL').all();
+      const hasApprovedInYearStmt = db.prepare("SELECT COUNT(*) AS cnt FROM budget_items WHERE aip_year = ? AND approval_status = 'Approved'");
+      const totalInYearStmt = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(SUM(allocated_amount), 0) AS total FROM budget_items WHERE aip_year = ?');
+      const insertSubStmt = db.prepare(`
+        INSERT OR IGNORE INTO aip_submissions (aip_year, title, status, remarks)
+        VALUES (?, ?, ?, ?)
+      `);
+      const insertHistStmt = db.prepare(`
+        INSERT INTO aip_approval_history (aip_submission_id, aip_year, action, from_status, to_status, remarks, project_count, total_allocated)
+        VALUES (?, ?, 'Migrated', NULL, ?, ?, ?, ?)
+      `);
+
+      for (const { aip_year } of years) {
+        const approvedCnt = hasApprovedInYearStmt.get(aip_year).cnt;
+        const stats = totalInYearStmt.get(aip_year);
+        const initialStatus = approvedCnt > 0 && approvedCnt === stats.cnt ? 'Approved' : 'Draft';
+        const res = insertSubStmt.run(
+          aip_year,
+          `FY ${aip_year} Annual Investment Program (AIP)`,
+          initialStatus,
+          'Existing AIP projects preserved during financial workflow upgrade.'
+        );
+        if (res.changes > 0) {
+          insertHistStmt.run(
+            res.lastInsertRowid,
+            aip_year,
+            initialStatus,
+            'Initial AIP submission record created for existing fiscal year projects.',
+            stats.cnt,
+            stats.total
+          );
+        }
+      }
+
+      // Separate AIP allocation from actual received cash for existing auto-seeded fund_status rows
+      // ONLY if there are zero income_records, zero expenditure_records, and zero fund_releases.
+      const incomeCnt = db.prepare('SELECT COUNT(*) AS c FROM income_records').get().c;
+      const expCnt = db.prepare('SELECT COUNT(*) AS c FROM expenditure_records').get().c;
+      const relCnt = db.prepare('SELECT COUNT(*) AS c FROM fund_releases').get().c;
+      if (incomeCnt === 0 && expCnt === 0 && relCnt === 0) {
+        db.exec(`
+          UPDATE fund_status
+          SET total_amount = 0,
+              available_amount = 0,
+              used_amount = 0,
+              received_amount = 0,
+              released_amount = 0;
+        `);
+      }
+
+      db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(migKey);
+    })();
+    console.log('Applied financial integrity schema migration:', migKey);
   }
 }
 

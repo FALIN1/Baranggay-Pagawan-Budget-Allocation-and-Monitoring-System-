@@ -139,46 +139,46 @@ export const Dashboard: React.FC = () => {
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
-        {/* Card 1: Annual Budget */}
+        {/* Card 1: Approved AIP Budget */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
           <div className="p-3 bg-emerald-50 text-brand-primary rounded-lg">
             <Wallet size={24} />
           </div>
           <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Annual Budget</p>
+            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Approved AIP</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalBudget)}</p>
           </div>
         </div>
 
-        {/* Card 2: Total Income */}
+        {/* Card 2: Actual Income Received */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
           <div className="p-3 bg-blue-50 text-blue-600 rounded-lg">
             <TrendingUp size={24} />
           </div>
           <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Income</p>
+            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Income Received</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalIncome)}</p>
           </div>
         </div>
 
-        {/* Card 3: Total Expenditure */}
+        {/* Card 3: Actual Expenditures */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
           <div className="p-3 bg-red-50 text-red-600 rounded-lg">
             <TrendingDown size={24} />
           </div>
           <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Expenditures</p>
+            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Actual Spent</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalExpenditure)}</p>
           </div>
         </div>
 
-        {/* Card 4: Available Funds */}
+        {/* Card 4: Available Cash Balance */}
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
           <div className="p-3 bg-purple-50 text-purple-600 rounded-lg">
             <DollarSign size={24} />
           </div>
           <div>
-            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Available Funds</p>
+            <p className="text-xs text-gray-400 font-bold uppercase tracking-wider">Available Cash</p>
             <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.availableFunds)}</p>
           </div>
         </div>

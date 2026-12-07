@@ -3,11 +3,13 @@ import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { ExpenditureRecord, BudgetItem } from '../types';
+import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
-import { Plus, Check, X, AlertCircle } from 'lucide-react';
+import AttachmentPanel from '../components/AttachmentPanel';
+import { Plus, Check, X, AlertCircle, Eye, Paperclip, Edit2, Trash2, Upload, RotateCcw } from 'lucide-react';
 
 const DEPARTMENTS = [
   'General Administration',
@@ -22,23 +24,58 @@ const DEPARTMENTS = [
   'Sports'
 ];
 
+const EXPENSE_CATEGORIES = ['Capital Outlay', 'MOOE', 'Personal Services'];
+
+const EXP_DOC_CATEGORIES = [
+  'Disbursement Voucher (DV)',
+  'Official Receipt (OR)',
+  'Sales Invoice',
+  'Purchase Order',
+  'Delivery Receipt',
+  'Inspection and Acceptance Report',
+  'Other Supporting Document'
+];
+
+type HydratedExpenditure = ExpenditureRecord & {
+  aip_year?: number;
+  expense_category?: string;
+  rejection_reason?: string;
+  attachments?: TransactionAttachment[];
+  archived_attachments?: TransactionAttachment[];
+};
+
+type BudgetProjectChoice = BudgetItem & {
+  approval_status?: string;
+};
+
 export const Expenditures: React.FC = () => {
   const { user } = useAuth();
-  const [expenditures, setExpenditures] = useState<ExpenditureRecord[]>([]);
-  const [budgetItems, setBudgetItems] = useState<BudgetItem[]>([]);
+  const [expenditures, setExpenditures] = useState<HydratedExpenditure[]>([]);
+  const [budgetItems, setBudgetItems] = useState<BudgetProjectChoice[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState<number | null>(null);
 
   // Filters
+  const [yearFilter, setYearFilter] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingExp, setEditingExp] = useState<HydratedExpenditure | null>(null);
+  const [viewingExp, setViewingExp] = useState<HydratedExpenditure | null>(null);
   const [decisionModal, setDecisionModal] = useState<{ id: number; action: 'approved' | 'rejected' } | null>(null);
+  const [rejectionReason, setRejectionReason] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<HydratedExpenditure | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [modalFiles, setModalFiles] = useState<File[]>([]);
+  const [modalFileCategory, setModalFileCategory] = useState(EXP_DOC_CATEGORIES[0]);
+  const [submitting, setSubmitting] = useState(false);
 
   const isTreasurer = user?.role === 'treasurer';
   const isCaptain = user?.role === 'captain';
@@ -50,7 +87,9 @@ export const Expenditures: React.FC = () => {
       description: '',
       amount: 0,
       date: new Date().toISOString().slice(0, 10),
-      department: 'Health',
+      department: 'General Administration',
+      expense_category: 'MOOE',
+      aip_year: new Date().getFullYear(),
       payee: '',
       voucher_number: ''
     }
@@ -58,12 +97,13 @@ export const Expenditures: React.FC = () => {
 
   const selectedBudgetItemId = watch('budget_item_id');
 
-  // Auto-fill department when a budget item is selected
   useEffect(() => {
     if (selectedBudgetItemId) {
       const selectedItem = budgetItems.find(item => item.id === parseInt(selectedBudgetItemId, 10));
       if (selectedItem) {
         setValue('department', selectedItem.department);
+        setValue('expense_category', selectedItem.category);
+        setValue('aip_year', selectedItem.aip_year);
       }
     }
   }, [selectedBudgetItemId, budgetItems, setValue]);
@@ -71,13 +111,23 @@ export const Expenditures: React.FC = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [expRes, budgetRes] = await Promise.all([
-        api.get(`/expenditures?department=${deptFilter}&status=${statusFilter}&startDate=${startDate}&endDate=${endDate}&search=${searchQuery}`),
-        api.get('/budget') // Fetch active budget items for the dropdown
+      const [expRes, budgetRes, yrsRes] = await Promise.all([
+        api.get(`/expenditures?year=${yearFilter}&department=${deptFilter}&status=${statusFilter}&startDate=${startDate}&endDate=${endDate}&search=${encodeURIComponent(searchQuery)}`),
+        api.get('/budget'),
+        api.get('/dashboard/years').catch(() => ({ data: [] }))
       ]);
       setExpenditures(expRes.data);
-      // Only keep planned/ongoing budget items with complete supporting documents for charging
-      setBudgetItems(budgetRes.data.filter((item: BudgetItem) => item.status !== 'pending_documents' && item.status !== 'cancelled'));
+      // Only Approved & document-complete AIP projects can be charged
+      setBudgetItems(
+        (budgetRes.data || []).filter((item: BudgetProjectChoice) =>
+          (item.approval_status === 'Approved' || ['planned', 'ongoing', 'completed'].includes(item.status)) &&
+          item.status !== 'pending_documents' &&
+          item.status !== 'cancelled'
+        )
+      );
+      if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
+        setAvailableYears(yrsRes.data);
+      }
     } catch (err) {
       console.error('Failed to load expenditures:', err);
     } finally {
@@ -87,32 +137,96 @@ export const Expenditures: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, [deptFilter, statusFilter, startDate, endDate, searchQuery]);
+  }, [yearFilter, deptFilter, statusFilter, startDate, endDate, searchQuery]);
+
+  const refreshViewingExp = async (id: number) => {
+    try {
+      const res = await api.get(`/expenditures/${id}`);
+      setViewingExp(res.data);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleOpenView = async (row: HydratedExpenditure) => {
+    setViewingExp(row);
+    try {
+      const res = await api.get(`/expenditures/${row.id}`);
+      setViewingExp(res.data);
+    } catch {
+      // keep row copy
+    }
+  };
 
   const handleAddClick = () => {
+    setEditingExp(null);
+    setModalFiles([]);
+    setModalFileCategory(EXP_DOC_CATEGORIES[0]);
     reset({
       budget_item_id: '',
       description: '',
       amount: 0,
       date: new Date().toISOString().slice(0, 10),
-      department: 'Health',
+      department: 'General Administration',
+      expense_category: 'MOOE',
+      aip_year: new Date().getFullYear(),
       payee: '',
       voucher_number: ''
     });
     setIsModalOpen(true);
   };
 
+  const handleEditClick = (row: HydratedExpenditure) => {
+    setEditingExp(row);
+    setModalFiles([]);
+    setModalFileCategory(EXP_DOC_CATEGORIES[0]);
+    reset({
+      budget_item_id: String(row.budget_item_id || ''),
+      description: row.description,
+      amount: row.amount,
+      date: row.date.slice(0, 10),
+      department: row.department,
+      expense_category: row.expense_category || 'MOOE',
+      aip_year: row.aip_year || parseInt(row.date.slice(0, 4), 10),
+      payee: row.payee || '',
+      voucher_number: row.voucher_number || ''
+    });
+    setIsModalOpen(true);
+  };
+
   const onFormSubmit = async (data: any) => {
+    setSubmitting(true);
     try {
-      const payload = {
-        ...data,
-        budget_item_id: parseInt(data.budget_item_id, 10)
-      };
-      await api.post('/expenditures', payload);
+      const formData = new FormData();
+      formData.append('budget_item_id', String(data.budget_item_id));
+      formData.append('description', data.description);
+      formData.append('amount', String(data.amount));
+      formData.append('date', data.date);
+      formData.append('department', data.department);
+      formData.append('expense_category', data.expense_category);
+      formData.append('aip_year', String(data.aip_year));
+      formData.append('payee', data.payee);
+      formData.append('voucher_number', data.voucher_number);
+      formData.append('attachment_category', modalFileCategory);
+      modalFiles.forEach(f => formData.append('files', f));
+
+      if (editingExp) {
+        await api.put(`/expenditures/${editingExp.id}`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
+        });
+      } else {
+        await api.post('/expenditures', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
+        });
+      }
       setIsModalOpen(false);
+      setModalFiles([]);
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error recording expenditure.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -122,7 +236,11 @@ export const Expenditures: React.FC = () => {
     setActionLoading(id);
     setDecisionModal(null);
     try {
-      await api.put(`/expenditures/${id}/approve`, { decision: action });
+      await api.put(`/expenditures/${id}/approve`, {
+        decision: action,
+        rejection_reason: action === 'rejected' ? rejectionReason.trim() : undefined
+      });
+      setRejectionReason('');
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.message || `Failed to process expenditure ${action}.`);
@@ -131,83 +249,198 @@ export const Expenditures: React.FC = () => {
     }
   };
 
+  const handleDeleteConfirm = async () => {
+    if (!deleteConfirmId) return;
+    try {
+      await api.delete(`/expenditures/${deleteConfirmId}`);
+      setDeleteConfirmId(null);
+      fetchData();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to delete expenditure.');
+      setDeleteConfirmId(null);
+    }
+  };
+
+  const handleReverseSubmit = async () => {
+    if (!reverseTarget || !reverseReason.trim()) return;
+    try {
+      await api.post(`/expenditures/${reverseTarget.id}/reverse`, { reason: reverseReason.trim() });
+      setReverseTarget(null);
+      setReverseReason('');
+      setViewingExp(null);
+      fetchData();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to reverse expenditure.');
+    }
+  };
+
   const columns = [
-    { header: 'Date', accessor: 'date', render: (row: ExpenditureRecord) => formatDate(row.date) },
-    { header: 'Description/Voucher', accessor: 'description', render: (row: ExpenditureRecord) => (
-      <div>
-        <p className="font-bold text-gray-850 truncate max-w-[180px]" title={row.description}>{row.description}</p>
-        <span className="text-[10px] text-gray-400 font-semibold">Voucher #{row.voucher_number || 'N/A'}</span>
-      </div>
-    )},
-    { header: 'Department', accessor: 'department' },
-    { header: 'Budget Item Charged', accessor: 'budget_item_title', render: (row: ExpenditureRecord) => (
-      <div>
-        <p className="text-xs text-gray-600 truncate max-w-[150px] font-medium" title={row.budget_item_title}>{row.budget_item_title || 'N/A'}</p>
-        <span className="text-[10px] text-brand-secondary font-bold">({row.funding_source || 'IRA'})</span>
-      </div>
-    )},
-    { header: 'Amount', accessor: 'amount', render: (row: ExpenditureRecord) => (
-      <span className="font-bold text-red-600">{formatCurrency(row.amount)}</span>
-    )},
-    { header: 'Payee', accessor: 'payee' },
-    { header: 'Status', accessor: 'status', render: (row: ExpenditureRecord) => {
-      const variantMap: Record<string, 'yellow' | 'green' | 'red'> = {
-        pending: 'yellow',
-        approved: 'green',
-        rejected: 'red'
-      };
-      return <Badge text={row.status} variant={variantMap[row.status] || 'gray'} />;
-    }},
     {
-      header: 'Actions/Approval',
-      render: (row: ExpenditureRecord) => {
-        if (row.status === 'pending') {
-          if (isCaptain) {
-            return (
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => setDecisionModal({ id: row.id, action: 'approved' })}
-                  disabled={actionLoading === row.id}
-                  className="p-1 text-white bg-green-600 hover:bg-green-700 rounded-md focus:outline-none flex items-center justify-center"
-                  title="Approve Voucher"
-                >
-                  <Check size={14} />
-                </button>
-                <button
-                  onClick={() => setDecisionModal({ id: row.id, action: 'rejected' })}
-                  disabled={actionLoading === row.id}
-                  className="p-1 text-white bg-red-600 hover:bg-red-700 rounded-md focus:outline-none flex items-center justify-center"
-                  title="Reject Voucher"
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            );
-          }
-          return <span className="text-xs text-amber-600 font-semibold italic">Awaiting Captain Approval</span>;
-        }
+      header: 'Date / FY',
+      accessor: 'date',
+      render: (row: HydratedExpenditure) => (
+        <div>
+          <p className="font-semibold text-gray-800">{formatDate(row.date)}</p>
+          <span className="text-[10px] text-gray-500 font-bold">FY {row.aip_year || row.date?.slice(0, 4)}</span>
+        </div>
+      )
+    },
+    {
+      header: 'Description / Voucher',
+      accessor: 'description',
+      render: (row: HydratedExpenditure) => (
+        <div>
+          <p className="font-bold text-gray-850 truncate max-w-[180px]" title={row.description}>{row.description}</p>
+          <span className="text-[10px] text-gray-500 font-semibold block">Voucher #{row.voucher_number || 'N/A'}</span>
+          {row.expense_category && (
+            <span className="text-[10px] text-indigo-700 font-bold">{row.expense_category}</span>
+          )}
+        </div>
+      )
+    },
+    {
+      header: 'AIP Project Charged',
+      accessor: 'budget_item_title',
+      render: (row: HydratedExpenditure) => (
+        <div>
+          <p className="text-xs text-gray-700 truncate max-w-[160px] font-medium" title={row.budget_item_title}>
+            {row.budget_item_title || 'N/A'}
+          </p>
+          <span className="text-[10px] text-brand-secondary font-bold">({row.funding_source || 'General Fund'})</span>
+        </div>
+      )
+    },
+    {
+      header: 'Amount',
+      accessor: 'amount',
+      render: (row: HydratedExpenditure) => (
+        <span className="font-bold text-red-600">{formatCurrency(row.amount)}</span>
+      )
+    },
+    { header: 'Payee', accessor: 'payee' },
+    {
+      header: 'Docs',
+      render: (row: HydratedExpenditure) => {
+        const cnt = (row.attachments || []).length;
         return (
-          <div className="text-[10px] text-gray-400 font-medium">
-            <span className="block capitalize">{row.status} by:</span>
-            <span className="font-bold text-gray-500">{row.approved_by_name || 'System Admin'}</span>
-          </div>
+          <button
+            type="button"
+            onClick={() => handleOpenView(row)}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border ${
+              cnt > 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-50 text-gray-500 border-gray-200'
+            }`}
+          >
+            <Paperclip size={12} />
+            <span>{cnt}</span>
+          </button>
         );
       }
+    },
+    {
+      header: 'Status',
+      accessor: 'status',
+      render: (row: HydratedExpenditure) => {
+        const variantMap: Record<string, 'yellow' | 'green' | 'red'> = {
+          pending: 'yellow',
+          approved: 'green',
+          rejected: 'red'
+        };
+        return <Badge text={row.status} variant={variantMap[row.status] || 'gray'} />;
+      }
+    },
+    {
+      header: 'Actions / Approval',
+      render: (row: HydratedExpenditure) => (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            onClick={() => handleOpenView(row)}
+            className="p-1 text-gray-600 hover:bg-gray-100 rounded-md focus:outline-none"
+            title="View voucher details & supporting documents"
+          >
+            <Eye size={14} />
+          </button>
+
+          {row.status === 'pending' && isAdmin && (
+            <>
+              <button
+                onClick={() => handleEditClick(row)}
+                className="p-1 text-blue-600 hover:bg-blue-50 rounded-md focus:outline-none"
+                title="Edit pending voucher"
+              >
+                <Edit2 size={14} />
+              </button>
+              <button
+                onClick={() => setDeleteConfirmId(row.id)}
+                className="p-1 text-red-600 hover:bg-red-50 rounded-md focus:outline-none"
+                title="Delete pending voucher"
+              >
+                <Trash2 size={14} />
+              </button>
+            </>
+          )}
+
+          {row.status === 'rejected' && isAdmin && (
+            <button
+              onClick={() => setDeleteConfirmId(row.id)}
+              className="p-1 text-red-600 hover:bg-red-50 rounded-md focus:outline-none"
+              title="Delete rejected voucher"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+
+          {row.status === 'pending' && isCaptain && (
+            <>
+              <button
+                onClick={() => { setRejectionReason(''); setDecisionModal({ id: row.id, action: 'approved' }); }}
+                disabled={actionLoading === row.id}
+                className="p-1 text-white bg-green-600 hover:bg-green-700 rounded-md focus:outline-none"
+                title="Approve Voucher"
+              >
+                <Check size={14} />
+              </button>
+              <button
+                onClick={() => { setRejectionReason(''); setDecisionModal({ id: row.id, action: 'rejected' }); }}
+                disabled={actionLoading === row.id}
+                className="p-1 text-white bg-red-600 hover:bg-red-700 rounded-md focus:outline-none"
+                title="Reject Voucher"
+              >
+                <X size={14} />
+              </button>
+            </>
+          )}
+
+          {row.status === 'approved' && isCaptain && (
+            <button
+              onClick={() => { setReverseTarget(row); setReverseReason(''); }}
+              className="p-1 text-amber-600 hover:bg-amber-50 rounded-md focus:outline-none"
+              title="Documented reversal of approved expenditure"
+            >
+              <RotateCcw size={14} />
+            </button>
+          )}
+        </div>
+      )
     }
   ];
 
   return (
     <div className="space-y-6">
+      <datalist id="exp-year-options">
+        {availableYears.map(yr => <option key={yr} value={yr} />)}
+      </datalist>
+
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Expenditure & Disbursement Vouchers</h1>
-          <p className="text-xs sm:text-sm text-gray-500">Track and approve disbursements charged against the AIP budget.</p>
+          <p className="text-xs sm:text-sm text-gray-500">
+            Track disbursements against Approved AIP projects with supporting documents (DV, OR, Invoices, PO, IAR). Balances deduct upon Barangay Captain approval.
+          </p>
         </div>
 
-        {/* Buttons */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-          {isTreasurer && (
+          {(isTreasurer || isCaptain) && (
             <button
               onClick={handleAddClick}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px] flex-1 sm:flex-none"
@@ -222,23 +455,15 @@ export const Expenditures: React.FC = () => {
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Used / Disbursed (Approved)</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Total Disbursed (Approved)</span>
           <span className="text-lg sm:text-xl font-bold text-red-600 mt-1">
-            {formatCurrency(
-              expenditures
-                .filter(e => e.status === 'approved')
-                .reduce((sum, e) => sum + e.amount, 0)
-            )}
+            {formatCurrency(expenditures.filter(e => e.status === 'approved').reduce((sum, e) => sum + e.amount, 0))}
           </span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
           <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Pending Captain Approval</span>
           <span className="text-lg sm:text-xl font-bold text-amber-600 mt-1">
-            {formatCurrency(
-              expenditures
-                .filter(e => e.status === 'pending')
-                .reduce((sum, e) => sum + e.amount, 0)
-            )}
+            {formatCurrency(expenditures.filter(e => e.status === 'pending').reduce((sum, e) => sum + e.amount, 0))}
           </span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
@@ -248,13 +473,25 @@ export const Expenditures: React.FC = () => {
       </div>
 
       {/* Filters bar */}
-      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+        <div className="flex flex-col">
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">AIP Year</label>
+          <input
+            type="number"
+            list="exp-year-options"
+            placeholder="All Years"
+            value={yearFilter}
+            onChange={(e) => setYearFilter(e.target.value)}
+            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+          />
+        </div>
+
         <div className="flex flex-col">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Status</label>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
           >
             <option value="">All Statuses</option>
             <option value="pending">Pending</option>
@@ -268,7 +505,7 @@ export const Expenditures: React.FC = () => {
           <select
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
-            className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
           >
             <option value="">All Departments</option>
             {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
@@ -277,19 +514,18 @@ export const Expenditures: React.FC = () => {
 
         <div className="flex flex-col">
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Date Range</label>
-          <div className="flex gap-2 items-center">
+          <div className="flex gap-1 items-center">
             <input
               type="date"
               value={startDate}
               onChange={(e) => setStartDate(e.target.value)}
-              className="px-2 py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none w-full"
+              className="px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none w-full"
             />
-            <span className="text-gray-400 text-xs">to</span>
             <input
               type="date"
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="px-2 py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none w-full"
+              className="px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none w-full"
             />
           </div>
         </div>
@@ -298,55 +534,61 @@ export const Expenditures: React.FC = () => {
           <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Keywords</label>
           <input
             type="text"
-            placeholder="Search description, payee, voucher no..."
+            placeholder="Search description, payee, voucher..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
+            className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
           />
         </div>
       </div>
 
-      {/* Main Table Container */}
+      {/* Main Table */}
       <div id="expenditures-table-container">
         <Table
           columns={columns}
           data={expenditures}
           loading={loading}
           searchPlaceholder="Search expenditures..."
-          searchKeys={['description', 'payee', 'voucher_number']}
+          searchKeys={['description', 'payee', 'voucher_number', 'budget_item_title']}
         />
       </div>
 
-      {/* Add Modal */}
+      {/* Add / Edit Modal */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title="Record New Expenditure"
+        title={editingExp ? `Edit Pending Voucher #${editingExp.voucher_number}` : 'Record New Expenditure'}
         size="lg"
       >
         <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
-              Charge to Budget Item (AIP Project)
+              Charge to Approved &amp; Document-Complete AIP Project
             </label>
             <select
-              {...register('budget_item_id', { required: 'Please select a budget item to charge' })}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+              {...register('budget_item_id', { required: 'Please select an approved AIP project to charge' })}
+              disabled={editingExp !== null}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none disabled:bg-gray-100"
             >
-              <option value="">Select AIP Item...</option>
+              <option value="">Select Approved AIP Project...</option>
               {budgetItems.map(item => {
                 const remaining = item.allocated_amount - item.used_amount;
                 return (
                   <option key={item.id} value={item.id}>
-                    {item.title} (Remaining: {formatCurrency(remaining)} - Source: {item.funding_source})
+                    [FY {item.aip_year}] {item.title} (Remaining: {formatCurrency(remaining)} • Source: {item.funding_source})
                   </option>
                 );
               })}
             </select>
+            {budgetItems.length === 0 && (
+              <p className="text-[11px] text-amber-700 mt-1 font-semibold">
+                No eligible projects available yet. An AIP must be Approved AND its required project documents attached first.
+              </p>
+            )}
             {errors.budget_item_id && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.budget_item_id.message}</p>}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Department</label>
               <input
@@ -355,15 +597,24 @@ export const Expenditures: React.FC = () => {
                 readOnly
                 className="w-full px-3 py-2 bg-gray-100 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none cursor-not-allowed font-semibold text-gray-650"
               />
-              <p className="text-[10px] text-gray-400 mt-1 italic">Automatically determined by selected AIP item.</p>
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Voucher Number</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Expense Category</label>
+              <select
+                {...register('expense_category', { required: true })}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+              >
+                {EXPENSE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Voucher / Reference #</label>
               <input
                 type="text"
                 {...register('voucher_number', { required: 'Voucher number is required' })}
-                placeholder="Ex. DISB-2025-0104"
+                placeholder="Ex. DV-2025-0104"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.voucher_number && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.voucher_number.message}</p>}
@@ -372,32 +623,36 @@ export const Expenditures: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Payee/Recipient</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Payee / Recipient</label>
               <input
                 type="text"
                 {...register('payee', { required: 'Payee name is required' })}
-                placeholder="Ex. ABC Construction Inc."
+                placeholder="Ex. ABC Hardware Supply"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.payee && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.payee.message}</p>}
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Date of Voucher</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Transaction Date</label>
               <input
                 type="date"
-                {...register('date', { required: 'Voucher date is required' })}
+                {...register('date', { required: 'Transaction date is required' })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.date && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.date.message}</p>}
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Amount (₱)</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Amount Spent (₱)</label>
               <input
                 type="number"
                 step="0.01"
-                {...register('amount', { required: 'Voucher amount is required', valueAsNumber: true })}
+                {...register('amount', {
+                  required: 'Voucher amount is required',
+                  valueAsNumber: true,
+                  validate: v => (v > 0 ? true : 'Amount must be greater than 0')
+                })}
                 placeholder="10000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
@@ -406,19 +661,53 @@ export const Expenditures: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Disbursement Details/Remarks</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Disbursement Purpose / Details</label>
             <textarea
               {...register('description', { required: 'Details are required' })}
-              rows={3}
+              rows={2}
               placeholder="Explain the purpose of the payout, purchase details..."
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
             />
             {errors.description && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.description.message}</p>}
           </div>
 
+          {/* Multi-file Supporting Documents Upload */}
+          <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-200 space-y-2.5">
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-700">
+              {editingExp ? 'Attach Additional Supporting Documents (Existing Files Preserved)' : 'Supporting Documents (DV, OR, Invoice, PO, Delivery Receipt, IAR — Internal Only)'}
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                value={modalFileCategory}
+                onChange={(e) => setModalFileCategory(e.target.value)}
+                className="px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white focus:outline-none"
+              >
+                {EXP_DOC_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <label className="flex-1 flex items-center justify-center gap-2 px-3 py-2 border border-dashed border-gray-300 rounded-lg bg-white hover:border-brand-primary cursor-pointer text-xs font-semibold text-gray-700">
+                <Upload size={14} />
+                <span className="truncate">
+                  {modalFiles.length > 0
+                    ? `${modalFiles.length} file(s) ready: ${modalFiles.map(f => f.name).join(', ')}`
+                    : 'Choose PDF, JPG, JPEG, PNG files (multi-file)'}
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) setModalFiles(Array.from(e.target.files));
+                  }}
+                />
+              </label>
+            </div>
+          </div>
+
           <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 sm:gap-3 pt-4 border-t border-gray-150">
             <button
               type="button"
+              disabled={submitting}
               onClick={() => setIsModalOpen(false)}
               className="w-full sm:w-auto px-4 py-2.5 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[40px]"
             >
@@ -426,12 +715,84 @@ export const Expenditures: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px]"
+              disabled={submitting}
+              className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px] disabled:opacity-50"
             >
-              Submit Voucher
+              {submitting ? 'Saving...' : editingExp ? 'Save Changes' : 'Submit Voucher'}
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Expenditure Details & Attachments Modal */}
+      <Modal
+        isOpen={viewingExp !== null}
+        onClose={() => setViewingExp(null)}
+        title={viewingExp ? `Voucher #${viewingExp.voucher_number || viewingExp.id}` : 'Expenditure Details'}
+        size="lg"
+      >
+        {viewingExp && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-white p-4 rounded-xl border border-gray-200 text-xs">
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Amount</p>
+                <p className="text-base font-extrabold text-red-600 mt-0.5">{formatCurrency(viewingExp.amount)}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Status</p>
+                <div className="mt-0.5">
+                  <Badge
+                    text={viewingExp.status}
+                    variant={viewingExp.status === 'approved' ? 'green' : viewingExp.status === 'rejected' ? 'red' : 'yellow'}
+                  />
+                </div>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">AIP Year &amp; Fund</p>
+                <p className="font-bold text-gray-800 mt-0.5">FY {viewingExp.aip_year} • {viewingExp.funding_source || 'General Fund'}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">AIP Project</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.budget_item_title || 'N/A'}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Payee</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.payee}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Category &amp; Date</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.expense_category || 'N/A'} • {formatDate(viewingExp.date)}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Recorded By</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.recorded_by_name || 'System Admin'}</p>
+              </div>
+              {viewingExp.approved_by_name && (
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-gray-400">{viewingExp.status === 'rejected' ? 'Rejected By' : 'Approved By'}</p>
+                  <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.approved_by_name}</p>
+                </div>
+              )}
+              <div className="col-span-2 sm:col-span-3">
+                <p className="text-[10px] font-bold uppercase text-gray-400">Description &amp; Purpose</p>
+                <p className="text-gray-700 mt-0.5">{viewingExp.description}</p>
+                {viewingExp.rejection_reason && (
+                  <p className="text-red-700 text-xs mt-1 font-semibold">Rejection Remarks: {viewingExp.rejection_reason}</p>
+                )}
+              </div>
+            </div>
+
+            <AttachmentPanel
+              targetType="expenditure_record_id"
+              targetId={viewingExp.id}
+              attachments={viewingExp.attachments || []}
+              archivedAttachments={viewingExp.archived_attachments || []}
+              categories={EXP_DOC_CATEGORIES}
+              canEdit={isAdmin}
+              onChanged={() => refreshViewingExp(viewingExp.id)}
+            />
+          </div>
+        )}
       </Modal>
 
       {/* Decision confirmation modal (Approve/Reject) */}
@@ -441,31 +802,91 @@ export const Expenditures: React.FC = () => {
         title="Confirm Voucher Decision"
         size="sm"
       >
-        <div className="text-center">
-          <AlertCircle className={`w-12 h-12 ${decisionModal?.action === 'approved' ? 'text-green-500' : 'text-red-500'} mx-auto mb-4`} />
-          <h3 className="text-base font-bold text-gray-800 mb-2">
+        <div className="text-center space-y-4">
+          <AlertCircle className={`w-12 h-12 ${decisionModal?.action === 'approved' ? 'text-green-500' : 'text-red-500'} mx-auto`} />
+          <h3 className="text-base font-bold text-gray-800">
             Confirm {decisionModal?.action === 'approved' ? 'Approval' : 'Rejection'}
           </h3>
-          <p className="text-xs text-gray-500 mb-6 leading-relaxed">
-            {decisionModal?.action === 'approved' 
-              ? 'Are you sure you want to approve this expenditure? This will deduct from the corresponding fund balance and mark the AIP project used amount.'
-              : 'Are you sure you want to reject this expenditure? Once rejected, the voucher cannot be processed.'}
+          <p className="text-xs text-gray-500 leading-relaxed">
+            {decisionModal?.action === 'approved'
+              ? 'Approving this expenditure deducts the amount from the AIP project remaining allocation and the matching available fund cash balance.'
+              : 'Rejecting this expenditure marks it invalid without deducting any project or fund balances.'}
           </p>
+          {decisionModal?.action === 'rejected' && (
+            <textarea
+              rows={2}
+              value={rejectionReason}
+              onChange={(e) => setRejectionReason(e.target.value)}
+              placeholder="Optional reason for rejecting voucher..."
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs text-left focus:outline-none"
+            />
+          )}
           <div className="flex justify-center gap-3">
-            <button
-              onClick={() => setDecisionModal(null)}
-              className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none"
-            >
+            <button onClick={() => setDecisionModal(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50">
               Cancel
             </button>
             <button
               onClick={handleDecision}
-              className={`px-4 py-2 text-white text-xs font-bold rounded-lg focus:outline-none shadow-sm ${
+              className={`px-4 py-2 text-white text-xs font-bold rounded-lg shadow-sm ${
                 decisionModal?.action === 'approved' ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'
               }`}
             >
               Yes, Confirm
             </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Reverse Approved Expenditure Modal */}
+      <Modal
+        isOpen={reverseTarget !== null}
+        onClose={() => setReverseTarget(null)}
+        title="Reverse Approved Expenditure"
+        size="sm"
+      >
+        {reverseTarget && (
+          <div className="space-y-4">
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Reversing voucher <strong>#{reverseTarget.voucher_number}</strong> ({formatCurrency(reverseTarget.amount)}) restores the project remaining allocation and fund balance while keeping full audit history.
+            </p>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Reversal Explanation (Required)</label>
+              <textarea
+                rows={3}
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+                placeholder="Explain why this approved disbursement must be reversed..."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setReverseTarget(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700">
+                Cancel
+              </button>
+              <button
+                disabled={!reverseReason.trim()}
+                onClick={handleReverseSubmit}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg disabled:opacity-50"
+              >
+                Confirm Reversal
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Delete Pending/Rejected Confirmation */}
+      <Modal
+        isOpen={deleteConfirmId !== null}
+        onClose={() => setDeleteConfirmId(null)}
+        title="Delete Unapproved Voucher"
+        size="sm"
+      >
+        <div className="text-center space-y-4">
+          <p className="text-xs text-gray-600">Delete this pending/rejected expenditure voucher? Approved disbursements cannot be deleted.</p>
+          <div className="flex justify-center gap-3">
+            <button onClick={() => setDeleteConfirmId(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700">Cancel</button>
+            <button onClick={handleDeleteConfirm} className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg">Delete</button>
           </div>
         </div>
       </Modal>

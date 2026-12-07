@@ -8,20 +8,48 @@ import { exportTableToPDF } from '../utils/exporters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
-import { Plus, Download, Eye, FileCheck, Trash2, BookOpen } from 'lucide-react';
+import { Plus, Download, Eye, FileCheck, Trash2, BarChart3 } from 'lucide-react';
+
+const DEPARTMENTS = [
+  'General Administration',
+  'Infrastructure',
+  'Social Services',
+  'Health',
+  'Education',
+  'Agriculture',
+  'Disaster Risk Reduction (BDRRMF)',
+  'Sangguniang Kabataan (SK)',
+  'Technology',
+  'Sports'
+];
 
 export const Reports: React.FC = () => {
   const { user } = useAuth();
   const [reports, setReports] = useState<BudgetReport[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Live financial monitoring breakdown
+  const [liveYear, setLiveYear] = useState<number>(2025);
+  const [liveQuarter, setLiveQuarter] = useState<string>('');
+  const [liveDept, setLiveDept] = useState<string>('');
+  const [liveFundSource, setLiveFundSource] = useState<string>('');
+  const [liveExpStatus, setLiveExpStatus] = useState<string>('');
+  const [liveData, setLiveData] = useState<any>(null);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveTab, setLiveTab] = useState<'overview' | 'projects' | 'income' | 'funds' | 'revisions'>('overview');
+
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [viewingReport, setViewingReport] = useState<BudgetReport | null>(null);
+  const [viewingReport, setViewingReport] = useState<any | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
 
-  // Auto-calculated preview values
-  const [previewStats, setPreviewStats] = useState<{ totalIncome: number; totalExpenditure: number; totalBudget: number } | null>(null);
+  const [previewStats, setPreviewStats] = useState<{
+    actualIncomeReceived: number;
+    totalActualExpenditures: number;
+    approvedAipAllocation: number;
+    actualAvailableFundBalance: number;
+    pendingExpenditures: number;
+  } | null>(null);
   const [calculating, setCalculating] = useState(false);
 
   const isCaptain = user?.role === 'captain';
@@ -40,21 +68,13 @@ export const Reports: React.FC = () => {
   const watchYear = watch('year');
   const watchQuarter = watch('quarter');
 
-  // Trigger preview calculations when year or quarter changes in create modal
   useEffect(() => {
     if (!isCreateOpen) return;
     const calculatePreview = async () => {
       setCalculating(true);
       try {
-        // We simulate a dry-run calculation or fetch stats for that period
-        const res = await api.get(`/dashboard/stats?year=${watchYear}`);
-        // For simplicity, we query the dashboard stats which gives us the totals.
-        // In the real POST endpoint, it compiles it dynamically.
-        setPreviewStats({
-          totalBudget: res.data.totalBudget,
-          totalIncome: res.data.totalIncome,
-          totalExpenditure: res.data.totalExpenditure
-        });
+        const res = await api.get(`/reports/live-summary?year=${watchYear || new Date().getFullYear()}&quarter=${watchQuarter || ''}`);
+        setPreviewStats(res.data?.summary || null);
       } catch (err) {
         console.error(err);
       } finally {
@@ -76,9 +96,31 @@ export const Reports: React.FC = () => {
     }
   };
 
+  const fetchLiveSummary = async () => {
+    setLiveLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('year', String(liveYear));
+      if (liveQuarter) params.set('quarter', liveQuarter);
+      if (liveDept) params.set('department', liveDept);
+      if (liveFundSource) params.set('funding_source', liveFundSource);
+      if (liveExpStatus) params.set('approval_status', liveExpStatus);
+      const res = await api.get(`/reports/live-summary?${params.toString()}`);
+      setLiveData(res.data);
+    } catch (err) {
+      console.error('Failed to load live summary:', err);
+    } finally {
+      setLiveLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchReports();
   }, []);
+
+  useEffect(() => {
+    fetchLiveSummary();
+  }, [liveYear, liveQuarter, liveDept, liveFundSource, liveExpStatus]);
 
   const handleCreateSubmit = async (data: any) => {
     try {
@@ -101,9 +143,8 @@ export const Reports: React.FC = () => {
     try {
       await api.put(`/reports/${id}/publish`);
       fetchReports();
-      // If we are currently viewing the report, update the status
       if (viewingReport && viewingReport.id === id) {
-        setViewingReport(prev => prev ? { ...prev, status: 'published', published_by_name: user?.full_name } : null);
+        setViewingReport((prev: any) => (prev ? { ...prev, status: 'published', published_by_name: user?.full_name } : null));
       }
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to publish report.');
@@ -127,30 +168,47 @@ export const Reports: React.FC = () => {
   };
 
   const columns = [
-    { header: 'Period/Year', accessor: 'title', render: (row: BudgetReport) => (
-      <div>
-        <p className="font-bold text-gray-850">{row.title}</p>
-        <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider">{row.period}</span>
-      </div>
-    )},
-    { header: 'AIP Budget Allocation', accessor: 'total_budget', render: (row: BudgetReport) => formatCurrency(row.total_budget) },
-    { header: 'Revenue/Income', accessor: 'total_income', render: (row: BudgetReport) => (
-      <span className="font-semibold text-green-600">+{formatCurrency(row.total_income)}</span>
-    )},
-    { header: 'Disbursements', accessor: 'total_expenditure', render: (row: BudgetReport) => (
-      <span className="font-semibold text-red-650">-{formatCurrency(row.total_expenditure)}</span>
-    )},
-    { header: 'Net Savings', render: (row: BudgetReport) => {
-      const net = (row.total_income || 0) - (row.total_expenditure || 0);
-      return (
-        <span className={`font-bold ${net >= 0 ? 'text-green-700' : 'text-red-750'}`}>
-          {formatCurrency(net)}
-        </span>
-      );
-    }},
-    { header: 'Status', accessor: 'status', render: (row: BudgetReport) => (
-      <Badge text={row.status} variant={row.status === 'published' ? 'green' : 'gray'} />
-    )},
+    {
+      header: 'Period / Year',
+      accessor: 'title',
+      render: (row: any) => (
+        <div>
+          <p className="font-bold text-gray-850">{row.title}</p>
+          <span className="text-[10px] text-gray-400 font-bold block uppercase tracking-wider">{row.period}</span>
+        </div>
+      )
+    },
+    {
+      header: 'Approved AIP',
+      accessor: 'approved_budget',
+      render: (row: any) => formatCurrency(row.approved_budget ?? row.total_budget)
+    },
+    {
+      header: 'Actual Income',
+      accessor: 'total_income',
+      render: (row: any) => <span className="font-semibold text-green-600">+{formatCurrency(row.total_income)}</span>
+    },
+    {
+      header: 'Actual Spent',
+      accessor: 'total_expenditure',
+      render: (row: any) => <span className="font-semibold text-red-600">-{formatCurrency(row.total_expenditure)}</span>
+    },
+    {
+      header: 'Cash Balance',
+      render: (row: any) => {
+        const net = row.available_fund_balance ?? ((row.total_income || 0) - (row.total_expenditure || 0));
+        return (
+          <span className={`font-bold ${net >= 0 ? 'text-green-700' : 'text-red-700'}`}>
+            {formatCurrency(net)}
+          </span>
+        );
+      }
+    },
+    {
+      header: 'Status',
+      accessor: 'status',
+      render: (row: BudgetReport) => <Badge text={row.status} variant={row.status === 'published' ? 'green' : 'gray'} />
+    },
     {
       header: 'Actions',
       render: (row: BudgetReport) => (
@@ -162,7 +220,7 @@ export const Reports: React.FC = () => {
           >
             <Eye size={15} />
           </button>
-          
+
           {isCaptain && row.status === 'draft' && (
             <button
               onClick={() => handlePublish(row.id)}
@@ -187,13 +245,17 @@ export const Reports: React.FC = () => {
     }
   ];
 
+  const liveSum = liveData?.summary;
+
   return (
     <div className="space-y-6">
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Financial Reports & Statements</h1>
-          <p className="text-xs sm:text-sm text-gray-500">Generate, compile, and publish budget summaries for public resident view.</p>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Financial Reports &amp; Statements</h1>
+          <p className="text-xs sm:text-sm text-gray-500">
+            Real-time database financial summaries, variance monitoring, and official compiled statements.
+          </p>
         </div>
 
         {isAdmin && (
@@ -201,8 +263,8 @@ export const Reports: React.FC = () => {
             onClick={() => {
               reset({
                 title: '',
-                period: 'Annual 2025',
-                year: new Date().getFullYear(),
+                period: `Annual ${liveYear}`,
+                year: liveYear,
                 quarter: '',
                 content: ''
               });
@@ -217,7 +279,260 @@ export const Reports: React.FC = () => {
         )}
       </div>
 
-      {/* Main Table */}
+      {/* LIVE DATABASE MONITORING SECTION */}
+      <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-gray-100 pb-3">
+          <div className="flex items-center gap-2">
+            <BarChart3 size={18} className="text-brand-primary" />
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold uppercase tracking-wider text-gray-800">
+                Live Financial Monitoring Summary (FY {liveYear}{liveQuarter ? ` Q${liveQuarter}` : ''})
+              </h3>
+              <p className="text-[11px] text-gray-500">
+                Calculated directly from verified Income, Approved AIP, Expenditures, Fund Status, and Budget Revisions.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="number"
+              min={1900}
+              max={9999}
+              value={liveYear}
+              onChange={(e) => setLiveYear(parseInt(e.target.value, 10) || new Date().getFullYear())}
+              className="w-24 px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-bold"
+            />
+            <select
+              value={liveQuarter}
+              onChange={(e) => setLiveQuarter(e.target.value)}
+              className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white"
+            >
+              <option value="">Full Year</option>
+              <option value="1">Q1</option>
+              <option value="2">Q2</option>
+              <option value="3">Q3</option>
+              <option value="4">Q4</option>
+            </select>
+            <select
+              value={liveDept}
+              onChange={(e) => setLiveDept(e.target.value)}
+              className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white"
+            >
+              <option value="">All Departments</option>
+              {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+            </select>
+            <select
+              value={liveFundSource}
+              onChange={(e) => setLiveFundSource(e.target.value)}
+              className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white"
+            >
+              <option value="">All Funding Sources</option>
+              {['General Fund', '20% BDF', 'BDRRMF 5%', 'SK Fund 10%', 'IRA', 'SEF'].map(f => (
+                <option key={f} value={f}>{f}</option>
+              ))}
+            </select>
+            <select
+              value={liveExpStatus}
+              onChange={(e) => setLiveExpStatus(e.target.value)}
+              className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white"
+            >
+              <option value="">All Voucher Statuses</option>
+              <option value="approved">Approved</option>
+              <option value="pending">Pending</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+        </div>
+
+        {liveLoading || !liveSum ? (
+          <p className="text-xs text-gray-400 py-4 text-center">Calculating database records...</p>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg">
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">Actual Income Received</span>
+                <span className="text-base font-extrabold text-green-700">{formatCurrency(liveSum.actualIncomeReceived)}</span>
+              </div>
+              <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg">
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">Approved AIP Allocation</span>
+                <span className="text-base font-extrabold text-blue-800">{formatCurrency(liveSum.approvedAipAllocation)}</span>
+                <span className="text-[10px] text-gray-500 block">Status: {liveSum.aipStatus}</span>
+              </div>
+              <div className="p-3 bg-red-50/60 border border-red-200 rounded-lg">
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">Actual Expenditures</span>
+                <span className="text-base font-extrabold text-red-700">{formatCurrency(liveSum.totalActualExpenditures)}</span>
+                <span className="text-[10px] text-amber-700 block">Pending: {formatCurrency(liveSum.pendingExpenditures)}</span>
+              </div>
+              <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-lg">
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">Available Cash Balance</span>
+                <span className="text-base font-extrabold text-purple-800">{formatCurrency(liveSum.actualAvailableFundBalance)}</span>
+                <span className="text-[10px] text-gray-500 block">
+                  Revisions: {liveSum.approvedRevisionsCount} App / {liveSum.pendingRevisionsCount} Pend
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 border-b border-gray-100 pb-2 text-xs font-bold">
+              {[
+                { id: 'overview', label: 'By Department' },
+                { id: 'funds', label: 'By Funding Source' },
+                { id: 'income', label: 'By Income Source' },
+                { id: 'projects', label: `AIP Projects (${liveData.byProject.length})` },
+                { id: 'revisions', label: `Revisions (${liveData.revisions.length})` }
+              ].map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setLiveTab(t.id as any)}
+                  className={`px-3 py-1 rounded-lg ${
+                    liveTab === t.id ? 'bg-brand-primary text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="overflow-x-auto max-h-64 overflow-y-auto text-xs">
+              {liveTab === 'overview' && (
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b text-[10px] uppercase text-gray-500">
+                      <th className="py-2 pr-3">Department</th>
+                      <th className="py-2 pr-3 text-right">Original AIP</th>
+                      <th className="py-2 pr-3 text-right">Current AIP</th>
+                      <th className="py-2 pr-3 text-right">Spent</th>
+                      <th className="py-2 text-right">Remaining</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {liveData.byDepartment.map((d: any) => (
+                      <tr key={d.department}>
+                        <td className="py-2 pr-3 font-semibold text-gray-800">{d.department} ({d.project_count})</td>
+                        <td className="py-2 pr-3 text-right text-gray-600">{formatCurrency(d.original_allocated)}</td>
+                        <td className="py-2 pr-3 text-right font-bold text-gray-800">{formatCurrency(d.current_allocated)}</td>
+                        <td className="py-2 pr-3 text-right text-red-600">{formatCurrency(d.actual_spent)}</td>
+                        <td className="py-2 text-right font-bold text-emerald-700">{formatCurrency(d.remaining_allocation)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {liveTab === 'funds' && (
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b text-[10px] uppercase text-gray-500">
+                      <th className="py-2 pr-3">Funding Source</th>
+                      <th className="py-2 pr-3 text-right">Received</th>
+                      <th className="py-2 pr-3 text-right">Released</th>
+                      <th className="py-2 pr-3 text-right">Disbursed</th>
+                      <th className="py-2 text-right">Available Cash</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {liveData.byFundingSource.map((f: any) => (
+                      <tr key={f.fund_name}>
+                        <td className="py-2 pr-3 font-semibold text-gray-800">{f.fund_name}</td>
+                        <td className="py-2 pr-3 text-right text-green-700">{formatCurrency(f.received_amount)}</td>
+                        <td className="py-2 pr-3 text-right text-blue-700">{formatCurrency(f.released_amount)}</td>
+                        <td className="py-2 pr-3 text-right text-red-600">{formatCurrency(f.used_amount)}</td>
+                        <td className="py-2 text-right font-bold text-emerald-700">{formatCurrency(f.available_amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {liveTab === 'income' && (
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b text-[10px] uppercase text-gray-500">
+                      <th className="py-2 pr-3">Income Source</th>
+                      <th className="py-2 pr-3">Category</th>
+                      <th className="py-2 pr-3">Fund</th>
+                      <th className="py-2 pr-3 text-right">Tx Count</th>
+                      <th className="py-2 text-right">Total Received</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {liveData.byIncomeSource.length === 0 ? (
+                      <tr><td colSpan={5} className="py-4 text-center text-gray-400">No income transactions recorded for this period.</td></tr>
+                    ) : liveData.byIncomeSource.map((inc: any, idx: number) => (
+                      <tr key={idx}>
+                        <td className="py-2 pr-3 font-semibold text-gray-800">{inc.source}</td>
+                        <td className="py-2 pr-3 text-gray-600">{inc.category}</td>
+                        <td className="py-2 pr-3 text-brand-secondary font-semibold">{inc.funding_source}</td>
+                        <td className="py-2 pr-3 text-right">{inc.transaction_count}</td>
+                        <td className="py-2 text-right font-bold text-green-700">{formatCurrency(inc.total_amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {liveTab === 'projects' && (
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b text-[10px] uppercase text-gray-500">
+                      <th className="py-2 pr-3">AIP Project</th>
+                      <th className="py-2 pr-3">Approval</th>
+                      <th className="py-2 pr-3 text-right">Original</th>
+                      <th className="py-2 pr-3 text-right">Current</th>
+                      <th className="py-2 pr-3 text-right">Spent</th>
+                      <th className="py-2 text-right">Remaining</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {liveData.byProject.map((p: any) => (
+                      <tr key={p.id}>
+                        <td className="py-2 pr-3 font-semibold text-gray-800 max-w-[220px] truncate">{p.title}</td>
+                        <td className="py-2 pr-3">{p.approval_status}</td>
+                        <td className="py-2 pr-3 text-right">{formatCurrency(p.original_allocated_amount)}</td>
+                        <td className="py-2 pr-3 text-right font-bold">{formatCurrency(p.allocated_amount)}</td>
+                        <td className="py-2 pr-3 text-right text-red-600">{formatCurrency(p.used_amount)}</td>
+                        <td className="py-2 text-right font-bold text-emerald-700">{formatCurrency(p.remaining_allocation)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+
+              {liveTab === 'revisions' && (
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b text-[10px] uppercase text-gray-500">
+                      <th className="py-2 pr-3">Project</th>
+                      <th className="py-2 pr-3">Status</th>
+                      <th className="py-2 pr-3 text-right">Original</th>
+                      <th className="py-2 pr-3 text-right">Requested</th>
+                      <th className="py-2 text-right">Diff</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {liveData.revisions.length === 0 ? (
+                      <tr><td colSpan={5} className="py-4 text-center text-gray-400">No AIP budget revisions for this fiscal year.</td></tr>
+                    ) : liveData.revisions.map((r: any) => (
+                      <tr key={r.id}>
+                        <td className="py-2 pr-3 font-semibold text-gray-800">{r.project_title}</td>
+                        <td className="py-2 pr-3 font-bold">{r.status}</td>
+                        <td className="py-2 pr-3 text-right">{formatCurrency(r.original_amount)}</td>
+                        <td className="py-2 pr-3 text-right font-bold">{formatCurrency(r.requested_amount)}</td>
+                        <td className="py-2 text-right font-bold text-amber-700">
+                          {r.difference_amount >= 0 ? '+' : ''}{formatCurrency(r.difference_amount)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Compiled Reports Table */}
       <Table
         columns={columns}
         data={reports}
@@ -230,7 +545,7 @@ export const Reports: React.FC = () => {
       <Modal
         isOpen={isCreateOpen}
         onClose={() => setIsCreateOpen(false)}
-        title="Generate Budget Report"
+        title="Generate Official Budget Report"
         size="lg"
       >
         <form onSubmit={handleSubmit(handleCreateSubmit)} className="space-y-4">
@@ -291,18 +606,22 @@ export const Reports: React.FC = () => {
             {calculating ? (
               <p className="text-xs text-gray-400 italic">Recalculating ledger totals...</p>
             ) : previewStats ? (
-              <div className="grid grid-cols-3 gap-2 text-xs font-bold text-gray-700">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-bold text-gray-700">
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">AIP Budget</p>
-                  <p className="text-sm font-bold mt-0.5 text-brand-secondary">{formatCurrency(previewStats.totalBudget)}</p>
+                  <p className="text-[9px] text-gray-400 uppercase">Approved AIP</p>
+                  <p className="text-sm font-bold mt-0.5 text-brand-secondary">{formatCurrency(previewStats.approvedAipAllocation)}</p>
                 </div>
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">Total Revenue</p>
-                  <p className="text-sm font-bold mt-0.5 text-green-600">{formatCurrency(previewStats.totalIncome)}</p>
+                  <p className="text-[9px] text-gray-400 uppercase">Actual Income</p>
+                  <p className="text-sm font-bold mt-0.5 text-green-600">{formatCurrency(previewStats.actualIncomeReceived)}</p>
                 </div>
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">Total Approved Exp.</p>
-                  <p className="text-sm font-bold mt-0.5 text-red-600">{formatCurrency(previewStats.totalExpenditure)}</p>
+                  <p className="text-[9px] text-gray-400 uppercase">Approved Exp.</p>
+                  <p className="text-sm font-bold mt-0.5 text-red-600">{formatCurrency(previewStats.totalActualExpenditures)}</p>
+                </div>
+                <div>
+                  <p className="text-[9px] text-gray-400 uppercase">Available Balance</p>
+                  <p className="text-sm font-bold mt-0.5 text-purple-700">{formatCurrency(previewStats.actualAvailableFundBalance)}</p>
                 </div>
               </div>
             ) : (
@@ -311,11 +630,11 @@ export const Reports: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Narrative & Notes (supports Markdown)</label>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Narrative &amp; Notes</label>
             <textarea
               {...register('content')}
-              rows={5}
-              placeholder="Provide a detailed narrative summarizing the financial performance, projects completed, and explanations for budget variances..."
+              rows={4}
+              placeholder="Provide narrative summarizing financial performance, completed projects, and variance explanations..."
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
             />
           </div>
@@ -347,7 +666,6 @@ export const Reports: React.FC = () => {
       >
         {viewingReport && (
           <div className="space-y-6">
-            {/* Control panel for PDF export & publish */}
             <div className="p-3 bg-gray-100 rounded-lg flex flex-wrap items-center justify-between gap-3">
               <span className="text-xs text-gray-500 font-semibold">
                 Status: <span className="uppercase font-bold text-gray-700">{viewingReport.status}</span>
@@ -371,16 +689,14 @@ export const Reports: React.FC = () => {
               </div>
             </div>
 
-            {/* Document body (which gets exported as PDF) */}
-            <div 
+            <div
               id={`report-print-${viewingReport.id}`}
               className="p-4 sm:p-8 bg-white border border-gray-200 shadow-inner rounded-xl space-y-5 sm:space-y-6 text-gray-800 overflow-x-auto"
             >
-              {/* Header Letterhead inside PDF */}
               <div className="flex flex-col sm:flex-row items-center sm:items-start text-center sm:text-left gap-3 sm:gap-4 border-b border-brand-secondary pb-4">
-                <img 
-                  src="/pagawan_seal.png" 
-                  alt="Barangay Pagawan Seal" 
+                <img
+                  src="/pagawan_seal.png"
+                  alt="Barangay Pagawan Seal"
                   className="w-16 h-16 sm:w-20 sm:h-20 rounded-full border border-brand-primary bg-white p-0.5 sm:p-1 object-contain shadow-md flex-shrink-0"
                 />
                 <div>
@@ -390,44 +706,40 @@ export const Reports: React.FC = () => {
                 </div>
               </div>
 
-              {/* Title */}
               <div className="text-center">
                 <h1 className="text-sm sm:text-base md:text-lg font-bold uppercase tracking-wider text-gray-800">{viewingReport.title}</h1>
                 <p className="text-xs text-gray-550 font-bold uppercase tracking-wider mt-0.5">COVERING PERIOD: {viewingReport.period}</p>
               </div>
 
-              {/* Financial Metrics Summary Table */}
               <div className="bg-gray-50 p-3 sm:p-4 rounded-xl border border-gray-150 space-y-3">
                 <h3 className="text-xs font-bold text-brand-secondary uppercase tracking-wider">Financial Summary</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4 text-xs font-semibold">
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Annual AIP Budget:</span>
-                    <span className="font-bold">{formatCurrency(viewingReport.total_budget)}</span>
+                    <span className="text-gray-400 uppercase">Approved AIP Budget:</span>
+                    <span className="font-bold">{formatCurrency(viewingReport.approved_budget ?? viewingReport.total_budget)}</span>
                   </div>
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Total Revenue:</span>
+                    <span className="text-gray-400 uppercase">Actual Income Received:</span>
                     <span className="font-bold text-green-600">{formatCurrency(viewingReport.total_income)}</span>
                   </div>
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Total Expenditures:</span>
-                    <span className="font-bold text-red-650">{formatCurrency(viewingReport.total_expenditure)}</span>
+                    <span className="text-gray-400 uppercase">Actual Expenditures:</span>
+                    <span className="font-bold text-red-600">{formatCurrency(viewingReport.total_expenditure)}</span>
                   </div>
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Net Balance/Savings:</span>
-                    <span className={`font-bold ${((viewingReport.total_income || 0) - (viewingReport.total_expenditure || 0)) >= 0 ? 'text-green-700' : 'text-red-750'}`}>
-                      {formatCurrency((viewingReport.total_income || 0) - (viewingReport.total_expenditure || 0))}
+                    <span className="text-gray-400 uppercase">Available Cash Balance:</span>
+                    <span className="font-bold text-green-700">
+                      {formatCurrency(viewingReport.available_fund_balance ?? ((viewingReport.total_income || 0) - (viewingReport.total_expenditure || 0)))}
                     </span>
                   </div>
                 </div>
               </div>
 
-              {/* Narrative Content */}
               <div className="space-y-2 whitespace-pre-line text-xs sm:text-sm leading-relaxed text-gray-700">
-                <h3 className="text-xs font-bold text-brand-secondary uppercase tracking-wider border-b pb-1">Narrative Report & Remarks</h3>
+                <h3 className="text-xs font-bold text-brand-secondary uppercase tracking-wider border-b pb-1">Narrative Report &amp; Remarks</h3>
                 <p>{viewingReport.content || 'No narrative notes compiled for this report.'}</p>
               </div>
 
-              {/* Signatures */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-12 pt-6 sm:pt-12 text-xs font-bold">
                 <div className="text-center">
                   <p className="border-b border-gray-400 pb-1 mx-auto max-w-[180px]">

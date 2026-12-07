@@ -3,18 +3,54 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
+const {
+  supportingUpload,
+  cleanupUploadedFiles,
+  saveTransactionAttachments,
+  loadAttachmentsMap
+} = require('../utils/attachments');
+const {
+  round2,
+  resolveFundingSource,
+  ensureZeroCashFundBucket,
+  syncFundLedger
+} = require('../utils/accounting');
 
-// GET /api/income - list income records with filters
+function parseValidDate(dateStr) {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) return null;
+  const d = new Date(`${String(dateStr).trim()}T00:00:00Z`);
+  return isNaN(d.getTime()) ? null : String(dateStr).trim();
+}
+
+// GET /api/income - list income records with filters & supporting attachments
 router.get('/', authenticateToken, (req, res) => {
-  const { category, department, startDate, endDate, search } = req.query;
+  const { category, department, year, funding_source, startDate, endDate, search, include_reversed } = req.query;
 
   try {
-    let query = 'SELECT i.*, u.full_name AS recorded_by_name FROM income_records i LEFT JOIN users u ON i.recorded_by = u.id WHERE 1=1';
+    let query = `
+      SELECT i.*, u.full_name AS recorded_by_name, u2.full_name AS updated_by_name, u3.full_name AS reversed_by_name
+      FROM income_records i
+      LEFT JOIN users u ON i.recorded_by = u.id
+      LEFT JOIN users u2 ON i.updated_by = u2.id
+      LEFT JOIN users u3 ON i.reversed_by = u3.id
+      WHERE 1=1
+    `;
     const params = [];
 
+    if (String(include_reversed) !== '1' && String(include_reversed) !== 'true') {
+      query += ' AND COALESCE(i.is_reversed, 0) = 0';
+    }
+    if (year) {
+      query += " AND COALESCE(i.fiscal_year, CAST(strftime('%Y', i.date) AS INTEGER)) = ?";
+      params.push(parseInt(year, 10));
+    }
     if (category) {
       query += ' AND i.category = ?';
       params.push(category);
+    }
+    if (funding_source) {
+      query += ' AND LOWER(COALESCE(NULLIF(TRIM(i.funding_source), \'\'), i.category)) = LOWER(?)';
+      params.push(String(funding_source).trim());
     }
     if (department) {
       query += ' AND i.department = ?';
@@ -35,44 +71,61 @@ router.get('/', authenticateToken, (req, res) => {
 
     query += ' ORDER BY i.date DESC, i.id DESC';
     const records = db.prepare(query).all(...params);
-    res.json(records);
+
+    const isResident = req.user.role === 'resident';
+    const attMap = isResident ? new Map() : loadAttachmentsMap('income_record_id', records.map(r => r.id), false);
+
+    const hydrated = records.map(r => ({
+      ...r,
+      fiscal_year: r.fiscal_year || (r.date ? parseInt(String(r.date).slice(0, 4), 10) : new Date().getFullYear()),
+      funding_source: r.funding_source || resolveFundingSource(r.category),
+      attachments: attMap.get(r.id) || []
+    }));
+
+    res.json(hydrated);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving income records.' });
   }
 });
 
-// GET /api/income/summary - income statistics
+// GET /api/income/summary - accurate income statistics from actual non-reversed income records
 router.get('/summary', authenticateToken, (req, res) => {
-  const currentYear = new Date().getFullYear();
+  const currentYear = parseInt(req.query.year, 10) || new Date().getFullYear();
   const currentMonth = String(new Date().getMonth() + 1).padStart(2, '0');
   const currentQuarter = Math.floor((new Date().getMonth() + 3) / 3);
 
   try {
-    // Total income this year
-    const yearData = db.prepare("SELECT SUM(amount) AS total FROM income_records WHERE strftime('%Y', date) = ?").get(String(currentYear));
-    
-    // Total income this month
-    const monthData = db.prepare("SELECT SUM(amount) AS total FROM income_records WHERE strftime('%Y', date) = ? AND strftime('%m', date) = ?").get(String(currentYear), currentMonth);
-    
-    // Total income this quarter
-    let startMonthOfQuarter, endMonthOfQuarter;
-    if (currentQuarter === 1) { startMonthOfQuarter = '01'; endMonthOfQuarter = '03'; }
-    else if (currentQuarter === 2) { startMonthOfQuarter = '04'; endMonthOfQuarter = '06'; }
-    else if (currentQuarter === 3) { startMonthOfQuarter = '07'; endMonthOfQuarter = '09'; }
-    else { startMonthOfQuarter = '10'; endMonthOfQuarter = '12'; }
+    const yearData = db.prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS total
+      FROM income_records
+      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+        AND COALESCE(is_reversed, 0) = 0
+    `).get(currentYear);
 
+    const monthData = db.prepare(`
+      SELECT COALESCE(SUM(amount), 0) AS total
+      FROM income_records
+      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+        AND strftime('%m', date) = ?
+        AND COALESCE(is_reversed, 0) = 0
+    `).get(currentYear, currentMonth);
+
+    const qRanges = { 1: ['01', '03'], 2: ['04', '06'], 3: ['07', '09'], 4: ['10', '12'] };
+    const [startM, endM] = qRanges[currentQuarter];
     const quarterData = db.prepare(`
-      SELECT SUM(amount) AS total 
-      FROM income_records 
-      WHERE strftime('%Y', date) = ? 
-      AND strftime('%m', date) BETWEEN ? AND ?
-    `).get(String(currentYear), startMonthOfQuarter, endMonthOfQuarter);
+      SELECT COALESCE(SUM(amount), 0) AS total
+      FROM income_records
+      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+        AND strftime('%m', date) BETWEEN ? AND ?
+        AND COALESCE(is_reversed, 0) = 0
+    `).get(currentYear, startM, endM);
 
     res.json({
-      thisMonth: monthData.total || 0,
-      thisQuarter: quarterData.total || 0,
-      thisYear: yearData.total || 0
+      year: currentYear,
+      thisMonth: round2(monthData.total),
+      thisQuarter: round2(quarterData.total),
+      thisYear: round2(yearData.total)
     });
   } catch (err) {
     console.error(err);
@@ -80,107 +133,337 @@ router.get('/summary', authenticateToken, (req, res) => {
   }
 });
 
-// POST /api/income - create income record (treasurer/captain only)
-router.post('/', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
-  const { source, amount, date, category, description, reference_number, department } = req.body;
-
-  if (!source || amount === undefined || !date || !category || !department) {
-    return res.status(400).json({ message: 'Source, amount, date, category, and department are required.' });
-  }
-
+// GET /api/income/:id - single income record detail including attachment history
+router.get('/:id', authenticateToken, (req, res) => {
   try {
-    const stmt = db.prepare(`
-      INSERT INTO income_records (source, amount, date, category, description, reference_number, department, recorded_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+    const record = db.prepare(`
+      SELECT i.*, u.full_name AS recorded_by_name, u2.full_name AS updated_by_name, u3.full_name AS reversed_by_name
+      FROM income_records i
+      LEFT JOIN users u ON i.recorded_by = u.id
+      LEFT JOIN users u2 ON i.updated_by = u2.id
+      LEFT JOIN users u3 ON i.reversed_by = u3.id
+      WHERE i.id = ?
+    `).get(req.params.id);
 
-    const result = stmt.run(
+    if (!record) {
+      return res.status(404).json({ message: 'Income record not found.' });
+    }
+
+    const isResident = req.user.role === 'resident';
+    const allAtts = isResident ? [] : (loadAttachmentsMap('income_record_id', [record.id], true).get(record.id) || []);
+
+    res.json({
+      ...record,
+      fiscal_year: record.fiscal_year || (record.date ? parseInt(String(record.date).slice(0, 4), 10) : new Date().getFullYear()),
+      funding_source: record.funding_source || resolveFundingSource(record.category),
+      attachments: allAtts.filter(a => !a.is_archived),
+      archived_attachments: allAtts.filter(a => a.is_archived)
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error retrieving income record details.' });
+  }
+});
+
+// POST /api/income - record actual income received (supports optional multiple PDF/JPG/PNG attachments)
+router.post(
+  '/',
+  authenticateToken,
+  roleCheck(['captain', 'treasurer']),
+  supportingUpload.array('files', 10),
+  (req, res) => {
+    const files = req.files || [];
+    const {
       source,
       amount,
       date,
       category,
-      description || '',
-      reference_number || '',
+      funding_source,
+      fiscal_year,
+      description,
+      reference_number,
       department,
-      req.user.id
-    );
+      attachment_category
+    } = req.body;
 
-    const newRecordId = result.lastInsertRowid;
+    const cleanSource = source ? String(source).trim() : '';
+    const cleanDate = parseValidDate(date);
+    const parsedAmt = round2(parseFloat(amount));
+    const parsedYear = parseInt(fiscal_year, 10) || (cleanDate ? parseInt(cleanDate.slice(0, 4), 10) : NaN);
+    const cleanCategory = category ? String(category).trim() : '';
+    const cleanDept = department ? String(department).trim() : 'General Administration';
+    const cleanRef = reference_number ? String(reference_number).trim() : '';
 
-    // Log Audit
-    logAudit(req.user.id, 'INCOME_CREATE', 'income_records', newRecordId, `Recorded income from ${source}: ₱${amount.toLocaleString()}`, req.ip);
-
-    // Automatically add to corresponding fund if applicable (e.g. IRA, SEF, or general fund)
-    // Find a fund that matches the category or funding type
-    const fund = db.prepare('SELECT id, total_amount, available_amount FROM fund_status WHERE funding_type = ? AND fiscal_year = ?').get(category, new Date(date).getFullYear());
-    if (fund) {
-      db.prepare('UPDATE fund_status SET total_amount = total_amount + ?, available_amount = available_amount + ? WHERE id = ?')
-        .run(amount, amount, fund.id);
-      logAudit(req.user.id, 'FUND_UPDATE', 'fund_status', fund.id, `Automatically added income of ₱${amount.toLocaleString()} to ${category} fund`, req.ip);
-    } else {
-      // Add to general IRA fund if category doesn't match a specific fund type
-      const defaultFund = db.prepare("SELECT id FROM fund_status WHERE funding_type = 'IRA' AND fiscal_year = ?").get(new Date(date).getFullYear());
-      if (defaultFund) {
-        db.prepare('UPDATE fund_status SET total_amount = total_amount + ?, available_amount = available_amount + ? WHERE id = ?')
-          .run(amount, amount, defaultFund.id);
-      }
+    if (!cleanSource || !cleanDate || !cleanCategory || isNaN(parsedYear) || parsedYear < 1900 || parsedYear > 9999) {
+      cleanupUploadedFiles(files);
+      return res.status(400).json({ message: 'Valid income source, date, fiscal year, and category are required.' });
+    }
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      cleanupUploadedFiles(files);
+      return res.status(400).json({ message: 'Amount received must be greater than ₱0.00.' });
     }
 
-    res.status(201).json({ message: 'Income record created successfully.', id: newRecordId });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Error creating income record.' });
-  }
-});
+    const resolvedFund = resolveFundingSource(cleanCategory, funding_source);
 
-// PUT /api/income/:id - update income record (treasurer/captain only)
-router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
-  const { source, amount, date, category, description, reference_number, department } = req.body;
+    try {
+      if (cleanRef) {
+        const dup = db.prepare(`
+          SELECT id, source FROM income_records
+          WHERE LOWER(TRIM(reference_number)) = LOWER(?)
+            AND COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+            AND COALESCE(is_reversed, 0) = 0
+          LIMIT 1
+        `).get(cleanRef, parsedYear);
+        if (dup) {
+          cleanupUploadedFiles(files);
+          return res.status(400).json({
+            message: `Duplicate transaction reference "${cleanRef}" already exists for FY ${parsedYear} (${dup.source}).`
+          });
+        }
+      }
+
+      const { newRecordId, attachments, fund } = db.transaction(() => {
+        const result = db.prepare(`
+          INSERT INTO income_records (
+            source, amount, date, category, funding_source, fiscal_year,
+            description, reference_number, department, recorded_by
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          cleanSource,
+          parsedAmt,
+          cleanDate,
+          cleanCategory,
+          resolvedFund,
+          parsedYear,
+          description ? String(description).trim() : '',
+          cleanRef,
+          cleanDept,
+          req.user.id
+        );
+
+        const recId = result.lastInsertRowid;
+        const savedAtts = saveTransactionAttachments(files, {
+          userId: req.user.id,
+          department: cleanDept,
+          type: 'Income Supporting Document',
+          attachmentCategory: attachment_category || 'Proof of Income / Receipt',
+          incomeRecordId: recId
+        });
+
+        const { fund: targetFund } = ensureZeroCashFundBucket(resolvedFund, parsedYear, req.user.id);
+        const updatedFund = syncFundLedger(targetFund.id, req.user.id);
+
+        return { newRecordId: recId, attachments: savedAtts, fund: updatedFund };
+      })();
+
+      logAudit(
+        req.user.id,
+        'INCOME_CREATE',
+        'income_records',
+        newRecordId,
+        `Recorded income FY ${parsedYear} from ${cleanSource} (${cleanCategory} -> ${resolvedFund}): ₱${parsedAmt.toLocaleString()}${cleanRef ? ` [Ref: ${cleanRef}]` : ''}${attachments.length ? ` with ${attachments.length} attachment(s)` : ''}`,
+        req.ip
+      );
+
+      res.status(201).json({
+        message: 'Income record created and fund balance updated.',
+        id: newRecordId,
+        attachments,
+        fund
+      });
+    } catch (err) {
+      console.error(err);
+      cleanupUploadedFiles(files);
+      res.status(500).json({ message: 'Error creating income record.' });
+    }
+  }
+);
+
+// PUT /api/income/:id - update income record & optionally append supporting files (preserves existing files)
+router.put(
+  '/:id',
+  authenticateToken,
+  roleCheck(['captain', 'treasurer']),
+  supportingUpload.array('files', 10),
+  (req, res) => {
+    const files = req.files || [];
+    const {
+      source,
+      amount,
+      date,
+      category,
+      funding_source,
+      fiscal_year,
+      description,
+      reference_number,
+      department,
+      attachment_category
+    } = req.body;
+
+    try {
+      const record = db.prepare('SELECT * FROM income_records WHERE id = ?').get(req.params.id);
+      if (!record) {
+        cleanupUploadedFiles(files);
+        return res.status(404).json({ message: 'Income record not found.' });
+      }
+      if (record.is_reversed) {
+        cleanupUploadedFiles(files);
+        return res.status(400).json({ message: 'Reversed income records cannot be modified.' });
+      }
+
+      const nextSource = source !== undefined ? String(source).trim() : record.source;
+      const nextDate = date !== undefined ? parseValidDate(date) : record.date;
+      const nextAmt = amount !== undefined ? round2(parseFloat(amount)) : round2(record.amount);
+      const nextCategory = category !== undefined ? String(category).trim() : record.category;
+      const nextYear = fiscal_year !== undefined
+        ? parseInt(fiscal_year, 10)
+        : (nextDate ? parseInt(String(nextDate).slice(0, 4), 10) : record.fiscal_year);
+      const nextFundSource = resolveFundingSource(
+        nextCategory,
+        funding_source !== undefined ? funding_source : record.funding_source
+      );
+      const nextRef = reference_number !== undefined ? String(reference_number).trim() : (record.reference_number || '');
+      const nextDept = department !== undefined ? String(department).trim() : record.department;
+
+      if (!nextSource || !nextDate || !nextCategory || isNaN(nextYear)) {
+        cleanupUploadedFiles(files);
+        return res.status(400).json({ message: 'Valid source, date, category, and fiscal year are required.' });
+      }
+      if (!Number.isFinite(nextAmt) || nextAmt <= 0) {
+        cleanupUploadedFiles(files);
+        return res.status(400).json({ message: 'Amount must be greater than ₱0.00.' });
+      }
+
+      if (nextRef) {
+        const dup = db.prepare(`
+          SELECT id, source FROM income_records
+          WHERE id != ?
+            AND LOWER(TRIM(reference_number)) = LOWER(?)
+            AND COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+            AND COALESCE(is_reversed, 0) = 0
+          LIMIT 1
+        `).get(record.id, nextRef, nextYear);
+        if (dup) {
+          cleanupUploadedFiles(files);
+          return res.status(400).json({
+            message: `Duplicate reference number "${nextRef}" already exists for FY ${nextYear}.`
+          });
+        }
+      }
+
+      const oldFundSource = record.funding_source || resolveFundingSource(record.category);
+      const oldYear = record.fiscal_year || parseInt(String(record.date).slice(0, 4), 10);
+
+      const newAttachments = db.transaction(() => {
+        db.prepare(`
+          UPDATE income_records
+          SET source = ?, amount = ?, date = ?, category = ?, funding_source = ?, fiscal_year = ?,
+              description = ?, reference_number = ?, department = ?,
+              updated_by = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).run(
+          nextSource,
+          nextAmt,
+          nextDate,
+          nextCategory,
+          nextFundSource,
+          nextYear,
+          description !== undefined ? String(description).trim() : record.description,
+          nextRef,
+          nextDept,
+          req.user.id,
+          record.id
+        );
+
+        const saved = saveTransactionAttachments(files, {
+          userId: req.user.id,
+          department: nextDept || 'General Administration',
+          type: 'Income Supporting Document',
+          attachmentCategory: attachment_category || 'Proof of Income / Receipt',
+          incomeRecordId: record.id
+        });
+
+        // Re-sync old fund if changed, plus target fund
+        const { fund: oldFund } = ensureZeroCashFundBucket(oldFundSource, oldYear, req.user.id);
+        syncFundLedger(oldFund.id, req.user.id);
+        const { fund: newFund } = ensureZeroCashFundBucket(nextFundSource, nextYear, req.user.id);
+        syncFundLedger(newFund.id, req.user.id);
+
+        return saved;
+      })();
+
+      logAudit(
+        req.user.id,
+        'INCOME_UPDATE',
+        'income_records',
+        record.id,
+        `Updated income #${record.id}: [Previous: ${record.source}, ₱${record.amount}, FY ${oldYear}, ${oldFundSource}] -> [New: ${nextSource}, ₱${nextAmt}, FY ${nextYear}, ${nextFundSource}]${newAttachments.length ? ` (+${newAttachments.length} attachment)` : ''}`,
+        req.ip
+      );
+
+      res.json({
+        message: 'Income record updated successfully.',
+        added_attachments: newAttachments
+      });
+    } catch (err) {
+      console.error(err);
+      cleanupUploadedFiles(files);
+      res.status(500).json({ message: 'Error updating income record.' });
+    }
+  }
+);
+
+// POST /api/income/:id/reverse - documented reversal instead of silent deletion
+router.post('/:id/reverse', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
+  const { reason } = req.body || {};
+  if (!reason || !String(reason).trim()) {
+    return res.status(400).json({ message: 'A reversal explanation/reason is required.' });
+  }
 
   try {
     const record = db.prepare('SELECT * FROM income_records WHERE id = ?').get(req.params.id);
     if (!record) {
       return res.status(404).json({ message: 'Income record not found.' });
     }
-
-    const stmt = db.prepare(`
-      UPDATE income_records 
-      SET source = ?, amount = ?, date = ?, category = ?, description = ?, reference_number = ?, department = ?
-      WHERE id = ?
-    `);
-
-    stmt.run(
-      source || record.source,
-      amount !== undefined ? amount : record.amount,
-      date || record.date,
-      category || record.category,
-      description !== undefined ? description : record.description,
-      reference_number !== undefined ? reference_number : record.reference_number,
-      department || record.department,
-      req.params.id
-    );
-
-    // If amount changed, adjust the funds
-    if (amount !== undefined && amount !== record.amount) {
-      const diff = amount - record.amount;
-      const fund = db.prepare('SELECT id FROM fund_status WHERE funding_type = ? AND fiscal_year = ?').get(category || record.category, new Date(date || record.date).getFullYear());
-      if (fund) {
-        db.prepare('UPDATE fund_status SET total_amount = total_amount + ?, available_amount = available_amount + ? WHERE id = ?')
-          .run(diff, diff, fund.id);
-      }
+    if (record.is_reversed) {
+      return res.status(400).json({ message: 'Income record is already reversed.' });
     }
 
-    // Audit log
-    logAudit(req.user.id, 'INCOME_UPDATE', 'income_records', req.params.id, `Updated income record from ${source || record.source}`, req.ip);
+    const fundSource = record.funding_source || resolveFundingSource(record.category);
+    const fy = record.fiscal_year || parseInt(String(record.date).slice(0, 4), 10);
 
-    res.json({ message: 'Income record updated successfully.' });
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE income_records
+        SET is_reversed = 1,
+            reversed_at = CURRENT_TIMESTAMP,
+            reversed_by = ?,
+            reversal_reason = ?
+        WHERE id = ?
+      `).run(req.user.id, String(reason).trim(), record.id);
+
+      const { fund } = ensureZeroCashFundBucket(fundSource, fy, req.user.id);
+      syncFundLedger(fund.id, req.user.id);
+    })();
+
+    logAudit(
+      req.user.id,
+      'INCOME_REVERSE',
+      'income_records',
+      record.id,
+      `Reversed income #${record.id} from ${record.source} (₱${record.amount.toLocaleString()}, FY ${fy}). Reason: ${String(reason).trim()}`,
+      req.ip
+    );
+
+    res.json({ message: 'Income record reversed cleanly and fund balances recalculated.' });
   } catch (err) {
     console.error(err);
-    res.status(500).json({ message: 'Error updating income record.' });
+    res.status(500).json({ message: 'Error reversing income record.' });
   }
 });
 
-// DELETE /api/income/:id - delete income record (treasurer/captain only)
+// DELETE /api/income/:id - delete eligible income record cleanly inside transaction & preserve attachment history
 router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
   try {
     const record = db.prepare('SELECT * FROM income_records WHERE id = ?').get(req.params.id);
@@ -188,19 +471,34 @@ router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (r
       return res.status(404).json({ message: 'Income record not found.' });
     }
 
-    // Adjust the fund
-    const fund = db.prepare('SELECT id FROM fund_status WHERE funding_type = ? AND fiscal_year = ?').get(record.category, new Date(record.date).getFullYear());
-    if (fund) {
-      db.prepare('UPDATE fund_status SET total_amount = total_amount - ?, available_amount = available_amount - ? WHERE id = ?')
-        .run(record.amount, record.amount, fund.id);
-    }
+    const fundSource = record.funding_source || resolveFundingSource(record.category);
+    const fy = record.fiscal_year || parseInt(String(record.date).slice(0, 4), 10);
 
-    db.prepare('DELETE FROM income_records WHERE id = ?').run(req.params.id);
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE documents
+        SET is_archived = 1,
+            archived_at = CURRENT_TIMESTAMP,
+            archived_by = ?
+        WHERE income_record_id = ? AND COALESCE(is_archived, 0) = 0
+      `).run(req.user.id, record.id);
 
-    // Audit log
-    logAudit(req.user.id, 'INCOME_DELETE', 'income_records', req.params.id, `Deleted income record from ${record.source} of ₱${record.amount.toLocaleString()}`, req.ip);
+      db.prepare('DELETE FROM income_records WHERE id = ?').run(record.id);
 
-    res.json({ message: 'Income record deleted successfully.' });
+      const { fund } = ensureZeroCashFundBucket(fundSource, fy, req.user.id);
+      syncFundLedger(fund.id, req.user.id);
+    })();
+
+    logAudit(
+      req.user.id,
+      'INCOME_DELETE',
+      'income_records',
+      record.id,
+      `Deleted income record #${record.id} (${record.source}, ₱${record.amount.toLocaleString()}, FY ${fy}, Ref: ${record.reference_number || 'N/A'})`,
+      req.ip
+    );
+
+    res.json({ message: 'Income record deleted and fund balances synchronized.' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error deleting income record.' });

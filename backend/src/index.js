@@ -25,12 +25,25 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// Ensure upload directory exists and serve static uploads
+// Ensure upload directory exists and protect private attachments from unauthenticated static access
 const uploadsDir = path.join(__dirname, '../uploads');
 if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
-app.use('/uploads', express.static(uploadsDir));
+const { db } = require('./db/database');
+app.use('/uploads', (req, res, next) => {
+  const filename = path.basename(req.path || '');
+  if (!filename || filename.startsWith('att-')) {
+    return res.status(403).json({ message: 'Private financial attachments must be accessed through authenticated download endpoints.' });
+  }
+  try {
+    const doc = db.prepare('SELECT is_public, visibility, budget_item_id, income_record_id, expenditure_record_id, revision_id FROM documents WHERE file_path = ? LIMIT 1').get(filename);
+    if (doc && (doc.is_public !== 1 || doc.visibility !== 'public' || doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id)) {
+      return res.status(403).json({ message: 'Private or internal documents require authenticated access.' });
+    }
+  } catch {}
+  next();
+}, express.static(uploadsDir));
 
 // Route Imports
 const authRoutes = require('./routes/auth');

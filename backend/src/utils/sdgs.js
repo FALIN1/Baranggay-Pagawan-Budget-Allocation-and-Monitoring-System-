@@ -104,7 +104,8 @@ function getSdgDashboardSummary(year) {
   const yearParams = hasYear ? [parsedYear] : [];
   const biYearFilter = hasYear ? 'AND bi.aip_year = ?' : '';
   const plainYearWhere = hasYear ? 'WHERE aip_year = ?' : '';
-  const approvedIn = "('planned', 'ongoing', 'completed')";
+  const approvedCond = "bi.approval_status = 'Approved' AND bi.status != 'cancelled'";
+  const plainApprovedCond = "approval_status = 'Approved' AND status != 'cancelled'";
 
   const overallRow = db.prepare(`
     SELECT COUNT(id) AS total_projects, COALESCE(SUM(allocated_amount), 0) AS total_budget
@@ -115,7 +116,7 @@ function getSdgDashboardSummary(year) {
   const approvedOverallRow = db.prepare(`
     SELECT COUNT(id) AS approved_projects, COALESCE(SUM(allocated_amount), 0) AS approved_budget
     FROM budget_items
-    WHERE status IN ${approvedIn} ${hasYear ? 'AND aip_year = ?' : ''}
+    WHERE ${plainApprovedCond} ${hasYear ? 'AND aip_year = ?' : ''}
   `).get(...yearParams);
 
   const alignedRow = db.prepare(`
@@ -130,7 +131,7 @@ function getSdgDashboardSummary(year) {
     SELECT COUNT(DISTINCT bi.id) AS aligned_projects_count,
            COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
     FROM budget_items bi
-    WHERE bi.status IN ${approvedIn}
+    WHERE ${approvedCond}
       AND EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
       ${biYearFilter}
   `).get(...yearParams);
@@ -139,8 +140,8 @@ function getSdgDashboardSummary(year) {
     SELECT s.id, s.number, s.name, s.color, s.icon,
            COUNT(DISTINCT bi.id) AS project_count,
            COALESCE(SUM(bi.allocated_amount), 0) AS total_budget,
-           COUNT(DISTINCT CASE WHEN bi.status IN ${approvedIn} THEN bi.id END) AS approved_project_count,
-           COALESCE(SUM(CASE WHEN bi.status IN ${approvedIn} THEN bi.allocated_amount ELSE 0 END), 0) AS approved_budget
+           COUNT(DISTINCT CASE WHEN ${approvedCond} THEN bi.id END) AS approved_project_count,
+           COALESCE(SUM(CASE WHEN ${approvedCond} THEN bi.allocated_amount ELSE 0 END), 0) AS approved_budget
     FROM sdgs s
     LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
     LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter}

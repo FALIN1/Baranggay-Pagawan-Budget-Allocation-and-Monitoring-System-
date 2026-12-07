@@ -10,6 +10,7 @@ import {
 } from '../utils/aipImporter';
 import { UN_SDGS, BudgetItemWithSDGs } from '../utils/sdgs';
 import { SDGBadges, SDGPicker, ProjectDetailsModal } from '../components/SDGComponents';
+import { AipApprovalModal, BudgetRevisionsModal } from '../components/AipWorkflowModals';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -29,7 +30,9 @@ import {
   ArrowUpCircle,
   FileSpreadsheet,
   Eye,
-  Target
+  Target,
+  ShieldCheck,
+  FileEdit
 } from 'lucide-react';
 
 const DEPARTMENTS = [
@@ -128,6 +131,11 @@ export const Budget: React.FC = () => {
   const [docUploadingSlot, setDocUploadingSlot] = useState<string | null>(null);
   const [docModalError, setDocModalError] = useState<string | null>(null);
   const [docModalSuccess, setDocModalSuccess] = useState<string | null>(null);
+
+  // AIP Approval & Budget Revisions Workflow Modal states
+  const [isAipApprovalOpen, setIsAipApprovalOpen] = useState(false);
+  const [revisionModalProjectId, setRevisionModalProjectId] = useState<number | null>(null);
+  const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
 
   const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
   const canManageProjectDocs = ['captain', 'treasurer', 'secretary'].includes(user?.role || '');
@@ -690,9 +698,28 @@ export const Budget: React.FC = () => {
     { header: 'Category', accessor: 'category', render: (row: BudgetItemWithSDGs) => (
       <span className="text-xs font-semibold text-gray-500">{row.category}</span>
     )},
-    { header: 'Allocated Budget', accessor: 'allocated_amount', render: (row: BudgetItemWithSDGs) => (
-      <span className="font-semibold text-brand-primary">{formatCurrency(row.allocated_amount)}</span>
-    )},
+    { header: 'Allocated Budget', accessor: 'allocated_amount', render: (row: BudgetItemWithSDGs) => {
+      const origAmt = Number((row as any).original_allocated_amount ?? row.allocated_amount);
+      const isRevised = Math.abs(origAmt - row.allocated_amount) > 0.005;
+      return (
+        <div>
+          <span className="font-semibold text-brand-primary block">{formatCurrency(row.allocated_amount)}</span>
+          {isRevised && (
+            <span className="text-[10px] text-amber-700 font-semibold block">
+              Orig: {formatCurrency(origAmt)}
+            </span>
+          )}
+          <span className={`text-[10px] font-bold block ${
+            (row as any).approval_status === 'Approved' ? 'text-emerald-700' :
+            (row as any).approval_status === 'Rejected' ? 'text-red-600' :
+            (row as any).approval_status === 'Returned for Correction' ? 'text-amber-700' :
+            'text-gray-500'
+          }`}>
+            AIP: {(row as any).approval_status || 'Draft'}
+          </span>
+        </div>
+      );
+    }},
     { header: 'Aligned SDGs', accessor: 'sdg_ids', render: (row: BudgetItemWithSDGs) => (
       <div className="max-w-[180px]">
         <SDGBadges
@@ -735,6 +762,14 @@ export const Budget: React.FC = () => {
           {isAdmin ? (
             <>
               <button
+                type="button"
+                onClick={() => { setRevisionModalProjectId(row.id); setIsRevisionsOpen(true); }}
+                className="p-1.5 text-amber-700 hover:bg-amber-50 rounded-lg transition-colors focus:outline-none"
+                title="Request / View Budget Revisions & Price Adjustments"
+              >
+                <FileEdit size={15} />
+              </button>
+              <button
                 onClick={() => handleEditClick(row)}
                 className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors focus:outline-none"
                 title="Edit item"
@@ -770,6 +805,22 @@ export const Budget: React.FC = () => {
 
         {/* Action Buttons (No Single Item Button, No CSV/PDF Export) */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => setIsAipApprovalOpen(true)}
+            className="flex items-center justify-center gap-2 px-3.5 py-2 bg-indigo-700 text-white text-xs font-bold rounded-lg hover:bg-indigo-800 transition-colors focus:outline-none shadow-sm min-h-[38px]"
+          >
+            <ShieldCheck size={16} />
+            <span>AIP Approval</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { setRevisionModalProjectId(null); setIsRevisionsOpen(true); }}
+            className="flex items-center justify-center gap-2 px-3.5 py-2 bg-amber-600 text-white text-xs font-bold rounded-lg hover:bg-amber-700 transition-colors focus:outline-none shadow-sm min-h-[38px]"
+          >
+            <FileEdit size={16} />
+            <span>Budget Revisions</span>
+          </button>
           {isAdmin && (
             <button
               onClick={handleOpenBulkModal}
@@ -1462,6 +1513,25 @@ export const Budget: React.FC = () => {
         size="lg"
       >
         <form onSubmit={handleSubmit(onEditSubmit)} className="space-y-4">
+          {(editingItem as any)?.approval_status === 'Approved' && (
+            <div className="p-3 bg-amber-50 border-l-4 border-amber-500 rounded-r-lg text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>
+                This project is part of an <strong>Approved AIP</strong>. Allocated budget, funding source, and fiscal year are protected. Submit a Budget Revision to adjust cost.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const pid = editingItem?.id || null;
+                  setEditingItem(null);
+                  setRevisionModalProjectId(pid);
+                  setIsRevisionsOpen(true);
+                }}
+                className="px-3 py-1 bg-amber-600 text-white rounded text-[11px] font-bold flex-shrink-0"
+              >
+                Request Revision
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Project Title</label>
@@ -1480,8 +1550,9 @@ export const Budget: React.FC = () => {
                 min={1900}
                 max={9999}
                 list="budget-year-options"
+                disabled={(editingItem as any)?.approval_status === 'Approved'}
                 {...register('aip_year', { required: 'Fiscal year is required', valueAsNumber: true })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary disabled:bg-gray-100"
               />
             </div>
           </div>
@@ -1514,8 +1585,9 @@ export const Budget: React.FC = () => {
               <input
                 type="number"
                 step="0.01"
+                disabled={(editingItem as any)?.approval_status === 'Approved'}
                 {...register('allocated_amount', { required: 'Allocated amount is required', valueAsNumber: true })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none focus:ring-1 focus:ring-brand-primary disabled:bg-gray-100"
               />
               {errors.allocated_amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.allocated_amount.message}</p>}
             </div>
@@ -1524,8 +1596,9 @@ export const Budget: React.FC = () => {
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Funding Source</label>
               <input
                 type="text"
+                disabled={(editingItem as any)?.approval_status === 'Approved'}
                 {...register('funding_source', { required: 'Funding source is required' })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none focus:ring-1 focus:ring-brand-primary disabled:bg-gray-100"
               />
               {errors.funding_source && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.funding_source.message}</p>}
             </div>
@@ -1681,6 +1754,25 @@ export const Budget: React.FC = () => {
       <ProjectDetailsModal
         project={viewingItem}
         onClose={() => setViewingItem(null)}
+      />
+
+      {/* AIP Submission, Review & Approval Workflow Modal */}
+      <AipApprovalModal
+        isOpen={isAipApprovalOpen}
+        onClose={() => setIsAipApprovalOpen(false)}
+        userRole={user?.role || ''}
+        initialYear={yearFilter ? parseInt(yearFilter, 10) : null}
+        onUpdated={() => fetchBudgetItems({ silent: true })}
+      />
+
+      {/* AIP Budget Revisions & Price Adjustments Modal */}
+      <BudgetRevisionsModal
+        isOpen={isRevisionsOpen}
+        onClose={() => setIsRevisionsOpen(false)}
+        userRole={user?.role || ''}
+        projects={budgetItems}
+        initialProjectId={revisionModalProjectId}
+        onUpdated={() => fetchBudgetItems({ silent: true })}
       />
 
       {/* Delete Confirmation Modal */}

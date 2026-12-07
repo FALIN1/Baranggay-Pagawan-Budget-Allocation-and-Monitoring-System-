@@ -59,7 +59,7 @@ function getProjectDocSummary(budgetItem) {
     SELECT d.*, u.full_name AS uploaded_by_name
     FROM documents d
     LEFT JOIN users u ON d.uploaded_by = u.id
-    WHERE d.budget_item_id = ?
+    WHERE d.budget_item_id = ? AND COALESCE(d.is_archived, 0) = 0
     ORDER BY d.created_at DESC
   `).all(budgetItem.id);
 

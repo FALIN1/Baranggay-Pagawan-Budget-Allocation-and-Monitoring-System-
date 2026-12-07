@@ -3,59 +3,129 @@ import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { IncomeRecord } from '../types';
+import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
-import { Plus, Edit2, Trash2, Calendar } from 'lucide-react';
+import AttachmentPanel from '../components/AttachmentPanel';
+import { Plus, Edit2, Trash2, Eye, Paperclip, Upload, RotateCcw } from 'lucide-react';
 import { BarChart, Bar, ResponsiveContainer, XAxis, Tooltip } from 'recharts';
 
-const DEPARTMENTS = ['Health', 'Education', 'Infrastructure', 'Social Services', 'Agriculture', 'Technology', 'Sports', 'General Administration'];
-const INCOME_CATEGORIES = ['IRA', 'Business Permit', 'Real Property Tax', 'Grants', 'Donations', 'Service Fees', 'Other'];
-const SOURCES = ['Internal Revenue Allotment', 'Local Taxes', 'Business Clearances', 'National Subsidies', 'PhilHealth Reimbursements', 'Donations', 'Miscellaneous'];
+const DEPARTMENTS = [
+  'General Administration',
+  'Health',
+  'Education',
+  'Infrastructure',
+  'Social Services',
+  'Agriculture',
+  'Disaster Risk Reduction (BDRRMF)',
+  'Sangguniang Kabataan (SK)',
+  'Technology',
+  'Sports'
+];
+const INCOME_CATEGORIES = [
+  'National Tax Allotment (NTA)',
+  'LGU Financial Assistance',
+  'Government Grants',
+  'Government Fund Releases',
+  'Business Permit',
+  'Real Property Tax',
+  'Service Fees',
+  'Donations',
+  'IRA',
+  'SEF',
+  'Other'
+];
+const SOURCES = [
+  'National Tax Allotment (NTA)',
+  'Financial Assistance from LGU',
+  'Government Grants',
+  'Government Fund Release',
+  'Business Clearances & Permits',
+  'Real Property Tax Collection',
+  'Barangay Clearance & Service Fees',
+  'Donations'
+];
+const FUNDING_SOURCES = ['General Fund', '20% BDF', 'BDRRMF 5%', 'SK Fund 10%', 'IRA', 'SEF'];
+const INCOME_DOC_CATEGORIES = [
+  'Fund Release Document',
+  'Deposit Slip',
+  'Official Receipt',
+  'Financial Assistance Document',
+  'Proof of Received Income'
+];
+
+type HydratedIncomeRecord = IncomeRecord & {
+  fiscal_year?: number;
+  funding_source?: string;
+  attachments?: TransactionAttachment[];
+  archived_attachments?: TransactionAttachment[];
+  updated_by_name?: string;
+};
 
 export const Income: React.FC = () => {
   const { user } = useAuth();
-  const [records, setRecords] = useState<IncomeRecord[]>([]);
+  const [records, setRecords] = useState<HydratedIncomeRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  
-  // Summary Stats
   const [summary, setSummary] = useState({ thisMonth: 0, thisQuarter: 0, thisYear: 0 });
 
   // Filters
+  const [yearFilter, setYearFilter] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingRecord, setEditingRecord] = useState<IncomeRecord | null>(null);
+  const [editingRecord, setEditingRecord] = useState<HydratedIncomeRecord | null>(null);
+  const [viewingRecord, setViewingRecord] = useState<HydratedIncomeRecord | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [reverseTarget, setReverseTarget] = useState<HydratedIncomeRecord | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [modalFiles, setModalFiles] = useState<File[]>([]);
+  const [modalFileCategory, setModalFileCategory] = useState(INCOME_DOC_CATEGORIES[0]);
+  const [submitting, setSubmitting] = useState(false);
 
   const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
 
-  const { register, handleSubmit, reset, setValue, formState: { errors } } = useForm({
+  const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm({
     defaultValues: {
       source: '',
       amount: 0,
       date: new Date().toISOString().slice(0, 10),
-      category: 'IRA',
+      fiscal_year: new Date().getFullYear(),
+      category: 'National Tax Allotment (NTA)',
+      funding_source: 'General Fund',
       department: 'General Administration',
       reference_number: '',
       description: ''
     }
   });
 
+  const watchedDate = watch('date');
+  useEffect(() => {
+    if (!editingRecord && watchedDate && /^\d{4}-\d{2}-\d{2}$/.test(watchedDate)) {
+      setValue('fiscal_year', parseInt(watchedDate.slice(0, 4), 10));
+    }
+  }, [watchedDate, editingRecord, setValue]);
+
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [recordsRes, summaryRes] = await Promise.all([
-        api.get(`/income?department=${deptFilter}&category=${categoryFilter}&startDate=${startDate}&endDate=${endDate}&search=${searchQuery}`),
-        api.get('/income/summary')
+      const summaryYear = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : new Date().getFullYear();
+      const [recordsRes, summaryRes, yrsRes] = await Promise.all([
+        api.get(`/income?year=${yearFilter}&department=${deptFilter}&category=${encodeURIComponent(categoryFilter)}&startDate=${startDate}&endDate=${endDate}&search=${encodeURIComponent(searchQuery)}`),
+        api.get(`/income/summary?year=${summaryYear}`),
+        api.get('/dashboard/years').catch(() => ({ data: [] }))
       ]);
       setRecords(recordsRes.data);
       setSummary(summaryRes.data);
+      if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
+        setAvailableYears(yrsRes.data);
+      }
     } catch (err) {
       console.error('Error fetching income records:', err);
     } finally {
@@ -65,15 +135,39 @@ export const Income: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, [deptFilter, categoryFilter, startDate, endDate, searchQuery]);
+  }, [yearFilter, deptFilter, categoryFilter, startDate, endDate, searchQuery]);
+
+  const refreshViewingRecord = async (id: number) => {
+    try {
+      const res = await api.get(`/income/${id}`);
+      setViewingRecord(res.data);
+      fetchData();
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleOpenView = async (record: HydratedIncomeRecord) => {
+    setViewingRecord(record);
+    try {
+      const res = await api.get(`/income/${record.id}`);
+      setViewingRecord(res.data);
+    } catch {
+      // Keep row snapshot if detail call fails
+    }
+  };
 
   const handleAddClick = () => {
     setEditingRecord(null);
+    setModalFiles([]);
+    setModalFileCategory(INCOME_DOC_CATEGORIES[0]);
     reset({
       source: '',
       amount: 0,
       date: new Date().toISOString().slice(0, 10),
-      category: 'IRA',
+      fiscal_year: yearFilter && /^\d{4}$/.test(yearFilter) ? parseInt(yearFilter, 10) : new Date().getFullYear(),
+      category: 'National Tax Allotment (NTA)',
+      funding_source: 'General Fund',
       department: 'General Administration',
       reference_number: '',
       description: ''
@@ -81,29 +175,56 @@ export const Income: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleEditClick = (record: IncomeRecord) => {
+  const handleEditClick = (record: HydratedIncomeRecord) => {
     setEditingRecord(record);
-    setValue('source', record.source);
-    setValue('amount', record.amount);
-    setValue('date', record.date.slice(0, 10));
-    setValue('category', record.category);
-    setValue('department', record.department);
-    setValue('reference_number', record.reference_number || '');
-    setValue('description', record.description || '');
+    setModalFiles([]);
+    setModalFileCategory(INCOME_DOC_CATEGORIES[0]);
+    reset({
+      source: record.source,
+      amount: record.amount,
+      date: record.date.slice(0, 10),
+      fiscal_year: record.fiscal_year || parseInt(record.date.slice(0, 4), 10),
+      category: record.category,
+      funding_source: record.funding_source || 'General Fund',
+      department: record.department,
+      reference_number: record.reference_number || '',
+      description: record.description || ''
+    });
     setIsModalOpen(true);
   };
 
   const onFormSubmit = async (data: any) => {
+    setSubmitting(true);
     try {
+      const formData = new FormData();
+      formData.append('source', data.source);
+      formData.append('amount', String(data.amount));
+      formData.append('date', data.date);
+      formData.append('fiscal_year', String(data.fiscal_year));
+      formData.append('category', data.category);
+      formData.append('funding_source', data.funding_source);
+      formData.append('department', data.department);
+      formData.append('reference_number', data.reference_number || '');
+      formData.append('description', data.description || '');
+      formData.append('attachment_category', modalFileCategory);
+      modalFiles.forEach(f => formData.append('files', f));
+
       if (editingRecord) {
-        await api.put(`/income/${editingRecord.id}`, data);
+        await api.put(`/income/${editingRecord.id}`, formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
+        });
       } else {
-        await api.post('/income', data);
+        await api.post('/income', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
+        });
       }
       setIsModalOpen(false);
+      setModalFiles([]);
       fetchData();
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error saving income record.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -119,7 +240,19 @@ export const Income: React.FC = () => {
     }
   };
 
-  // Compile data for the small mini chart: group by category
+  const handleReverseSubmit = async () => {
+    if (!reverseTarget || !reverseReason.trim()) return;
+    try {
+      await api.post(`/income/${reverseTarget.id}/reverse`, { reason: reverseReason.trim() });
+      setReverseTarget(null);
+      setReverseReason('');
+      setViewingRecord(null);
+      fetchData();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to reverse income record.');
+    }
+  };
+
   const chartData = React.useMemo(() => {
     const map = new Map<string, number>();
     records.forEach(r => {
@@ -129,24 +262,66 @@ export const Income: React.FC = () => {
   }, [records]);
 
   const columns = [
-    { header: 'Date', accessor: 'date', render: (row: IncomeRecord) => formatDate(row.date) },
-    { header: 'Source', accessor: 'source', render: (row: IncomeRecord) => (
-      <div>
-        <p className="font-bold text-gray-800">{row.source}</p>
-        <span className="text-[10px] text-gray-400 font-medium">{row.category}</span>
-      </div>
-    )},
-    { header: 'Amount', accessor: 'amount', render: (row: IncomeRecord) => (
-      <span className="font-bold text-green-600">{formatCurrency(row.amount)}</span>
-    )},
-    { header: 'Department', accessor: 'department' },
-    { header: 'Reference No.', accessor: 'reference_number', render: (row: IncomeRecord) => row.reference_number || 'N/A' },
+    {
+      header: 'Date / FY',
+      accessor: 'date',
+      render: (row: HydratedIncomeRecord) => (
+        <div>
+          <p className="font-semibold text-gray-800">{formatDate(row.date)}</p>
+          <span className="text-[10px] text-gray-500 font-bold">FY {row.fiscal_year || row.date?.slice(0, 4)}</span>
+        </div>
+      )
+    },
+    {
+      header: 'Source & Category',
+      accessor: 'source',
+      render: (row: HydratedIncomeRecord) => (
+        <div>
+          <p className="font-bold text-gray-800">{row.source}</p>
+          <span className="text-[10px] text-gray-500 font-medium block">{row.category}</span>
+          <span className="text-[10px] text-brand-primary font-bold">Fund: {row.funding_source || 'General Fund'}</span>
+        </div>
+      )
+    },
+    {
+      header: 'Amount Received',
+      accessor: 'amount',
+      render: (row: HydratedIncomeRecord) => (
+        <span className="font-bold text-green-600">{formatCurrency(row.amount)}</span>
+      )
+    },
+    { header: 'Reference No.', accessor: 'reference_number', render: (row: HydratedIncomeRecord) => row.reference_number || 'N/A' },
+    {
+      header: 'Docs',
+      render: (row: HydratedIncomeRecord) => {
+        const cnt = (row.attachments || []).length;
+        return (
+          <button
+            type="button"
+            onClick={() => handleOpenView(row)}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold border ${
+              cnt > 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-gray-50 text-gray-500 border-gray-200'
+            }`}
+          >
+            <Paperclip size={12} />
+            <span>{cnt}</span>
+          </button>
+        );
+      }
+    },
     { header: 'Recorded By', accessor: 'recorded_by_name' },
     {
       header: 'Actions',
-      render: (row: IncomeRecord) => (
-        <div className="flex items-center gap-2">
-          {isAdmin ? (
+      render: (row: HydratedIncomeRecord) => (
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => handleOpenView(row)}
+            className="p-1.5 text-gray-600 hover:bg-gray-100 rounded-lg transition-colors focus:outline-none"
+            title="View details & supporting documents"
+          >
+            <Eye size={15} />
+          </button>
+          {isAdmin && (
             <>
               <button
                 onClick={() => handleEditClick(row)}
@@ -156,6 +331,13 @@ export const Income: React.FC = () => {
                 <Edit2 size={15} />
               </button>
               <button
+                onClick={() => { setReverseTarget(row); setReverseReason(''); }}
+                className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors focus:outline-none"
+                title="Reverse income record (audit-safe)"
+              >
+                <RotateCcw size={14} />
+              </button>
+              <button
                 onClick={() => setDeleteConfirmId(row.id)}
                 className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition-colors focus:outline-none"
                 title="Delete record"
@@ -163,8 +345,6 @@ export const Income: React.FC = () => {
                 <Trash2 size={15} />
               </button>
             </>
-          ) : (
-            <span className="text-xs text-gray-400 italic">Read-only</span>
           )}
         </div>
       )
@@ -173,14 +353,19 @@ export const Income: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <datalist id="income-year-options">
+        {availableYears.map(yr => <option key={yr} value={yr} />)}
+      </datalist>
+
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Income & Revenue Records</h1>
-          <p className="text-xs sm:text-sm text-gray-500">Track IRA shares, local permits, tax allocations, and grants.</p>
+          <p className="text-xs sm:text-sm text-gray-500">
+            Record actual money received (NTA, LGU financial assistance, grants, local collections) with supporting documents.
+          </p>
         </div>
 
-        {/* Buttons */}
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
           {isAdmin && (
             <button
@@ -196,7 +381,6 @@ export const Income: React.FC = () => {
 
       {/* KPI Cards & Chart */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Summary figures */}
         <div className="grid grid-cols-1 gap-4 lg:col-span-2">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
             <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
@@ -208,19 +392,33 @@ export const Income: React.FC = () => {
               <span className="text-lg sm:text-xl font-bold text-green-600 mt-2">{formatCurrency(summary.thisQuarter)}</span>
             </div>
             <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col justify-between">
-              <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">This Year</span>
+              <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">
+                {yearFilter && /^\d{4}$/.test(yearFilter) ? `FY ${yearFilter} Received` : 'This Year Received'}
+              </span>
               <span className="text-lg sm:text-xl font-bold text-green-600 mt-2">{formatCurrency(summary.thisYear)}</span>
             </div>
           </div>
 
           {/* Filters Row */}
-          <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="flex flex-col">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Fiscal Year</label>
+              <input
+                type="number"
+                list="income-year-options"
+                placeholder="All Years"
+                value={yearFilter}
+                onChange={(e) => setYearFilter(e.target.value)}
+                className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+              />
+            </div>
+
             <div className="flex flex-col">
               <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Category</label>
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+                className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
               >
                 <option value="">All Categories</option>
                 {INCOME_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
@@ -232,7 +430,7 @@ export const Income: React.FC = () => {
               <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
+                className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none"
               >
                 <option value="">All Departments</option>
                 {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
@@ -241,19 +439,18 @@ export const Income: React.FC = () => {
 
             <div className="flex flex-col">
               <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Date Range</label>
-              <div className="flex gap-2 items-center">
+              <div className="flex gap-1 items-center">
                 <input
                   type="date"
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className="px-2 py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none w-full"
+                  className="px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none w-full"
                 />
-                <span className="text-gray-400 text-xs">to</span>
                 <input
                   type="date"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className="px-2 py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none w-full"
+                  className="px-1.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none w-full"
                 />
               </div>
             </div>
@@ -265,17 +462,17 @@ export const Income: React.FC = () => {
                 placeholder="Search source, ref..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
+                className="px-2.5 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs focus:outline-none"
               />
             </div>
           </div>
         </div>
 
-        {/* Small embedded Category Bar Chart */}
+        {/* Category Bar Chart */}
         <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col h-[180px] lg:h-auto">
           <span className="text-xs text-gray-400 font-bold uppercase tracking-wider mb-2">Revenue breakdown</span>
           {chartData.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-gray-450">No data to plot</div>
+            <div className="flex-1 flex items-center justify-center text-xs text-gray-400">No data to plot</div>
           ) : (
             <div className="flex-1 min-h-0">
               <ResponsiveContainer width="100%" height="100%">
@@ -290,33 +487,33 @@ export const Income: React.FC = () => {
         </div>
       </div>
 
-      {/* Main Table Container */}
+      {/* Main Table */}
       <div id="income-table-container">
         <Table
           columns={columns}
           data={records}
           loading={loading}
           searchPlaceholder="Search revenue ledger..."
-          searchKeys={['source', 'reference_number', 'description']}
+          searchKeys={['source', 'reference_number', 'description', 'funding_source']}
         />
       </div>
 
-      {/* Modal Form */}
+      {/* Add / Edit Modal */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title={editingRecord ? 'Edit Income Record' : 'Record Income'}
+        title={editingRecord ? 'Edit Income Record' : 'Record Actual Income Received'}
         size="lg"
       >
         <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Source/Payer</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Income Source / Payer</label>
               <input
                 type="text"
                 list="sources-list"
                 {...register('source', { required: 'Source name is required' })}
-                placeholder="Ex. Real Property Tax Collection"
+                placeholder="Ex. National Tax Allotment (NTA)"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               <datalist id="sources-list">
@@ -326,11 +523,15 @@ export const Income: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Amount (₱)</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Amount Received (₱)</label>
               <input
                 type="number"
                 step="0.01"
-                {...register('amount', { required: 'Amount is required', valueAsNumber: true })}
+                {...register('amount', {
+                  required: 'Amount is required',
+                  valueAsNumber: true,
+                  validate: v => (v > 0 ? true : 'Amount must be greater than 0')
+                })}
                 placeholder="25000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
@@ -340,7 +541,7 @@ export const Income: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Date of Collection</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Date Received</label>
               <input
                 type="date"
                 {...register('date', { required: 'Date is required' })}
@@ -350,12 +551,46 @@ export const Income: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Fund Category</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Fiscal Year</label>
+              <input
+                type="number"
+                min={1900}
+                max={9999}
+                list="income-year-options"
+                {...register('fiscal_year', { required: 'Fiscal year is required', valueAsNumber: true })}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Reference / OR #</label>
+              <input
+                type="text"
+                {...register('reference_number')}
+                placeholder="Ex. OR-2025-0012"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Income Category</label>
               <select
                 {...register('category', { required: true })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
               >
                 {INCOME_CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Credit to Fund Account</label>
+              <select
+                {...register('funding_source', { required: true })}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+              >
+                {FUNDING_SOURCES.map(fs => <option key={fs} value={fs}>{fs}</option>)}
               </select>
             </div>
 
@@ -371,28 +606,59 @@ export const Income: React.FC = () => {
           </div>
 
           <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Reference Number (Voucher/OR#)</label>
-            <input
-              type="text"
-              {...register('reference_number')}
-              placeholder="Ex. OR-2025-0012"
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Description & Remarks</label>
+            <textarea
+              {...register('description')}
+              rows={2}
+              placeholder="Provide details about this income receipt..."
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Remarks/Description</label>
-            <textarea
-              {...register('description')}
-              rows={3}
-              placeholder="Provide context about this income source..."
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
-            />
+          {/* Multi-file Supporting Documents Upload */}
+          <div className="bg-gray-50 p-3.5 rounded-xl border border-gray-200 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold uppercase tracking-wider text-gray-700">
+                {editingRecord ? 'Attach Additional Supporting Documents (Existing Files Preserved)' : 'Supporting Documents (PDF, JPG, JPEG, PNG — Internal Only)'}
+              </label>
+            </div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                value={modalFileCategory}
+                onChange={(e) => setModalFileCategory(e.target.value)}
+                className="px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white focus:outline-none"
+              >
+                {INCOME_DOC_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <label className="flex-1 flex items-center justify-center gap-2 px-3 py-2 border border-dashed border-gray-300 rounded-lg bg-white hover:border-brand-primary cursor-pointer text-xs font-semibold text-gray-700">
+                <Upload size={14} />
+                <span className="truncate">
+                  {modalFiles.length > 0
+                    ? `${modalFiles.length} file(s) selected: ${modalFiles.map(f => f.name).join(', ')}`
+                    : 'Choose fund release docs, deposit slips, ORs...'}
+                </span>
+                <input
+                  type="file"
+                  multiple
+                  accept=".pdf,.jpg,.jpeg,.png"
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) setModalFiles(Array.from(e.target.files));
+                  }}
+                />
+              </label>
+            </div>
+            {editingRecord && (editingRecord.attachments || []).length > 0 && (
+              <p className="text-[11px] text-emerald-700 font-semibold">
+                {editingRecord.attachments?.length} existing attachment(s) will be preserved automatically.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 sm:gap-3 pt-4 border-t border-gray-150">
             <button
               type="button"
+              disabled={submitting}
               onClick={() => setIsModalOpen(false)}
               className="w-full sm:w-auto px-4 py-2.5 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[40px]"
             >
@@ -400,12 +666,104 @@ export const Income: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px]"
+              disabled={submitting}
+              className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px] disabled:opacity-50"
             >
-              Save Record
+              {submitting ? 'Saving...' : 'Save Record'}
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Income Details & Attachments Modal */}
+      <Modal
+        isOpen={viewingRecord !== null}
+        onClose={() => setViewingRecord(null)}
+        title={viewingRecord ? `Income Details — ${viewingRecord.source}` : 'Income Details'}
+        size="lg"
+      >
+        {viewingRecord && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-white p-4 rounded-xl border border-gray-200 text-xs">
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Amount Received</p>
+                <p className="text-base font-extrabold text-green-600 mt-0.5">{formatCurrency(viewingRecord.amount)}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Date Received / FY</p>
+                <p className="font-bold text-gray-800 mt-0.5">{formatDate(viewingRecord.date)} (FY {viewingRecord.fiscal_year})</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Fund Account</p>
+                <p className="font-bold text-brand-secondary mt-0.5">{viewingRecord.funding_source || 'General Fund'}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Category</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingRecord.category}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Reference Number</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingRecord.reference_number || 'N/A'}</p>
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-gray-400">Recorded By</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingRecord.recorded_by_name || 'System Admin'}</p>
+              </div>
+              <div className="col-span-2 sm:col-span-3">
+                <p className="text-[10px] font-bold uppercase text-gray-400">Description</p>
+                <p className="text-gray-700 mt-0.5">{viewingRecord.description || 'No remarks provided.'}</p>
+              </div>
+            </div>
+
+            <AttachmentPanel
+              targetType="income_record_id"
+              targetId={viewingRecord.id}
+              attachments={viewingRecord.attachments || []}
+              archivedAttachments={viewingRecord.archived_attachments || []}
+              categories={INCOME_DOC_CATEGORIES}
+              canEdit={isAdmin}
+              onChanged={() => refreshViewingRecord(viewingRecord.id)}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* Reverse Income Modal */}
+      <Modal
+        isOpen={reverseTarget !== null}
+        onClose={() => setReverseTarget(null)}
+        title="Reverse Income Transaction"
+        size="sm"
+      >
+        {reverseTarget && (
+          <div className="space-y-4">
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Reversing <strong className="text-gray-900">{reverseTarget.source}</strong> ({formatCurrency(reverseTarget.amount)}) keeps the audit trail intact while deducting it from available cash balances.
+            </p>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Reversal Reason (Required)</label>
+              <textarea
+                rows={3}
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+                placeholder="Explain why this entry is being reversed..."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setReverseTarget(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700">
+                Cancel
+              </button>
+              <button
+                disabled={!reverseReason.trim()}
+                onClick={handleReverseSubmit}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg disabled:opacity-50"
+              >
+                Confirm Reversal
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Delete confirmation */}
@@ -416,7 +774,7 @@ export const Income: React.FC = () => {
         size="sm"
       >
         <div className="text-center">
-          <p className="text-sm text-gray-600 mb-6">Are you sure you want to delete this income record? The associated fund balances will be adjusted automatically.</p>
+          <p className="text-sm text-gray-600 mb-6">Are you sure you want to delete this income record? Fund balances will be recalculated and attachment history preserved.</p>
           <div className="flex justify-center gap-3">
             <button onClick={() => setDeleteConfirmId(null)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 focus:outline-none">Cancel</button>
             <button onClick={handleDeleteConfirm} className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg focus:outline-none">Delete</button>

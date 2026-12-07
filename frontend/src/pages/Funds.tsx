@@ -12,7 +12,8 @@ import {
   Calendar,
   ArrowLeft,
   ChevronRight,
-  FolderOpen
+  FolderOpen,
+  PlusCircle
 } from 'lucide-react';
 
 const FUND_TYPES = [
@@ -29,9 +30,17 @@ const FUND_TYPES = [
 
 type EnrichedFund = Omit<FundStatus, 'funding_type'> & {
   funding_type: string;
+  opening_balance?: number;
+  received_amount?: number;
+  released_amount?: number;
+  pending_obligated?: number;
+  unobligated_cash?: number;
+  proposed_aip_allocated?: number;
+  approved_aip_allocated?: number;
   aip_allocated?: number;
   aip_project_count?: number;
   unallocated_balance?: number;
+  unfunded_aip_gap?: number;
   is_over_allocated?: boolean;
 };
 
@@ -39,6 +48,8 @@ interface YearBoxSummary {
   year: number;
   funds: EnrichedFund[];
   totalFundAmount: number;
+  totalReceived: number;
+  totalReleased: number;
   totalAvailable: number;
   totalUsed: number;
   totalAipAllocated: number;
@@ -60,6 +71,16 @@ export const Funds: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingFund, setEditingFund] = useState<EnrichedFund | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [isReleaseModalOpen, setIsReleaseModalOpen] = useState(false);
+  const [releaseForm, setReleaseForm] = useState({
+    funding_source: 'General Fund',
+    fiscal_year: new Date().getFullYear(),
+    amount: '',
+    release_date: new Date().toISOString().slice(0, 10),
+    reference_number: '',
+    remarks: ''
+  });
+  const [releaseBusy, setReleaseBusy] = useState(false);
 
   const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
 
@@ -108,6 +129,8 @@ export const Funds: React.FC = () => {
       .sort((a, b) => b[0] - a[0])
       .map(([year, yearFunds]) => {
         const totalFundAmount = Math.round(yearFunds.reduce((s, f) => s + Number(f.total_amount || 0), 0) * 100) / 100;
+        const totalReceived = Math.round(yearFunds.reduce((s, f) => s + Number(f.received_amount || 0), 0) * 100) / 100;
+        const totalReleased = Math.round(yearFunds.reduce((s, f) => s + Number(f.released_amount || 0), 0) * 100) / 100;
         const totalAvailable = Math.round(yearFunds.reduce((s, f) => s + Number(f.available_amount || 0), 0) * 100) / 100;
         const totalUsed = Math.round(yearFunds.reduce((s, f) => s + Number(f.used_amount || 0), 0) * 100) / 100;
         const totalAipAllocated = Math.round(yearFunds.reduce((s, f) => s + Number(f.aip_allocated || 0), 0) * 100) / 100;
@@ -120,6 +143,8 @@ export const Funds: React.FC = () => {
           year,
           funds: yearFunds,
           totalFundAmount,
+          totalReceived,
+          totalReleased,
           totalAvailable,
           totalUsed,
           totalAipAllocated,
@@ -176,6 +201,31 @@ export const Funds: React.FC = () => {
     }
   };
 
+  const handleReleaseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReleaseBusy(true);
+    try {
+      await api.post('/funds/releases', {
+        ...releaseForm,
+        amount: parseFloat(releaseForm.amount)
+      });
+      setIsReleaseModalOpen(false);
+      setReleaseForm({
+        funding_source: 'General Fund',
+        fiscal_year: activeYearNumber || new Date().getFullYear(),
+        amount: '',
+        release_date: new Date().toISOString().slice(0, 10),
+        reference_number: '',
+        remarks: ''
+      });
+      fetchFunds();
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Error recording fund release.');
+    } finally {
+      setReleaseBusy(false);
+    }
+  };
+
   const getProgressColor = (percent: number) => {
     if (percent < 70) return 'bg-green-600';
     if (percent <= 90) return 'bg-yellow-500';
@@ -218,6 +268,22 @@ export const Funds: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setReleaseForm(f => ({
+                  ...f,
+                  fiscal_year: activeYearNumber || f.fiscal_year
+                }));
+                setIsReleaseModalOpen(true);
+              }}
+              className="flex items-center justify-center gap-1.5 px-3.5 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px]"
+            >
+              <PlusCircle size={15} />
+              <span>Record Fund Release</span>
+            </button>
+          )}
           {activeYearNumber !== null && (
             <button
               onClick={() => setSelectedYear('')}
@@ -267,11 +333,11 @@ export const Funds: React.FC = () => {
 
                   <div className="space-y-2 text-xs border-t border-gray-100 pt-3">
                     <div className="flex justify-between">
-                      <span className="text-gray-500 font-semibold uppercase">Total Fund Allocation</span>
+                      <span className="text-gray-500 font-semibold uppercase">Actual Received &amp; Released</span>
                       <span className="font-bold text-gray-900">{formatCurrency(box.totalFundAmount)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-gray-500 font-semibold uppercase">Available Cash</span>
+                      <span className="text-gray-500 font-semibold uppercase">Available Cash Balance</span>
                       <span className="font-bold text-brand-primary">{formatCurrency(box.totalAvailable)}</span>
                     </div>
                     <div className="flex justify-between">
@@ -279,8 +345,8 @@ export const Funds: React.FC = () => {
                       <span className="font-bold text-gray-800">{formatCurrency(box.totalAipAllocated)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-gray-500 font-semibold uppercase">Unallocated Balance</span>
-                      <span className="font-extrabold text-emerald-700">
+                      <span className="text-gray-500 font-semibold uppercase">Funding Variance</span>
+                      <span className={`font-extrabold ${box.totalUnallocated < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                         {formatCurrency(Math.abs(box.totalUnallocated) < 0.005 ? 0 : box.totalUnallocated)}
                       </span>
                     </div>
@@ -372,10 +438,22 @@ export const Funds: React.FC = () => {
                     </div>
 
                     {/* Ledger balances */}
-                    <div className="space-y-2.5 mb-4">
+                    <div className="space-y-2 mb-4">
                       <div className="flex justify-between text-xs">
-                        <span className="text-gray-400 font-semibold uppercase">Total Fund Allocation</span>
-                        <span className="font-bold text-gray-800">{formatCurrency(fund.total_amount)}</span>
+                        <span className="text-gray-400 font-semibold uppercase">Actual Income Received</span>
+                        <span className="font-bold text-green-700">{formatCurrency(fund.received_amount ?? 0)}</span>
+                      </div>
+
+                      <div className="flex justify-between text-xs">
+                        <span className="text-gray-400 font-semibold uppercase">Documented Releases / Opening</span>
+                        <span className="font-bold text-gray-700">
+                          {formatCurrency((fund.released_amount ?? 0) + (fund.opening_balance ?? 0))}
+                        </span>
+                      </div>
+
+                      <div className="flex justify-between text-xs">
+                        <span className="text-gray-400 font-semibold uppercase">Total Fund Cash</span>
+                        <span className="font-bold text-gray-900">{formatCurrency(fund.total_amount)}</span>
                       </div>
 
                       <div className="flex justify-between text-xs">
@@ -384,12 +462,15 @@ export const Funds: React.FC = () => {
                       </div>
 
                       <div className="flex justify-between text-xs">
-                        <span className="text-gray-400 font-semibold uppercase">Disbursed / Used</span>
-                        <span className="font-bold text-red-600">{formatCurrency(fund.used_amount)}</span>
+                        <span className="text-gray-400 font-semibold uppercase">Disbursed / Obligated</span>
+                        <span className="font-bold text-red-600">
+                          {formatCurrency(fund.used_amount)}
+                          {(fund.pending_obligated ?? 0) > 0 ? ` (+${formatCurrency(fund.pending_obligated)} pend.)` : ''}
+                        </span>
                       </div>
 
-                      {/* AIP Allocated vs Unallocated Balance */}
-                      <div className="mt-2 pt-2.5 border-t space-y-2 rounded-lg p-2.5 bg-emerald-50/50 border-emerald-100">
+                      {/* Approved/Proposed AIP vs Actual Cash */}
+                      <div className="mt-2 pt-2.5 border-t space-y-1.5 rounded-lg p-2.5 bg-emerald-50/50 border-emerald-100">
                         <div className="flex justify-between text-xs">
                           <span className="text-gray-600 font-bold uppercase">
                             AIP Allocated ({fund.aip_project_count ?? 0} {(fund.aip_project_count ?? 0) === 1 ? 'project' : 'projects'})
@@ -397,8 +478,8 @@ export const Funds: React.FC = () => {
                           <span className="font-bold text-gray-900">{formatCurrency(aipAllocated)}</span>
                         </div>
                         <div className="flex justify-between text-xs items-center">
-                          <span className="text-gray-600 font-bold uppercase">Unallocated Balance</span>
-                          <span className={`font-extrabold ${unallocated < 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                          <span className="text-gray-600 font-bold uppercase">Cash vs AIP Variance</span>
+                          <span className={`font-extrabold ${unallocated < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
                             {formatCurrency(unallocated)}
                           </span>
                         </div>
@@ -476,27 +557,27 @@ export const Funds: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Total Allocation (₱)</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Opening Cash Balance (₱)</label>
               <input
                 type="number"
                 step="0.01"
-                {...register('total_amount', { required: 'Total amount is required', valueAsNumber: true })}
-                placeholder="100000.00"
+                {...register('total_amount', { required: 'Opening balance is required', valueAsNumber: true })}
+                placeholder="0.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.total_amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.total_amount.message}</p>}
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Available Balance (₱)</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Computed Available Cash (₱)</label>
               <input
                 type="number"
                 step="0.01"
+                readOnly
                 {...register('available_amount', { valueAsNumber: true })}
-                placeholder="Optional (defaults to Total)"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-gray-100 text-gray-600 focus:outline-none"
               />
-              <p className="text-[9px] text-gray-400 mt-1 italic">Leave empty to initialize same as Total Amount.</p>
+              <p className="text-[9px] text-gray-400 mt-1 italic">Auto-calculated from Opening + Income + Releases − Approved Expenditures.</p>
             </div>
           </div>
 
@@ -513,6 +594,96 @@ export const Funds: React.FC = () => {
               className="w-full sm:w-auto px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 focus:outline-none min-h-[40px]"
             >
               Save Account
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Record Fund Release Modal */}
+      <Modal
+        isOpen={isReleaseModalOpen}
+        onClose={() => setIsReleaseModalOpen(false)}
+        title="Record Documented Fund Release / Allotment"
+        size="md"
+      >
+        <form onSubmit={handleReleaseSubmit} className="space-y-4">
+          <p className="text-xs text-gray-600">
+            Record actual cash releases or allotments credited to a barangay fund (distinct from AIP budget approval).
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Funding Source</label>
+              <select
+                value={releaseForm.funding_source}
+                onChange={(e) => setReleaseForm(f => ({ ...f, funding_source: e.target.value }))}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                {FUND_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Fiscal Year</label>
+              <input
+                type="number"
+                required
+                min={1900}
+                max={9999}
+                value={releaseForm.fiscal_year}
+                onChange={(e) => setReleaseForm(f => ({ ...f, fiscal_year: parseInt(e.target.value, 10) || new Date().getFullYear() }))}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Released Amount (₱)</label>
+              <input
+                type="number"
+                step="0.01"
+                required
+                value={releaseForm.amount}
+                onChange={(e) => setReleaseForm(f => ({ ...f, amount: e.target.value }))}
+                placeholder="100000.00"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Release Date</label>
+              <input
+                type="date"
+                required
+                value={releaseForm.release_date}
+                onChange={(e) => setReleaseForm(f => ({ ...f, release_date: e.target.value }))}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Reference / Allotment #</label>
+            <input
+              type="text"
+              value={releaseForm.reference_number}
+              onChange={(e) => setReleaseForm(f => ({ ...f, reference_number: e.target.value }))}
+              placeholder="Ex. SARO-2025-001"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Remarks</label>
+            <textarea
+              rows={2}
+              value={releaseForm.remarks}
+              onChange={(e) => setReleaseForm(f => ({ ...f, remarks: e.target.value }))}
+              placeholder="Details of fund release..."
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-gray-200">
+            <button type="button" onClick={() => setIsReleaseModalOpen(false)} className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700">
+              Cancel
+            </button>
+            <button type="submit" disabled={releaseBusy} className="px-4 py-2 bg-brand-primary text-white rounded-lg text-xs font-bold disabled:opacity-50">
+              {releaseBusy ? 'Saving...' : 'Save Fund Release'}
             </button>
           </div>
         </form>
