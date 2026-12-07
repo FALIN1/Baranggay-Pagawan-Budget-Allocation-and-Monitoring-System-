@@ -143,7 +143,7 @@ export const ResidentPortal: React.FC = () => {
             <img 
               src="/pagawan_seal.png" 
               alt="Barangay Pagawan Seal" 
-              className="w-12 h-12 sm:w-16 sm:h-16 md:w-20 md:h-20 rounded-full border border-emerald-700 bg-white p-0.5 sm:p-1 object-contain shadow-md flex-shrink-0"
+              className="w-16 h-16 sm:w-20 sm:h-20 md:w-24 md:h-24 rounded-full border-2 border-emerald-700 bg-white object-contain shadow-md flex-shrink-0"
             />
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base md:text-lg font-bold tracking-wider leading-tight truncate">BARANGAY PAGAWAN</h1>
@@ -701,7 +701,7 @@ export const ResidentPortal: React.FC = () => {
                 <img 
                   src="/pagawan_seal.png" 
                   alt="Barangay Pagawan Seal" 
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full border border-brand-primary bg-white p-0.5 sm:p-1 object-contain shadow-md flex-shrink-0"
+                  className="w-24 h-24 sm:w-28 sm:h-28 rounded-full border-2 border-brand-primary bg-white object-contain shadow-md flex-shrink-0"
                 />
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-brand-secondary tracking-wide uppercase leading-tight">Barangay Pagawan</h2>

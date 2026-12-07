@@ -208,7 +208,7 @@ export const Login: React.FC = () => {
         <img
           src="/pagawan_seal.png"
           alt="Barangay Pagawan Seal"
-          className="w-28 h-28 sm:w-36 sm:h-36 md:w-40 md:h-40 rounded-full border-2 border-brand-primary p-1 bg-white mb-3 sm:mb-4 shadow-lg object-contain"
+          className="w-40 h-40 sm:w-48 sm:h-48 md:w-52 md:h-52 rounded-full border-2 border-brand-primary bg-white mb-3 sm:mb-4 shadow-lg object-contain"
         />
 
         {/* Title */}

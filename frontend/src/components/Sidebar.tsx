@@ -59,7 +59,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         ${isOpen ? 'translate-x-0' : '-translate-x-full'}
       `}>
         {/* Sidebar Header with Barangay Seal */}
-        <div className="flex flex-col items-center p-6 border-b border-emerald-950 relative">
+        <div className="flex flex-col items-center pt-5 pb-4 px-4 border-b border-emerald-950 relative">
           {/* Close button on mobile */}
           <button 
             onClick={onClose}
@@ -72,7 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
           <img 
             src="/pagawan_seal.png" 
             alt="Barangay Pagawan Seal" 
-            className="w-24 h-24 rounded-full border-2 border-emerald-700 bg-white p-1 mb-3 object-contain shadow-md"
+            className="w-40 h-40 lg:w-44 lg:h-44 rounded-full border-2 border-emerald-700 bg-white mb-3 object-contain shadow-lg"
           />
           <div className="text-center">
             <h1 className="font-bold text-base leading-tight tracking-wider uppercase">PAGAWAN</h1>

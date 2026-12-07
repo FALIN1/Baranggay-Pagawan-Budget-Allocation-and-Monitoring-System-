@@ -94,7 +94,7 @@ export const Register: React.FC = () => {
           <img 
             src="/pagawan_seal.png" 
             alt="Barangay Pagawan Seal" 
-            className="w-24 h-24 sm:w-32 sm:h-32 rounded-full border border-brand-primary p-0.5 bg-white mb-2 sm:mb-3 object-contain"
+            className="w-36 h-36 sm:w-44 sm:h-44 rounded-full border-2 border-brand-primary bg-white mb-3 object-contain shadow-md"
           />
           <h2 className="text-lg sm:text-xl font-bold text-brand-secondary font-sans">Resident Registration</h2>
           <p className="text-[10px] sm:text-xs text-gray-500 font-semibold tracking-wider uppercase mt-1">Barangay Pagawan Portal</p>
