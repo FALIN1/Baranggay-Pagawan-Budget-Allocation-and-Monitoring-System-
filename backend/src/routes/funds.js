@@ -6,7 +6,8 @@ const roleCheck = require('../middleware/roleCheck');
 const {
   round2,
   ensureZeroCashFundBucket,
-  syncFundLedger
+  syncFundLedger,
+  computeAipFundingStatus
 } = require('../utils/accounting');
 
 // GET /api/funds/releases - list documented fund releases
@@ -127,6 +128,9 @@ router.get('/', authenticateToken, (req, res) => {
       const totalAmt = round2(synced.total_amount);
       const unallocatedBalance = round2(totalAmt - approvedAipAllocated);
       const unfundedAipGap = round2(Math.max(0, approvedAipAllocated - totalAmt));
+      const aipSub = db.prepare('SELECT status FROM aip_submissions WHERE aip_year = ?').get(fund.fiscal_year);
+      const effectiveAipStatus = aipSub?.status || (approvedAipAllocated > 0 ? 'Approved' : 'Draft');
+      const fundingStatus = computeAipFundingStatus(fund.fiscal_year, effectiveAipStatus, fund.fund_name);
 
       return {
         ...fund,
@@ -144,7 +148,8 @@ router.get('/', authenticateToken, (req, res) => {
         aip_project_count: aipProjectCount,
         unallocated_balance: unallocatedBalance,
         unfunded_aip_gap: unfundedAipGap,
-        is_over_allocated: unallocatedBalance < 0
+        is_over_allocated: unallocatedBalance < 0,
+        funding_status: fundingStatus
       };
     });
 

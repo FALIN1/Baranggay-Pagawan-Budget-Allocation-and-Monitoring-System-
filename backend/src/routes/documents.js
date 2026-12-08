@@ -417,7 +417,7 @@ router.post('/', authenticateToken, roleCheck(['captain', 'secretary', 'treasure
 
     res.status(201).json({
       message: projectSummary && projectSummary.status === 'planned' && projectSummary.documents_complete
-        ? 'Document uploaded! All supporting documents are now complete and project status updated to "Planned".'
+        ? 'Document uploaded! All supporting documents are now complete and project status updated to "Not Yet Started".'
         : 'Document uploaded successfully.',
       id: newDocId,
       projectSummary

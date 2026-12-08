@@ -261,15 +261,63 @@ async function runTests() {
     assert.strictEqual(projRes.status, 201);
     const projId = projRes.data.id;
 
-    // Submit & Approve AIP for 2024
-    await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', { token: capToken2, body: { remarks: 'Initial AIP' } });
-    await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'return', remarks: 'Missing POW', missing_requirements: ['POW'] } });
-    await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', { token: capToken2, body: { remarks: 'Resubmitted' } });
+    // Submit -> Under Review -> In Progress -> Return for Compliance -> Resubmitted -> Approved (7 AIP statuses; no Rejected)
+    const sub1 = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', { token: capToken2, body: { remarks: 'Initial AIP' } });
+    assert.strictEqual(sub1.data.status, 'Submitted');
+    const rejBlocked = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'reject', remarks: 'Should fail' } });
+    assert.strictEqual(rejBlocked.status, 400);
+    const ur = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'under_review', remarks: 'Reviewing' } });
+    assert.strictEqual(ur.data.status, 'Under Review');
+    const inp = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'in_progress', remarks: 'In progress review' } });
+    assert.strictEqual(inp.data.status, 'In Progress');
+    const ret = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'return', remarks: 'Missing POW' } });
+    assert.strictEqual(ret.data.status, 'Return for Compliance');
+    const resub = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', { token: capToken2, body: { remarks: 'Resubmitted after compliance' } });
+    assert.strictEqual(resub.data.status, 'Resubmitted');
+
+    // Unapproved AIP must NOT report Pending Release or Released
+    const subsPreApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
+    assert.strictEqual(subsPreApprove.data[0].funding_status, null);
+
     // Mark project document requirement satisfied directly for test, then approve AIP
+    db.prepare(`
+      INSERT INTO documents (title, type, file_path, file_size, is_public, visibility, department, budget_item_id, requirement_label, is_archived, uploaded_by)
+      VALUES ('POW.pdf', 'Supporting Document', 'test-pow.pdf', 1024, 0, 'internal', 'Infrastructure', ?, 'Program of Works', 0, 1)
+    `).run(projId);
     db.prepare("UPDATE budget_items SET status = 'planned', required_documents = ? WHERE id = ?")
       .run(JSON.stringify([{ label: 'Program of Works', checked: true }]), projId);
     const appAip = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'approve', remarks: 'Approved' } });
     assert.strictEqual(appAip.status, 200);
+    assert.strictEqual(appAip.data.status, 'Approved');
+
+    // Approved AIP without fund_releases must report 'Pending Release'
+    const subsPostApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
+    assert.strictEqual(subsPostApprove.data[0].funding_status, 'Pending Release');
+
+    // Recording a valid fund release flips Funding Status to 'Released'
+    const relRes = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
+      token: treasToken,
+      body: {
+        funding_source: 'National Tax Allotment (NTA)',
+        fiscal_year: 2024,
+        amount: 200000,
+        release_date: '2024-02-15',
+        reference_number: 'REL-2024-001'
+      }
+    });
+    assert.strictEqual(relRes.status, 201);
+    const subsPostRelease = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
+    assert.strictEqual(subsPostRelease.data[0].funding_status, 'Released');
+
+    // Project Implementation Status: Not Yet Started -> Ongoing -> Completed independently
+    const projUpdOngoing = await reqJson(baseUrl, 'PUT', `/api/budget/${projId}`, { token: capToken2, body: { status: 'Ongoing' } });
+    assert.strictEqual(projUpdOngoing.status, 200);
+    const projList1 = await reqJson(baseUrl, 'GET', '/api/budget?year=2024', { token: capToken2 });
+    assert.strictEqual(projList1.data[0].implementation_status, 'Ongoing');
+    const projUpdNotStarted = await reqJson(baseUrl, 'PUT', `/api/budget/${projId}`, { token: capToken2, body: { status: 'Not Yet Started' } });
+    assert.strictEqual(projUpdNotStarted.status, 200);
+    const projList2 = await reqJson(baseUrl, 'GET', '/api/budget?year=2024', { token: capToken2 });
+    assert.strictEqual(projList2.data[0].implementation_status, 'Not Yet Started');
 
     // Budget revision request & approval (100k -> 120k)
     const revCreate = await reqJson(baseUrl, 'POST', '/api/budget/revisions', {

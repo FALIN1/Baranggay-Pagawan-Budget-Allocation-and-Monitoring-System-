@@ -269,6 +269,8 @@ function getFiscalYearFinancialSummary(year, quarter = null) {
   const originalAipAllocation = round2(budgetAgg.total_original);
   const actualAvailableFundBalance = round2(openingBalances + actualIncomeReceived + totalReleasedFunds - totalActualExpenditures);
   const remainingProjectAllocation = round2(approvedAipAllocation - round2(budgetAgg.project_used));
+  const resolvedAipStatus = aipSub?.status || (budgetAgg.total_projects > 0 ? 'Draft' : 'Not Created');
+  const aipFundingStatus = computeAipFundingStatus(yr, resolvedAipStatus);
 
   return {
     year: yr,
@@ -291,8 +293,51 @@ function getFiscalYearFinancialSummary(year, quarter = null) {
     pendingRevisionsCount: Number(revAgg.pending_revisions_count || 0),
     approvedRevisionsCount: Number(revAgg.approved_revisions_count || 0),
     approvedRevisionsDelta: round2(revAgg.approved_revisions_delta),
-    aipStatus: aipSub?.status || (budgetAgg.total_projects > 0 ? 'Draft' : 'Not Created')
+    aipStatus: resolvedAipStatus,
+    aipFundingStatus
   };
+}
+
+/**
+ * Computes AIP Funding Status strictly separately from AIP Approval Status and Expenditures.
+ * Returns 'Released' if Approved and at least one valid fund_releases record exists,
+ * 'Pending Release' if Approved without a fund release record, or null if not yet Approved.
+ */
+function computeAipFundingStatus(fiscalYear, aipApprovalStatus, fundingSource = null) {
+  if (aipApprovalStatus !== 'Approved') return null;
+  const yr = parseInt(fiscalYear, 10);
+  if (!yr) return 'Pending Release';
+  if (fundingSource && String(fundingSource).trim()) {
+    const row = db.prepare(`
+      SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
+      FROM fund_releases
+      WHERE fiscal_year = ? AND LOWER(TRIM(funding_source)) = LOWER(?) AND amount > 0
+    `).get(yr, String(fundingSource).trim());
+    if (row && Number(row.cnt) > 0 && Number(row.total) > 0) {
+      return 'Released';
+    }
+    // Also check if a general/any FY fund release exists at FY level
+    const yrRow = db.prepare('SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total FROM fund_releases WHERE fiscal_year = ? AND amount > 0').get(yr);
+    return (yrRow && Number(yrRow.cnt) > 0 && Number(yrRow.total) > 0) ? 'Released' : 'Pending Release';
+  }
+  const yrRow = db.prepare('SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total FROM fund_releases WHERE fiscal_year = ? AND amount > 0').get(yr);
+  return (yrRow && Number(yrRow.cnt) > 0 && Number(yrRow.total) > 0) ? 'Released' : 'Pending Release';
+}
+
+function formatImplementationStatus(dbStatus) {
+  if (dbStatus === 'ongoing') return 'Ongoing';
+  if (dbStatus === 'completed') return 'Completed';
+  return 'Not Yet Started';
+}
+
+function normalizeProjectDbStatus(inputStatus) {
+  const s = String(inputStatus || '').trim();
+  const lower = s.toLowerCase();
+  if (lower === 'not yet started' || lower === 'planned') return 'planned';
+  if (lower === 'ongoing') return 'ongoing';
+  if (lower === 'completed') return 'completed';
+  if (lower === 'pending_documents' || lower === 'cancelled') return lower;
+  return s;
 }
 
 module.exports = {
@@ -302,5 +347,8 @@ module.exports = {
   ensureZeroCashFundBucket,
   syncFundLedger,
   syncBudgetItemUtilization,
-  getFiscalYearFinancialSummary
+  getFiscalYearFinancialSummary,
+  computeAipFundingStatus,
+  formatImplementationStatus,
+  normalizeProjectDbStatus
 };

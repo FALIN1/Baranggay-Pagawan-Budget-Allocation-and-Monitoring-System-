@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const { getFiscalYearFinancialSummary, round2 } = require('../utils/accounting');
+const { getFiscalYearFinancialSummary, computeAipFundingStatus, formatImplementationStatus, round2 } = require('../utils/accounting');
 
 function buildLiveBreakdown(year, quarter = null, filters = {}) {
   const yr = parseInt(year, 10) || new Date().getFullYear();
@@ -121,7 +121,11 @@ function buildLiveBreakdown(year, quarter = null, filters = {}) {
     FROM budget_items b
     WHERE b.aip_year = ? AND b.status != 'cancelled' ${deptCond} ${fundCond}
     ORDER BY b.allocated_amount DESC
-  `).all(yr, ...deptParam, ...fundParam);
+  `).all(yr, ...deptParam, ...fundParam).map(p => ({
+    ...p,
+    implementation_status: formatImplementationStatus(p.status),
+    funding_status: computeAipFundingStatus(yr, p.approval_status)
+  }));
 
   const revisions = db.prepare(`
     SELECT r.*, b.title AS project_title, b.department, b.funding_source

@@ -26,6 +26,7 @@ router.get('/stats', authenticateToken, (req, res) => {
       pendingRevisionsCount: summary.pendingRevisionsCount,
       approvedRevisionsCount: summary.approvedRevisionsCount,
       aipStatus: summary.aipStatus,
+      aipFundingStatus: summary.aipFundingStatus,
       activeProjects: summary.activeProjects
     });
   } catch (err) {

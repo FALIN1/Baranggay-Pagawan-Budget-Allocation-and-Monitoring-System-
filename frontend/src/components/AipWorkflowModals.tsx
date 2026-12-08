@@ -22,8 +22,8 @@ function getAipStatusVariant(status: string): 'gray' | 'blue' | 'yellow' | 'gree
     case 'Submitted': return 'blue';
     case 'Resubmitted': return 'teal';
     case 'Under Review': return 'purple';
-    case 'Returned for Correction': return 'yellow';
-    case 'Rejected': return 'red';
+    case 'In Progress': return 'blue';
+    case 'Return for Compliance': return 'yellow';
     default: return 'gray';
   }
 }
@@ -95,9 +95,9 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
     }
   };
 
-  const handleReviewAction = async (yr: number, action: 'under_review' | 'return' | 'approve' | 'reject') => {
-    if (['return', 'reject'].includes(action) && !remarks.trim()) {
-      setMsg({ type: 'error', text: `Please enter remarks explaining why the FY ${yr} AIP is being ${action === 'return' ? 'returned for correction' : 'rejected'}.` });
+  const handleReviewAction = async (yr: number, action: 'under_review' | 'in_progress' | 'return' | 'approve') => {
+    if (action === 'return' && !remarks.trim()) {
+      setMsg({ type: 'error', text: `Please enter remarks explaining why the FY ${yr} AIP is being returned for compliance.` });
       return;
     }
     setBusy(true);
@@ -161,8 +161,17 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
                 {/* Summary Header */}
                 <div className="bg-gray-50 p-4 rounded-xl border border-gray-200 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
                   <div>
-                    <p className="text-[10px] font-bold uppercase text-gray-400">AIP Status</p>
+                    <p className="text-[10px] font-bold uppercase text-gray-400">AIP Approval Status</p>
                     <div className="mt-1"><Badge text={active.status} variant={getAipStatusVariant(active.status)} /></div>
+                    {active.status === 'Approved' && active.funding_status && (
+                      <div className="mt-1.5 flex items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase text-gray-400">Funding:</span>
+                        <Badge
+                          text={active.funding_status}
+                          variant={active.funding_status === 'Released' ? 'green' : 'yellow'}
+                        />
+                      </div>
+                    )}
                     {active.revision_count > 0 && (
                       <p className="text-[10px] text-gray-500 mt-1">Resubmissions: {active.revision_count}</p>
                     )}
@@ -181,10 +190,6 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
                     {active.approved_at ? (
                       <p className="text-[11px] text-emerald-700 font-semibold mt-1">
                         Approved {formatDate(active.approved_at)} by {active.approved_by_name || 'Barangay Captain'}
-                      </p>
-                    ) : active.rejected_at ? (
-                      <p className="text-[11px] text-red-700 font-semibold mt-1">
-                        Rejected {formatDate(active.rejected_at)} by {active.rejected_by_name || 'Barangay Captain'}
                       </p>
                     ) : active.submitted_at ? (
                       <p className="text-[11px] text-blue-700 font-semibold mt-1">
@@ -233,7 +238,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs focus:outline-none"
                     />
                     <div className="flex flex-wrap gap-2">
-                      {canSubmit && ['Draft', 'Returned for Correction', 'Rejected'].includes(active.status) && (
+                      {canSubmit && ['Draft', 'Return for Compliance'].includes(active.status) && (
                         <button
                           type="button"
                           disabled={busy}
@@ -256,6 +261,17 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
                         </button>
                       )}
                       {isCaptain && ['Submitted', 'Resubmitted', 'Under Review'].includes(active.status) && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleReviewAction(active.aip_year, 'in_progress')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-sky-600 text-white text-xs font-bold rounded-lg hover:bg-sky-700 disabled:opacity-50"
+                        >
+                          <Clock size={13} />
+                          <span>Mark In Progress</span>
+                        </button>
+                      )}
+                      {isCaptain && ['Submitted', 'Resubmitted', 'Under Review', 'In Progress'].includes(active.status) && (
                         <>
                           <button
                             type="button"
@@ -264,15 +280,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
                             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 text-white text-xs font-bold rounded-lg hover:bg-amber-700 disabled:opacity-50"
                           >
                             <RotateCcw size={13} />
-                            <span>Return for Correction</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleReviewAction(active.aip_year, 'reject')}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-red-600 text-white text-xs font-bold rounded-lg hover:bg-red-700 disabled:opacity-50"
-                          >
-                            <span>Reject AIP</span>
+                            <span>Return for Compliance</span>
                           </button>
                           <button
                             type="button"

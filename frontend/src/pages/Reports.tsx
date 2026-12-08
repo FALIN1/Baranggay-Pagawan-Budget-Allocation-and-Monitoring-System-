@@ -478,7 +478,9 @@ export const Reports: React.FC = () => {
                   <thead>
                     <tr className="border-b text-[10px] uppercase text-gray-500">
                       <th className="py-2 pr-3">AIP Project</th>
-                      <th className="py-2 pr-3">Approval</th>
+                      <th className="py-2 pr-3">AIP Approval</th>
+                      <th className="py-2 pr-3">Funding</th>
+                      <th className="py-2 pr-3">Implementation</th>
                       <th className="py-2 pr-3 text-right">Original</th>
                       <th className="py-2 pr-3 text-right">Current</th>
                       <th className="py-2 pr-3 text-right">Spent</th>
@@ -488,8 +490,10 @@ export const Reports: React.FC = () => {
                   <tbody className="divide-y divide-gray-100">
                     {liveData.byProject.map((p: any) => (
                       <tr key={p.id}>
-                        <td className="py-2 pr-3 font-semibold text-gray-800 max-w-[220px] truncate">{p.title}</td>
+                        <td className="py-2 pr-3 font-semibold text-gray-800 max-w-[200px] truncate">{p.title}</td>
                         <td className="py-2 pr-3">{p.approval_status}</td>
+                        <td className="py-2 pr-3">{p.funding_status || '—'}</td>
+                        <td className="py-2 pr-3">{p.implementation_status || 'Not Yet Started'}</td>
                         <td className="py-2 pr-3 text-right">{formatCurrency(p.original_allocated_amount)}</td>
                         <td className="py-2 pr-3 text-right font-bold">{formatCurrency(p.allocated_amount)}</td>
                         <td className="py-2 pr-3 text-right text-red-600">{formatCurrency(p.used_amount)}</td>

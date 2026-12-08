@@ -108,3 +108,22 @@ export const formatRoleLabel = (role: string | undefined | null): string => {
   if (!role) return 'System';
   return ROLE_LABELS[role.toLowerCase()] || role;
 };
+
+export type ImplementationStatusLabel = 'Not Yet Started' | 'Ongoing' | 'Completed';
+
+/**
+ * Maps internal project status values to the 3 official Project Implementation Status labels.
+ */
+export const formatImplementationStatus = (status: string | undefined | null): ImplementationStatusLabel => {
+  const s = String(status || '').toLowerCase();
+  if (s === 'ongoing') return 'Ongoing';
+  if (s === 'completed') return 'Completed';
+  return 'Not Yet Started';
+};
+
+export const getImplementationBadgeVariant = (status: string | undefined | null): 'blue' | 'yellow' | 'green' => {
+  const label = formatImplementationStatus(status);
+  if (label === 'Ongoing') return 'yellow';
+  if (label === 'Completed') return 'green';
+  return 'blue';
+};

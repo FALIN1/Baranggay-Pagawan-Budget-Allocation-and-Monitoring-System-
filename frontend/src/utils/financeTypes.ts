@@ -44,11 +44,23 @@ export interface AipMissingRequirement {
   missing_documents: string[];
 }
 
+export type AipApprovalStatus =
+  | 'Draft'
+  | 'Submitted'
+  | 'Under Review'
+  | 'In Progress'
+  | 'Return for Compliance'
+  | 'Resubmitted'
+  | 'Approved';
+
+export type AipFundingStatus = 'Pending Release' | 'Released';
+
 export interface AipSubmission {
   id: number;
   aip_year: number;
   title: string;
-  status: 'Draft' | 'Submitted' | 'Under Review' | 'Returned for Correction' | 'Resubmitted' | 'Approved' | 'Rejected';
+  status: AipApprovalStatus;
+  funding_status?: AipFundingStatus | null;
   submitted_by_name?: string;
   submitted_at?: string;
   reviewed_by_name?: string;

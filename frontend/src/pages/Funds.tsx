@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import Modal from '../components/Modal';
+import Badge from '../components/Badge';
 import {
   Edit2,
   Trash2,
@@ -483,6 +484,15 @@ export const Funds: React.FC = () => {
                             {formatCurrency(unallocated)}
                           </span>
                         </div>
+                        {(fund as any).funding_status && (
+                          <div className="flex justify-between text-xs items-center pt-1">
+                            <span className="text-gray-600 font-bold uppercase">Funding Status</span>
+                            <Badge
+                              text={(fund as any).funding_status}
+                              variant={(fund as any).funding_status === 'Released' ? 'green' : 'yellow'}
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
 

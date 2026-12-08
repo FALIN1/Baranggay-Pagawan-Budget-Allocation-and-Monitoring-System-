@@ -189,12 +189,12 @@ function initDatabase() {
       applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- AIP Submissions (Fiscal Year AIP approval & resubmission workflow)
+    -- AIP Submissions (Fiscal Year AIP approval & compliance workflow: 7 statuses only)
     CREATE TABLE IF NOT EXISTS aip_submissions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       aip_year INTEGER UNIQUE NOT NULL,
       title TEXT,
-      status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Submitted','Under Review','Returned for Correction','Resubmitted','Approved','Rejected')),
+      status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Submitted','Under Review','In Progress','Return for Compliance','Resubmitted','Approved')),
       submitted_by INTEGER REFERENCES users(id),
       submitted_at DATETIME,
       reviewed_by INTEGER REFERENCES users(id),
@@ -633,6 +633,95 @@ function migrateSchema() {
       db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(migKey);
     })();
     console.log('Applied financial integrity schema migration:', migKey);
+  }
+
+  // 7. One-time safe status classification migration (7 AIP statuses + Return for Compliance)
+  const statusMigKey = '2026_12_09_status_classifications_v1';
+  const statusMigDone = db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(statusMigKey);
+  if (!statusMigDone) {
+    const aipMeta = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='aip_submissions'").get();
+    const needsAipRebuild = aipMeta && (
+      aipMeta.sql.includes('Returned for Correction') ||
+      aipMeta.sql.includes("'Rejected'") ||
+      !aipMeta.sql.includes("'In Progress'") ||
+      !aipMeta.sql.includes("'Return for Compliance'")
+    );
+
+    if (needsAipRebuild) {
+      db.pragma('foreign_keys = OFF');
+      try {
+        db.transaction(() => {
+          db.exec(`
+            CREATE TABLE aip_submissions_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              aip_year INTEGER UNIQUE NOT NULL,
+              title TEXT,
+              status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft','Submitted','Under Review','In Progress','Return for Compliance','Resubmitted','Approved')),
+              submitted_by INTEGER REFERENCES users(id),
+              submitted_at DATETIME,
+              reviewed_by INTEGER REFERENCES users(id),
+              reviewed_at DATETIME,
+              approved_by INTEGER REFERENCES users(id),
+              approved_at DATETIME,
+              rejected_by INTEGER REFERENCES users(id),
+              rejected_at DATETIME,
+              remarks TEXT,
+              missing_requirements TEXT DEFAULT '[]',
+              revision_count INTEGER DEFAULT 0,
+              created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+              updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+
+            INSERT INTO aip_submissions_new (
+              id, aip_year, title, status,
+              submitted_by, submitted_at, reviewed_by, reviewed_at,
+              approved_by, approved_at, rejected_by, rejected_at,
+              remarks, missing_requirements, revision_count, created_at, updated_at
+            )
+            SELECT
+              id, aip_year, title,
+              CASE
+                WHEN status IN ('Returned for Correction', 'Rejected') THEN 'Return for Compliance'
+                WHEN status IN ('Draft','Submitted','Under Review','In Progress','Return for Compliance','Resubmitted','Approved') THEN status
+                ELSE 'Draft'
+              END,
+              submitted_by, submitted_at, reviewed_by, reviewed_at,
+              approved_by, approved_at, rejected_by, rejected_at,
+              remarks, missing_requirements, revision_count, created_at, updated_at
+            FROM aip_submissions;
+
+            DROP TABLE aip_submissions;
+            ALTER TABLE aip_submissions_new RENAME TO aip_submissions;
+          `);
+        })();
+      } finally {
+        db.pragma('foreign_keys = ON');
+      }
+    }
+
+    db.transaction(() => {
+      db.exec(`
+        UPDATE budget_items
+        SET approval_status = 'Return for Compliance'
+        WHERE approval_status IN ('Returned for Correction', 'Rejected');
+
+        UPDATE aip_approval_history
+        SET from_status = CASE
+              WHEN from_status IN ('Returned for Correction', 'Rejected') THEN 'Return for Compliance'
+              ELSE from_status
+            END,
+            to_status = CASE
+              WHEN to_status IN ('Returned for Correction', 'Rejected') THEN 'Return for Compliance'
+              ELSE to_status
+            END,
+            action = CASE
+              WHEN action IN ('Returned for Correction', 'Rejected') THEN 'Return for Compliance'
+              ELSE action
+            END;
+      `);
+      db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(statusMigKey);
+    })();
+    console.log('Applied status classification migration:', statusMigKey);
   }
 }
 

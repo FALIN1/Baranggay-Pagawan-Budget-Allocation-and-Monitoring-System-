@@ -28,7 +28,10 @@ const {
   round2,
   ensureZeroCashFundBucket,
   findFundRow,
-  syncFundLedger
+  syncFundLedger,
+  computeAipFundingStatus,
+  formatImplementationStatus,
+  normalizeProjectDbStatus
 } = require('../utils/accounting');
 
 function computeAipMissingRequirements(aipYear) {
@@ -103,8 +106,13 @@ router.get('/', authenticateToken, (req, res) => {
       params.push(department);
     }
     if (status) {
-      query += ' AND b.status = ?';
-      params.push(status);
+      const normalizedFilter = String(status).trim().toLowerCase();
+      if (normalizedFilter === 'not_yet_started' || normalizedFilter === 'not yet started' || normalizedFilter === 'planned') {
+        query += " AND b.status IN ('pending_documents', 'planned')";
+      } else {
+        query += ' AND b.status = ?';
+        params.push(normalizedFilter);
+      }
     }
     if (approval_status) {
       query += " AND COALESCE(b.approval_status, 'Draft') = ?";
@@ -152,7 +160,7 @@ router.get('/', authenticateToken, (req, res) => {
     const items = db.prepare(query).all(...params);
     const revCounts = db.prepare(`
       SELECT budget_item_id,
-             COUNT(CASE WHEN status IN ('Submitted','Under Review','Returned for Correction') THEN 1 END) AS pending_revisions,
+             COUNT(CASE WHEN status IN ('Submitted','Under Review','In Progress','Return for Compliance','Returned for Correction') THEN 1 END) AS pending_revisions,
              COUNT(CASE WHEN status = 'Approved' THEN 1 END) AS approved_revisions
       FROM aip_budget_revisions
       GROUP BY budget_item_id
@@ -162,9 +170,12 @@ router.get('/', authenticateToken, (req, res) => {
     const enriched = attachSdgsToProjects(items).map(item => {
       const docSummary = getProjectDocSummary(item);
       const revInfo = revMap.get(item.id) || { pending_revisions: 0, approved_revisions: 0 };
+      const approvalStatus = item.approval_status || 'Draft';
       return {
         ...item,
         ...docSummary,
+        implementation_status: formatImplementationStatus(item.status),
+        funding_status: computeAipFundingStatus(item.aip_year, approvalStatus, item.funding_source),
         pending_revisions_count: Number(revInfo.pending_revisions || 0),
         approved_revisions_count: Number(revInfo.approved_revisions || 0)
       };
@@ -250,6 +261,7 @@ router.get('/aip-submissions', authenticateToken, (req, res) => {
       }
       return {
         ...s,
+        funding_status: computeAipFundingStatus(s.aip_year, s.status),
         project_count: live.projectCount,
         total_original_allocated: live.totalOriginal,
         total_allocated: live.totalAllocated,
@@ -287,9 +299,9 @@ router.post('/aip/:year/submit', authenticateToken, roleCheck(['captain', 'treas
       return res.status(400).json({ message: `FY ${aipYear} AIP is already Approved. Use Budget Revision requests for post-approval cost changes.` });
     }
 
-    const isResubmit = ['Returned for Correction', 'Rejected'].includes(header.status);
+    const isResubmit = header.status === 'Return for Compliance';
     const nextStatus = isResubmit ? 'Resubmitted' : 'Submitted';
-    if (!['Draft', 'Returned for Correction', 'Rejected'].includes(header.status)) {
+    if (!['Draft', 'Return for Compliance'].includes(header.status)) {
       return res.status(400).json({ message: `FY ${aipYear} AIP cannot be submitted from status "${header.status}".` });
     }
 
@@ -369,26 +381,26 @@ router.post('/aip/:year/submit', authenticateToken, roleCheck(['captain', 'treas
   }
 });
 
-// POST /api/budget/aip/:year/review - Barangay Captain evaluates, returns, approves, or rejects FY AIP
+// POST /api/budget/aip/:year/review - Barangay Captain evaluates, marks in progress, returns for compliance, or approves FY AIP
 router.post('/aip/:year/review', authenticateToken, roleCheck(['captain']), (req, res) => {
   const aipYear = parseInt(req.params.year, 10);
   const { action, remarks } = req.body || {};
 
   const actionMap = {
     under_review: 'Under Review',
-    return: 'Returned for Correction',
-    approve: 'Approved',
-    reject: 'Rejected'
+    in_progress: 'In Progress',
+    return: 'Return for Compliance',
+    approve: 'Approved'
   };
 
   const targetStatus = actionMap[action];
   if (!targetStatus) {
-    return res.status(400).json({ message: "Action must be 'under_review', 'return', 'approve', or 'reject'." });
+    return res.status(400).json({ message: "Action must be 'under_review', 'in_progress', 'return', or 'approve'." });
   }
 
   const cleanRemarks = remarks ? String(remarks).trim() : '';
-  if (['return', 'reject'].includes(action) && !cleanRemarks) {
-    return res.status(400).json({ message: `Remarks explaining the reason are required when choosing to ${action} an AIP.` });
+  if (action === 'return' && !cleanRemarks) {
+    return res.status(400).json({ message: 'Remarks explaining the compliance requirements are required when returning an AIP.' });
   }
 
   try {
@@ -422,8 +434,6 @@ router.post('/aip/:year/review', authenticateToken, roleCheck(['captain']), (req
             reviewed_at = CURRENT_TIMESTAMP,
             approved_by = CASE WHEN ? = 'Approved' THEN ? ELSE approved_by END,
             approved_at = CASE WHEN ? = 'Approved' THEN CURRENT_TIMESTAMP ELSE approved_at END,
-            rejected_by = CASE WHEN ? = 'Rejected' THEN ? ELSE rejected_by END,
-            rejected_at = CASE WHEN ? = 'Rejected' THEN CURRENT_TIMESTAMP ELSE rejected_at END,
             remarks = ?,
             missing_requirements = ?,
             updated_at = CURRENT_TIMESTAMP
@@ -431,8 +441,6 @@ router.post('/aip/:year/review', authenticateToken, roleCheck(['captain']), (req
       `).run(
         targetStatus,
         req.user.id,
-        targetStatus, req.user.id,
-        targetStatus,
         targetStatus, req.user.id,
         targetStatus,
         cleanRemarks || `AIP marked as ${targetStatus}`,
@@ -445,7 +453,7 @@ router.post('/aip/:year/review', authenticateToken, roleCheck(['captain']), (req
         SET approval_status = ?,
             approved_by = CASE WHEN ? = 'Approved' THEN ? ELSE approved_by END,
             approved_at = CASE WHEN ? = 'Approved' THEN CURRENT_TIMESTAMP ELSE approved_at END,
-            rejection_reason = CASE WHEN ? IN ('Returned for Correction', 'Rejected') THEN ? ELSE rejection_reason END,
+            rejection_reason = CASE WHEN ? = 'Return for Compliance' THEN ? ELSE NULL END,
             updated_at = CURRENT_TIMESTAMP
         WHERE aip_year = ? AND status != 'cancelled'
       `).run(
@@ -1302,7 +1310,7 @@ router.post('/:id/checklist', authenticateToken, roleCheck(['captain', 'treasure
 
     res.json({
       message: summary.status === 'planned' && summary.documents_complete
-        ? `Checklist complete! "${item.title}" documents verified and marked Planned.`
+        ? `Checklist complete! "${item.title}" documents verified and marked Not Yet Started (ready for implementation).`
         : 'Required documents checklist updated.',
       summary
     });
@@ -1391,13 +1399,13 @@ router.put('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req,
       required_documents: JSON.stringify(nextChecklist)
     });
 
-    const requestedStatus = status || item.status;
+    const requestedStatus = status ? normalizeProjectDbStatus(status) : item.status;
     if (!['pending_documents', 'planned', 'ongoing', 'completed', 'cancelled'].includes(requestedStatus)) {
-      return res.status(400).json({ message: 'Invalid status.' });
+      return res.status(400).json({ message: 'Invalid implementation status.' });
     }
     if (['planned', 'ongoing', 'completed'].includes(requestedStatus) && !docSummary.documents_complete) {
       return res.status(400).json({
-        message: `Cannot set status to "${requestedStatus}" until all required document checklist items are checked (${docSummary.checked_count}/${docSummary.required_count}). Missing: ${docSummary.missing_documents.join(', ')}.`
+        message: `Cannot set implementation status to "${formatImplementationStatus(requestedStatus)}" until all required document checklist items are checked (${docSummary.checked_count}/${docSummary.required_count}). Missing: ${docSummary.missing_documents.join(', ')}.`
       });
     }
 

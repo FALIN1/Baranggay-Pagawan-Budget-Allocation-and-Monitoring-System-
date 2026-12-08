@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { formatCurrency, formatBytes, formatDate } from '../utils/formatters';
+import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
 import {
   parseOfficialAIPFile,
   ParsedAIPItem
@@ -52,7 +52,11 @@ const CATEGORIES: Array<'Capital Outlay' | 'MOOE' | 'Personal Services'> = [
   'MOOE',
   'Personal Services'
 ];
-const STATUSES = ['pending_documents', 'planned', 'ongoing', 'completed'];
+const IMPLEMENTATION_STATUSES: Array<{ value: 'planned' | 'ongoing' | 'completed'; label: string }> = [
+  { value: 'planned', label: 'Not Yet Started' },
+  { value: 'ongoing', label: 'Ongoing' },
+  { value: 'completed', label: 'Completed' }
+];
 const FUNDING_SUGGESTIONS = ['General Fund', '20% BDF', 'BDRRMF 5%', 'SK Fund 10%', 'IRA', 'SEF'];
 const PRESET_REQUIRED_DOCS = [
   'Project Proposal',
@@ -219,7 +223,7 @@ export const Budget: React.FC = () => {
     setValue('funding_source', item.funding_source);
     setValue('aip_year', item.aip_year);
     setValue('description', item.description || '');
-    setValue('status', item.status);
+    setValue('status', item.status === 'pending_documents' ? 'planned' : item.status);
   };
 
   // Open Bulk Fiscal Year AIP Modal
@@ -637,42 +641,27 @@ export const Budget: React.FC = () => {
   const renderStatusCell = (row: BudgetItemWithSDGs) => {
     const checkedCount = row.checked_count ?? row.uploaded_count ?? 0;
     const reqCount = row.required_count ?? 0;
-
-    // Never show 'planned' until required checklist items are all checked
-    if (row.status === 'pending_documents' || (row.status === 'planned' && row.documents_complete === false)) {
-      return (
-        <div className="flex flex-col items-start gap-1">
-          <Badge text="Pending Documents" variant="yellow" />
-          <span className="text-[10px] font-semibold text-amber-700">
-            {checkedCount}/{reqCount} checklist checked
-          </span>
-        </div>
-      );
-    }
-
-    const variantMap: Record<string, 'blue' | 'yellow' | 'green'> = {
-      planned: 'blue',
-      ongoing: 'yellow',
-      completed: 'green'
-    };
+    const implLabel = formatImplementationStatus(row.status);
+    const implVariant = getImplementationBadgeVariant(row.status);
+    const docsPending = row.status === 'pending_documents' || row.documents_complete === false;
 
     return (
       <div className="flex flex-col items-start gap-1">
         <div className="flex items-center gap-1.5">
-          <Badge text={row.status} variant={variantMap[row.status] || 'gray'} />
-          {row.status === 'planned' && (
+          <Badge text={implLabel} variant={implVariant} />
+          {row.status === 'planned' && !docsPending && (
             <span
               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold uppercase"
               title="Prioritized at top because required documents are complete"
             >
               <ArrowUpCircle size={10} />
-              Prioritized
+              Ready
             </span>
           )}
         </div>
         {reqCount > 0 && (
-          <span className="text-[10px] font-semibold text-emerald-700">
-            {checkedCount}/{reqCount} checklist complete
+          <span className={`text-[10px] font-semibold ${docsPending ? 'text-amber-700' : 'text-emerald-700'}`}>
+            {checkedCount}/{reqCount} checklist {docsPending ? 'pending' : 'complete'}
           </span>
         )}
       </div>
@@ -711,12 +700,19 @@ export const Budget: React.FC = () => {
           )}
           <span className={`text-[10px] font-bold block ${
             (row as any).approval_status === 'Approved' ? 'text-emerald-700' :
-            (row as any).approval_status === 'Rejected' ? 'text-red-600' :
-            (row as any).approval_status === 'Returned for Correction' ? 'text-amber-700' :
+            (row as any).approval_status === 'Return for Compliance' ? 'text-amber-700' :
+            (row as any).approval_status === 'In Progress' || (row as any).approval_status === 'Submitted' ? 'text-blue-700' :
             'text-gray-500'
           }`}>
             AIP: {(row as any).approval_status || 'Draft'}
           </span>
+          {(row as any).approval_status === 'Approved' && (row as any).funding_status && (
+            <span className={`text-[10px] font-bold block ${
+              (row as any).funding_status === 'Released' ? 'text-emerald-700' : 'text-amber-700'
+            }`}>
+              Funding: {(row as any).funding_status}
+            </span>
+          )}
         </div>
       );
     }},
@@ -799,7 +795,7 @@ export const Budget: React.FC = () => {
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Annual Investment Program (AIP)</h1>
           <p className="text-xs sm:text-sm text-gray-500">
-            Input an entire Fiscal Year AIP at once. Projects with completed &amp; checked document checklists become Planned and move to the top.
+            Input an entire Fiscal Year AIP at once. Projects with completed &amp; checked document checklists become ready for implementation (Not Yet Started) and move to the top.
           </p>
         </div>
 
@@ -863,7 +859,7 @@ export const Budget: React.FC = () => {
           <span className="text-lg sm:text-xl font-bold text-gray-800 mt-1">{summary.totalProjects}</span>
         </div>
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col">
-          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Prioritized (Planned &amp; Ready)</span>
+          <span className="text-xs text-gray-400 font-bold uppercase tracking-wider">Ready for Implementation</span>
           <span className="text-lg sm:text-xl font-bold text-brand-primary mt-1">{summary.prioritized}</span>
         </div>
       </div>
@@ -915,16 +911,16 @@ export const Budget: React.FC = () => {
         </div>
 
         <div className="flex flex-col">
-          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Status</label>
+          <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-1">Implementation Status</label>
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             className="px-3 py-2 sm:py-1.5 border border-gray-300 rounded-lg text-base sm:text-xs bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary"
           >
             <option value="">All Statuses</option>
-            {STATUSES.map(s => (
-              <option key={s} value={s}>
-                {s === 'pending_documents' ? 'Pending Documents' : s.charAt(0).toUpperCase() + s.slice(1)}
+            {IMPLEMENTATION_STATUSES.map(opt => (
+              <option key={opt.value} value={opt.value === 'planned' ? 'not_yet_started' : opt.value}>
+                {opt.label}
               </option>
             ))}
           </select>
@@ -1069,7 +1065,7 @@ export const Budget: React.FC = () => {
             <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-800 font-medium flex items-center gap-2">
               <Clock size={14} className="flex-shrink-0 text-amber-600" />
               <span>
-                All required document checklist items start <strong>unchecked</strong> by default when created (status: <strong>Pending Documents</strong>, not Planned). Once you check all checklist items on a project, it becomes <strong>Planned</strong> and automatically moves to the top of the list.
+                All required document checklist items start <strong>unchecked</strong> by default when created (Not Yet Started, documents pending). Once you check all checklist items on a project, it is marked ready and automatically moves to the top of the list.
               </span>
             </div>
           </div>
@@ -1604,20 +1600,20 @@ export const Budget: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Status</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Implementation Status</label>
               <select
                 {...register('status')}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary"
               >
-                {STATUSES.map(s => (
+                {IMPLEMENTATION_STATUSES.map(opt => (
                   <option
-                    key={s}
-                    value={s}
+                    key={opt.value}
+                    value={opt.value}
                     disabled={
-                      editingItem !== null && !editingItem.documents_complete && ['planned', 'ongoing', 'completed'].includes(s)
+                      editingItem !== null && !editingItem.documents_complete && ['ongoing', 'completed'].includes(opt.value)
                     }
                   >
-                    {s === 'pending_documents' ? 'Pending Documents' : s}
+                    {opt.label}
                   </option>
                 ))}
               </select>

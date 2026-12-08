@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { DashboardStats, DashboardCharts } from '../types';
-import { formatCurrency, formatDate } from '../utils/formatters';
+import { formatCurrency, formatDate, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
 import { 
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, 
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
@@ -299,7 +299,7 @@ export const Dashboard: React.FC = () => {
           <h3 className="text-xs sm:text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Budget by Department</h3>
           {charts.budgetByDepartment.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-gray-400 text-xs">
-              No planned budget for this year
+              No budget allocations for this year
             </div>
           ) : (
             <div className="flex-1 min-h-0 relative">
@@ -587,7 +587,7 @@ export const Dashboard: React.FC = () => {
           <div className="space-y-4">
             <div className="bg-white p-3.5 rounded-xl border border-gray-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="text-xs text-gray-600">
-                Showing <strong>approved</strong> AIP projects (`planned`, `ongoing`, `completed`) aligned with{' '}
+                Showing <strong>approved</strong> AIP projects (`Not Yet Started`, `Ongoing`, `Completed`) aligned with{' '}
                 <strong>SDG {selectedSdg.number} – {selectedSdg.name}</strong>.
               </div>
               <div className="text-xs font-extrabold text-brand-primary whitespace-nowrap">
@@ -613,13 +613,7 @@ export const Dashboard: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {sdgProjects.map(proj => {
-                      const variantMap: Record<string, 'blue' | 'yellow' | 'green' | 'gray'> = {
-                        planned: 'blue',
-                        ongoing: 'yellow',
-                        completed: 'green'
-                      };
-                      return (
+                    {sdgProjects.map(proj => (
                         <tr key={proj.id} className="hover:bg-gray-50/70">
                           <td className="py-2.5 px-3 font-bold text-gray-850">
                             <div>{proj.title}</div>
@@ -630,11 +624,10 @@ export const Dashboard: React.FC = () => {
                             {formatCurrency(proj.allocated_amount)}
                           </td>
                           <td className="py-2.5 px-3 text-center">
-                            <Badge text={proj.status} variant={variantMap[proj.status] || 'gray'} />
+                            <Badge text={formatImplementationStatus(proj.status)} variant={getImplementationBadgeVariant(proj.status)} />
                           </td>
                         </tr>
-                      );
-                    })}
+                    ))}
                   </tbody>
                 </table>
               </div>

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Search, Target } from 'lucide-react';
 import { UN_SDGS, getSdgMeta, BudgetItemWithSDGs } from '../utils/sdgs';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
 import Modal from './Modal';
 import Badge from './Badge';
 
@@ -215,8 +215,8 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({ projec
                 </h3>
               </div>
               <Badge
-                text={project.status === 'pending_documents' ? 'Pending Documents' : project.status}
-                variant={statusVariantMap[project.status] || 'gray'}
+                text={formatImplementationStatus(project.status)}
+                variant={getImplementationBadgeVariant(project.status)}
               />
             </div>
 

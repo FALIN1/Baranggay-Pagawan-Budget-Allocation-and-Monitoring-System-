@@ -426,7 +426,7 @@ export const ResidentPortal: React.FC = () => {
                     Barangay AIP Projects — FY {selectedYear}
                   </h3>
                   <p className="text-xs text-gray-500">
-                    Browse approved and planned barangay programs and filter them by Sustainable Development Goal.
+                    Browse approved barangay programs and their implementation status by Sustainable Development Goal.
                   </p>
                 </div>
 
