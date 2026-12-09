@@ -197,7 +197,7 @@ router.post(
     const parsedAmt = round2(parseFloat(String(amount ?? '').replace(/,/g, '')));
     const parsedYear = parseInt(fiscal_year, 10) || (cleanDate ? parseInt(cleanDate.slice(0, 4), 10) : NaN);
     const cleanCategory = category ? String(category).trim() : '';
-    const cleanDept = department ? String(department).trim() : 'General Administration';
+    const cleanDept = department && String(department).trim() ? String(department).trim() : null;
     const cleanRef = reference_number ? String(reference_number).trim() : '';
 
     if (!cleanSource || !cleanDate || !cleanCategory || isNaN(parsedYear) || parsedYear < 1900 || parsedYear > 9999) {
@@ -334,7 +334,7 @@ router.put(
         funding_source !== undefined ? funding_source : record.funding_source
       );
       const nextRef = reference_number !== undefined ? String(reference_number).trim() : (record.reference_number || '');
-      const nextDept = department !== undefined ? String(department).trim() : record.department;
+      const nextDept = department !== undefined ? (String(department).trim() || null) : record.department;
 
       if (!nextSource || !nextDate || !nextCategory || isNaN(nextYear)) {
         cleanupUploadedFiles(files);
