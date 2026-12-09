@@ -106,11 +106,18 @@ export const Income: React.FC = () => {
   });
 
   const watchedDate = watch('date');
+  const watchedCategory = watch('category');
   useEffect(() => {
     if (!editingRecord && watchedDate && /^\d{4}-\d{2}-\d{2}$/.test(watchedDate)) {
       setValue('fiscal_year', parseInt(watchedDate.slice(0, 4), 10));
     }
   }, [watchedDate, editingRecord, setValue]);
+
+  useEffect(() => {
+    if (watchedCategory === 'National Tax Allotment (NTA)') {
+      setValue('funding_source', 'General Fund');
+    }
+  }, [watchedCategory, setValue]);
 
   const fetchData = async () => {
     setLoading(true);
@@ -202,8 +209,12 @@ export const Income: React.FC = () => {
       formData.append('amount', String(Number.isFinite(parsedAmt) ? parsedAmt : data.amount));
       formData.append('date', data.date);
       formData.append('fiscal_year', String(data.fiscal_year));
+      const effectiveFundingSource =
+        data.category === 'National Tax Allotment (NTA)'
+          ? 'General Fund'
+          : (data.funding_source || 'General Fund');
       formData.append('category', data.category);
-      formData.append('funding_source', data.funding_source);
+      formData.append('funding_source', effectiveFundingSource);
       formData.append('department', data.department);
       formData.append('reference_number', data.reference_number || '');
       formData.append('description', data.description || '');
@@ -551,13 +562,13 @@ export const Income: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Fiscal Year</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">AIP Fiscal Year</label>
               <input
                 type="number"
                 min={1900}
                 max={9999}
                 list="income-year-options"
-                {...register('fiscal_year', { required: 'Fiscal year is required', valueAsNumber: true })}
+                {...register('fiscal_year', { required: 'AIP Fiscal Year is required', valueAsNumber: true })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
               />
             </div>
@@ -585,13 +596,24 @@ export const Income: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Credit to Fund Account</label>
-              <select
-                {...register('funding_source', { required: true })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
-              >
-                {FUNDING_SOURCES.map(fs => <option key={fs} value={fs}>{fs}</option>)}
-              </select>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+                {watchedCategory === 'National Tax Allotment (NTA)' ? 'Ledger Account (Auto)' : 'Ledger Account (Optional)'}
+              </label>
+              {watchedCategory === 'National Tax Allotment (NTA)' ? (
+                <input
+                  type="text"
+                  value="General Fund (Auto for NTA)"
+                  readOnly
+                  className="w-full px-3 py-2 bg-gray-100 border border-gray-300 rounded-lg text-base sm:text-sm text-gray-700 font-semibold cursor-not-allowed focus:outline-none"
+                />
+              ) : (
+                <select
+                  {...register('funding_source')}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
+                >
+                  {FUNDING_SOURCES.map(fs => <option key={fs} value={fs}>{fs}</option>)}
+                </select>
+              )}
             </div>
 
             <div>

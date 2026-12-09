@@ -67,6 +67,7 @@ export const Expenditures: React.FC = () => {
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExp, setEditingExp] = useState<HydratedExpenditure | null>(null);
+  const [modalAipYear, setModalAipYear] = useState<string>('');
   const [viewingExp, setViewingExp] = useState<HydratedExpenditure | null>(null);
   const [decisionModal, setDecisionModal] = useState<{ id: number; action: 'approved' | 'rejected' } | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
@@ -96,6 +97,11 @@ export const Expenditures: React.FC = () => {
   });
 
   const selectedBudgetItemId = watch('budget_item_id');
+  const selectedProject = budgetItems.find(item => item.id === parseInt(selectedBudgetItemId, 10)) || null;
+  const modalYearOptions = Array.from(new Set([...availableYears, ...budgetItems.map(b => b.aip_year).filter(Boolean)])).sort((a, b) => b - a);
+  const filteredModalProjects = modalAipYear
+    ? budgetItems.filter(item => String(item.aip_year) === modalAipYear)
+    : budgetItems;
 
   useEffect(() => {
     if (selectedBudgetItemId) {
@@ -163,6 +169,8 @@ export const Expenditures: React.FC = () => {
     setEditingExp(null);
     setModalFiles([]);
     setModalFileCategory(EXP_DOC_CATEGORIES[0]);
+    const defaultFy = yearFilter || (budgetItems[0]?.aip_year ? String(budgetItems[0].aip_year) : String(availableYears[0] || new Date().getFullYear()));
+    setModalAipYear(defaultFy);
     reset({
       budget_item_id: '',
       description: '',
@@ -170,7 +178,7 @@ export const Expenditures: React.FC = () => {
       date: new Date().toISOString().slice(0, 10),
       department: 'General Administration',
       expense_category: 'MOOE',
-      aip_year: new Date().getFullYear(),
+      aip_year: parseInt(defaultFy, 10) || new Date().getFullYear(),
       payee: '',
       voucher_number: ''
     });
@@ -181,6 +189,8 @@ export const Expenditures: React.FC = () => {
     setEditingExp(row);
     setModalFiles([]);
     setModalFileCategory(EXP_DOC_CATEGORIES[0]);
+    const rowFy = row.aip_year || parseInt(row.date.slice(0, 4), 10);
+    setModalAipYear(String(rowFy));
     reset({
       budget_item_id: String(row.budget_item_id || ''),
       description: row.description,
@@ -188,7 +198,7 @@ export const Expenditures: React.FC = () => {
       date: row.date.slice(0, 10),
       department: row.department,
       expense_category: row.expense_category || 'MOOE',
-      aip_year: row.aip_year || parseInt(row.date.slice(0, 4), 10),
+      aip_year: rowFy,
       payee: row.payee || '',
       voucher_number: row.voucher_number || ''
     });
@@ -562,6 +572,41 @@ export const Expenditures: React.FC = () => {
         size="lg"
       >
         <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+                AIP Fiscal Year
+              </label>
+              <select
+                value={modalAipYear}
+                disabled={editingExp !== null}
+                onChange={(e) => {
+                  const fy = e.target.value;
+                  setModalAipYear(fy);
+                  setValue('budget_item_id', '');
+                  if (fy) setValue('aip_year', parseInt(fy, 10));
+                }}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none disabled:bg-gray-100"
+              >
+                <option value="">All AIP Fiscal Years</option>
+                {modalYearOptions.map(yr => (
+                  <option key={yr} value={String(yr)}>FY {yr}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+                Assigned Ledger Account (Auto)
+              </label>
+              <input
+                type="text"
+                readOnly
+                value={selectedProject?.funding_source || editingExp?.funding_source || 'Select a project to auto-assign'}
+                className="w-full px-3 py-2 bg-gray-100 border border-gray-300 rounded-lg text-base sm:text-sm font-semibold text-gray-700 cursor-not-allowed focus:outline-none"
+              />
+            </div>
+          </div>
+
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
               Charge to Approved &amp; Document-Complete AIP Project
@@ -572,18 +617,20 @@ export const Expenditures: React.FC = () => {
               className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none disabled:bg-gray-100"
             >
               <option value="">Select Approved AIP Project...</option>
-              {budgetItems.map(item => {
+              {filteredModalProjects.map(item => {
                 const remaining = item.allocated_amount - item.used_amount;
                 return (
                   <option key={item.id} value={item.id}>
-                    [FY {item.aip_year}] {item.title} (Remaining: {formatCurrency(remaining)} • Source: {item.funding_source})
+                    [FY {item.aip_year}] {item.title} (Remaining: {formatCurrency(remaining)} • Ledger: {item.funding_source})
                   </option>
                 );
               })}
             </select>
-            {budgetItems.length === 0 && (
+            {filteredModalProjects.length === 0 && (
               <p className="text-[11px] text-amber-700 mt-1 font-semibold">
-                No eligible projects available yet. An AIP must be Approved AND its required project documents attached first.
+                {budgetItems.length === 0
+                  ? 'No eligible projects available yet. An AIP must be Approved AND its required project documents attached first.'
+                  : `No eligible approved projects found for FY ${modalAipYear || 'selected'}.`}
               </p>
             )}
             {errors.budget_item_id && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.budget_item_id.message}</p>}

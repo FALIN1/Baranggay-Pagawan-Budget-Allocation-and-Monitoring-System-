@@ -400,9 +400,38 @@ async function runTests() {
     const funds2024 = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
     const gfRow = funds2024.data.find(f => f.fund_name === 'General Fund');
     const skRow = funds2024.data.find(f => f.fund_name === 'SK Fund 10%');
-    assert.ok(gfRow && gfRow.used_amount >= 54000.50, 'General Fund must reflect approved SK disbursement');
-    assert.ok(skRow && skRow.available_amount >= 0, 'Statutory bucket must not show negative available cash when General Fund covers it');
-    pass('Accounting integrity, AIP workflow, revision preservation, optional reference, SK/NTA funding, and overspend prevention passed');
+    assert.ok(gfRow && Math.abs(gfRow.used_amount - 30000) < 0.01, 'General Fund must only reflect General Fund disbursements (not SK)');
+    assert.ok(skRow && Math.abs(skRow.used_amount - 24000.50) < 0.01, 'SK Fund 10% must reflect its own approved SK disbursement');
+    assert.ok(skRow && Math.abs(skRow.remaining_allocation - 25999.50) < 0.01, 'SK Fund 10% remaining_allocation must equal AIP allocated minus SK used');
+    assert.strictEqual(skRow.funding_status, 'Pending Release', 'SK Fund 10% must remain Pending Release without a specific SK fund release');
+
+    // Record SK Fund 10% release -> transitions SK Fund 10% Funding Status to Released
+    const skRelRes = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
+      token: treasToken,
+      body: {
+        funding_source: 'SK Fund 10%',
+        fiscal_year: 2024,
+        amount: 50000,
+        release_date: '2024-12-31',
+        reference_number: 'REL-SK-2024-01'
+      }
+    });
+    assert.strictEqual(skRelRes.status, 201);
+    const funds2024AfterRel = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
+    const skRowRel = funds2024AfterRel.data.find(f => f.fund_name === 'SK Fund 10%');
+    assert.strictEqual(skRowRel.funding_status, 'Released', 'SK Fund 10% must be Released after valid SK fund release');
+
+    // Reverse SK expenditure -> restores SK Fund 10% balance cleanly
+    const skRevRes = await reqJson(baseUrl, 'POST', `/api/expenditures/${skExpNoRef.data.id}/reverse`, {
+      token: capToken2,
+      body: { reason: 'Test reversal restores ledger account balance' }
+    });
+    assert.strictEqual(skRevRes.status, 200);
+    const funds2024AfterRev = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
+    const skRowRev = funds2024AfterRev.data.find(f => f.fund_name === 'SK Fund 10%');
+    assert.ok(skRowRev && Math.abs(skRowRev.used_amount - 0) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% used_amount to 0');
+    assert.ok(skRowRev && Math.abs(skRowRev.remaining_allocation - 50000) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% remaining_allocation');
+    pass('Accounting integrity, AIP workflow, revision preservation, optional reference, SK/NTA Ledger Account isolation, reversal & overspend prevention passed');
 
     // 12. Encrypted Backup, Checksum Verification & Isolated Restore Test
     const backup = await createSystemBackup({ includeUploads: false });

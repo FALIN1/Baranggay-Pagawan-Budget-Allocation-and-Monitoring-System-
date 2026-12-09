@@ -487,6 +487,12 @@ export const Funds: React.FC = () => {
                           </span>
                           <span className="font-bold text-gray-900">{formatCurrency(aipAllocated)}</span>
                         </div>
+                        <div className="flex justify-between text-xs">
+                          <span className="text-gray-600 font-bold uppercase">Remaining Allocation</span>
+                          <span className={`font-extrabold ${((fund as any).remaining_allocation ?? (aipAllocated - Number(fund.used_amount || 0))) < 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                            {formatCurrency((fund as any).remaining_allocation ?? (aipAllocated - Number(fund.used_amount || 0)))}
+                          </span>
+                        </div>
                         <div className="flex justify-between text-xs items-center">
                           <span className="text-gray-600 font-bold uppercase">Cash vs AIP Variance</span>
                           <span className={`font-extrabold ${unallocated < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>

@@ -126,6 +126,7 @@ router.get('/', authenticateToken, (req, res) => {
       const aipAllocated = approvedAipAllocated > 0 ? approvedAipAllocated : proposedAipAllocated;
       const aipProjectCount = agg ? Number(agg.aip_project_count) : 0;
       const totalAmt = round2(synced.total_amount);
+      const remainingAllocation = round2(aipAllocated - round2(synced.used_amount));
       const unallocatedBalance = round2(totalAmt - approvedAipAllocated);
       const unfundedAipGap = round2(Math.max(0, approvedAipAllocated - totalAmt));
       const aipSub = db.prepare('SELECT status FROM aip_submissions WHERE aip_year = ?').get(fund.fiscal_year);
@@ -145,6 +146,7 @@ router.get('/', authenticateToken, (req, res) => {
         proposed_aip_allocated: proposedAipAllocated,
         approved_aip_allocated: approvedAipAllocated,
         aip_allocated: aipAllocated,
+        remaining_allocation: remainingAllocation,
         aip_project_count: aipProjectCount,
         unallocated_balance: unallocatedBalance,
         unfunded_aip_gap: unfundedAipGap,
