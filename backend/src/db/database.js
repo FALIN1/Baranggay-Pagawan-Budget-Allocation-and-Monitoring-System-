@@ -723,6 +723,33 @@ function migrateSchema() {
     })();
     console.log('Applied status classification migration:', statusMigKey);
   }
+
+  // One-time cleanup of empty orphan fund_status rows (e.g. accidental FY 2026 bucket with 0 balances and no approved AIP)
+  const orphanMigKey = '2026_12_09_clean_orphan_funds_v1';
+  const orphanMigDone = db.prepare('SELECT 1 FROM schema_migrations WHERE name = ?').get(orphanMigKey);
+  if (!orphanMigDone) {
+    db.transaction(() => {
+      const deleted = db.prepare(`
+        DELETE FROM fund_status
+        WHERE COALESCE(opening_balance, 0) = 0
+          AND COALESCE(received_amount, 0) = 0
+          AND COALESCE(released_amount, 0) = 0
+          AND COALESCE(total_amount, 0) = 0
+          AND COALESCE(used_amount, 0) = 0
+          AND COALESCE(available_amount, 0) = 0
+          AND id NOT IN (SELECT DISTINCT fund_id FROM fund_releases WHERE fund_id IS NOT NULL)
+          AND fiscal_year NOT IN (
+            SELECT aip_year FROM aip_submissions WHERE status = 'Approved'
+            UNION
+            SELECT DISTINCT aip_year FROM budget_items WHERE aip_year IS NOT NULL AND status != 'cancelled' AND approval_status = 'Approved'
+          )
+      `).run();
+      db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(orphanMigKey);
+      if (deleted.changes > 0) {
+        console.log(`Cleaned up ${deleted.changes} empty orphan fund_status row(s)`);
+      }
+    })();
+  }
 }
 
 function seedSDGs() {

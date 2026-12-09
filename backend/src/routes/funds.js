@@ -8,7 +8,8 @@ const {
   ensureZeroCashFundBucket,
   syncFundLedger,
   computeAipFundingStatus,
-  getApprovedAipYears
+  getApprovedAipYears,
+  hasApprovedAipForYear
 } = require('../utils/accounting');
 
 // GET /api/funds/releases - list documented fund releases
@@ -43,6 +44,11 @@ router.post('/releases', authenticateToken, roleCheck(['captain', 'treasurer']),
 
   if (!cleanSource || !yr || !release_date || !Number.isFinite(amt) || amt <= 0) {
     return res.status(400).json({ message: 'Funding source, fiscal year, release date, and positive release amount are required.' });
+  }
+  if (!hasApprovedAipForYear(yr)) {
+    return res.status(400).json({
+      message: `No approved AIP found for FY ${yr}. Fund releases can only be recorded for fiscal years with an approved AIP.`
+    });
   }
 
   try {
@@ -180,6 +186,11 @@ router.post('/', authenticateToken, roleCheck(['captain', 'treasurer']), (req, r
   }
   if (!Number.isFinite(opening) || opening < 0) {
     return res.status(400).json({ message: 'Opening fund balance must be 0 or greater.' });
+  }
+  if (!hasApprovedAipForYear(yr)) {
+    return res.status(400).json({
+      message: `No approved AIP found for FY ${yr}. Fund accounts can only be created for fiscal years with an approved AIP.`
+    });
   }
 
   try {
