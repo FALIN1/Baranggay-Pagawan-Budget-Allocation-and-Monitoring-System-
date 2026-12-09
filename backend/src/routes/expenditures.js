@@ -440,6 +440,10 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res)
 
       const util = syncBudgetItemUtilization(budgetItem.id);
       const updatedFund = syncFundLedger(fund.id, req.user.id);
+      const gf = findFundRow('General Fund', expYear);
+      if (gf && gf.id !== fund.id) {
+        syncFundLedger(gf.id, req.user.id);
+      }
       return { util, updatedFund };
     })();
 

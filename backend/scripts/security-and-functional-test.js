@@ -397,6 +397,11 @@ async function runTests() {
       body: { decision: 'approved' }
     });
     assert.strictEqual(skExpApp.status, 200);
+    const funds2024 = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
+    const gfRow = funds2024.data.find(f => f.fund_name === 'General Fund');
+    const skRow = funds2024.data.find(f => f.fund_name === 'SK Fund 10%');
+    assert.ok(gfRow && gfRow.used_amount >= 54000.50, 'General Fund must reflect approved SK disbursement');
+    assert.ok(skRow && skRow.available_amount >= 0, 'Statutory bucket must not show negative available cash when General Fund covers it');
     pass('Accounting integrity, AIP workflow, revision preservation, optional reference, SK/NTA funding, and overspend prevention passed');
 
     // 12. Encrypted Backup, Checksum Verification & Isolated Restore Test

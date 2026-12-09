@@ -73,31 +73,24 @@ function ensureZeroCashFundBucket(fundingSource, fiscalYear, userId) {
   return { fund, created: true };
 }
 
-/**
- * Recomputes a fund_status ledger row deterministically from underlying posted transactions.
- * Prevents duplicate counting, drift, or negative inconsistencies.
- */
-function syncFundLedger(fundId, userId = null) {
-  const fund = db.prepare('SELECT * FROM fund_status WHERE id = ?').get(fundId);
-  if (!fund) return null;
-
+function getFundAliases(fund) {
   const aliases = new Set(
     [fund.fund_name, fund.funding_type]
       .filter(Boolean)
       .map(s => String(s).trim().toLowerCase())
   );
-
-  // If this fund is General Fund or IRA, also accept National Tax Allotment income mapped to it
   if (aliases.has('general fund') || aliases.has('ira')) {
     aliases.add('general fund');
     aliases.add('ira');
     aliases.add('nta');
     aliases.add('national tax allotment (nta)');
   }
+  return Array.from(aliases);
+}
 
-  const aliasList = Array.from(aliases);
+function getFundOwnCash(fund) {
+  const aliasList = getFundAliases(fund);
   const placeholders = aliasList.map(() => '?').join(',');
-
   const receivedRow = db.prepare(`
     SELECT COALESCE(SUM(amount), 0) AS total
     FROM income_records
@@ -112,6 +105,30 @@ function syncFundLedger(fundId, userId = null) {
     WHERE (fund_id = ? OR (fiscal_year = ? AND LOWER(funding_source) IN (${placeholders})))
   `).get(fund.id, fund.fiscal_year, ...aliasList);
 
+  const opening = round2(fund.opening_balance || 0);
+  const received = round2(receivedRow.total);
+  const released = round2(releasedRow.total);
+  return {
+    aliasList,
+    placeholders,
+    opening,
+    received,
+    released,
+    totalCash: round2(opening + received + released)
+  };
+}
+
+/**
+ * Recomputes a fund_status ledger row deterministically from underlying posted transactions.
+ * Statutory buckets with ₱0 dedicated cash draw from General Fund / NTA cash so General Fund
+ * and Fund Status stay consistent with overall Fiscal Year cash.
+ */
+function syncFundLedger(fundId, userId = null) {
+  const fund = db.prepare('SELECT * FROM fund_status WHERE id = ?').get(fundId);
+  if (!fund) return null;
+
+  const { aliasList, placeholders, opening, received, released, totalCash } = getFundOwnCash(fund);
+
   const expRow = db.prepare(`
     SELECT
       COALESCE(SUM(CASE WHEN e.status = 'approved' THEN e.amount ELSE 0 END), 0) AS approved_used,
@@ -123,13 +140,46 @@ function syncFundLedger(fundId, userId = null) {
       AND LOWER(COALESCE(NULLIF(TRIM(e.funding_source), ''), b.funding_source, 'General Fund')) IN (${placeholders})
   `).get(fund.fiscal_year, ...aliasList);
 
-  const opening = round2(fund.opening_balance || 0);
-  const received = round2(receivedRow.total);
-  const released = round2(releasedRow.total);
-  const totalCash = round2(opening + received + released);
-  const used = round2(expRow.approved_used);
-  const available = round2(totalCash - used);
-  const pendingObligated = round2(expRow.pending_obligated);
+  const isGeneralFund = aliasList.includes('general fund') || aliasList.includes('ira');
+  let used = round2(expRow.approved_used);
+  let pendingObligated = round2(expRow.pending_obligated);
+  let available;
+
+  if (isGeneralFund) {
+    // Include expenditures from statutory sub-funds in the same FY that have ₱0 dedicated cash
+    const otherFunds = db.prepare('SELECT * FROM fund_status WHERE fiscal_year = ? AND id != ?').all(fund.fiscal_year, fund.id);
+    const coveredByOwnCashAliases = new Set(aliasList);
+    for (const other of otherFunds) {
+      const own = getFundOwnCash(other);
+      if (own.totalCash > 0) {
+        for (const a of own.aliasList) coveredByOwnCashAliases.add(a);
+      }
+    }
+    const coveredList = Array.from(coveredByOwnCashAliases);
+    const notInPlaceholders = coveredList.map(() => '?').join(',');
+    const overflowRow = db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN e.status = 'approved' THEN e.amount ELSE 0 END), 0) AS approved_used,
+        COALESCE(SUM(CASE WHEN e.status = 'pending' THEN e.amount ELSE 0 END), 0) AS pending_obligated
+      FROM expenditure_records e
+      LEFT JOIN budget_items b ON e.budget_item_id = b.id
+      WHERE COALESCE(e.is_reversed, 0) = 0
+        AND COALESCE(e.aip_year, b.aip_year, CAST(strftime('%Y', e.date) AS INTEGER)) = ?
+        AND LOWER(COALESCE(NULLIF(TRIM(e.funding_source), ''), b.funding_source, 'General Fund')) NOT IN (${notInPlaceholders})
+    `).get(fund.fiscal_year, ...coveredList);
+
+    used = round2(used + (overflowRow.approved_used || 0));
+    pendingObligated = round2(pendingObligated + (overflowRow.pending_obligated || 0));
+    available = round2(totalCash - used);
+  } else {
+    if (totalCash === 0 && used > 0) {
+      const gf = findFundRow('General Fund', fund.fiscal_year);
+      const gfHasCash = gf && getFundOwnCash(gf).totalCash > 0;
+      available = gfHasCash ? 0 : round2(totalCash - used);
+    } else {
+      available = round2(totalCash - used);
+    }
+  }
 
   db.prepare(`
     UPDATE fund_status
