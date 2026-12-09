@@ -31,6 +31,8 @@ export const Dashboard: React.FC = () => {
   const [sdgProjectsLoading, setSdgProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedYear, setSelectedYear] = useState(2024);
+  const [selectedDepartment, setSelectedDepartment] = useState('');
+  const [yearDepartments, setYearDepartments] = useState<string[]>([]);
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
 
   useEffect(() => {
@@ -41,10 +43,12 @@ export const Dashboard: React.FC = () => {
     const fetchDashboardData = async () => {
       setLoading(true);
       try {
-        const [statsRes, chartsRes, yearsRes] = await Promise.all([
-          api.get(`/dashboard/stats?year=${selectedYear}`),
-          api.get(`/dashboard/charts?year=${selectedYear}`),
-          api.get('/dashboard/years').catch(() => ({ data: [] }))
+        const deptQuery = selectedDepartment ? `&department=${encodeURIComponent(selectedDepartment)}` : '';
+        const [statsRes, chartsRes, yearsRes, ctxRes] = await Promise.all([
+          api.get(`/dashboard/stats?year=${selectedYear}${deptQuery}`),
+          api.get(`/dashboard/charts?year=${selectedYear}${deptQuery}`),
+          api.get('/dashboard/years').catch(() => ({ data: [] })),
+          api.get(`/dashboard/aip-context?year=${selectedYear}`).catch(() => ({ data: { departments: [] } }))
         ]);
         setStats(statsRes.data);
         setCharts(chartsRes.data);
@@ -52,6 +56,7 @@ export const Dashboard: React.FC = () => {
         if (Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
           setAvailableYears(yearsRes.data);
         }
+        setYearDepartments(Array.isArray(ctxRes.data?.departments) ? ctxRes.data.departments : []);
       } catch (err) {
         console.error('Failed to load dashboard data:', err);
       } finally {
@@ -60,7 +65,7 @@ export const Dashboard: React.FC = () => {
     };
 
     fetchDashboardData();
-  }, [selectedYear]);
+  }, [selectedYear, selectedDepartment]);
 
   useEffect(() => {
     const trimmed = sdgYear.trim();
@@ -126,15 +131,30 @@ export const Dashboard: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Welcome back, {user?.full_name}!</h1>
           <p className="text-xs sm:text-sm text-gray-500">Here's the financial status of Barangay Pagawan.</p>
         </div>
-        <select
-          value={selectedYear}
-          onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
-          className="w-full sm:w-auto px-4 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white font-medium text-gray-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
-        >
-          {availableYears.map(yr => (
-            <option key={yr} value={yr}>Fiscal Year {yr}</option>
-          ))}
-        </select>
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <select
+            value={selectedDepartment}
+            onChange={(e) => setSelectedDepartment(e.target.value)}
+            className="w-full sm:w-auto px-4 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white font-medium text-gray-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
+          >
+            <option value="">All Departments (FY {selectedYear})</option>
+            {yearDepartments.map(dept => (
+              <option key={dept} value={dept}>{dept}</option>
+            ))}
+          </select>
+          <select
+            value={selectedYear}
+            onChange={(e) => {
+              setSelectedYear(parseInt(e.target.value, 10));
+              setSelectedDepartment('');
+            }}
+            className="w-full sm:w-auto px-4 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white font-medium text-gray-700 shadow-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
+          >
+            {availableYears.map(yr => (
+              <option key={yr} value={yr}>Fiscal Year {yr}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* KPI Cards Grid */}

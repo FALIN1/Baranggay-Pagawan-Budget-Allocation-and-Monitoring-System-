@@ -88,6 +88,11 @@ export const Income: React.FC = () => {
   const [modalFiles, setModalFiles] = useState<File[]>([]);
   const [modalFileCategory, setModalFileCategory] = useState(INCOME_DOC_CATEGORIES[0]);
   const [submitting, setSubmitting] = useState(false);
+  const [aipContext, setAipContext] = useState<{
+    departments: string[];
+    projects: { id: number; title: string; department: string; funding_source: string; allocated_amount: number }[];
+    ledgerAccounts: string[];
+  }>({ departments: [], projects: [], ledgerAccounts: [] });
 
   const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
 
@@ -107,6 +112,8 @@ export const Income: React.FC = () => {
 
   const watchedDate = watch('date');
   const watchedCategory = watch('category');
+  const watchedFiscalYear = watch('fiscal_year');
+  const watchedDepartment = watch('department');
   useEffect(() => {
     if (!editingRecord && watchedDate && /^\d{4}-\d{2}-\d{2}$/.test(watchedDate)) {
       setValue('fiscal_year', parseInt(watchedDate.slice(0, 4), 10));
@@ -118,6 +125,27 @@ export const Income: React.FC = () => {
       setValue('funding_source', 'General Fund');
     }
   }, [watchedCategory, setValue]);
+
+  useEffect(() => {
+    const yr = Number(watchedFiscalYear);
+    if (!isModalOpen || !yr || yr < 1900 || yr > 9999) return;
+    let active = true;
+    api.get(`/dashboard/aip-context?year=${yr}`)
+      .then(res => {
+        if (!active) return;
+        const depts: string[] = Array.isArray(res.data?.departments) ? res.data.departments : [];
+        const projects = Array.isArray(res.data?.projects) ? res.data.projects : [];
+        const ledgerAccounts = Array.isArray(res.data?.ledgerAccounts) ? res.data.ledgerAccounts : [];
+        setAipContext({ departments: depts, projects, ledgerAccounts });
+        if (!editingRecord && depts.length > 0 && !depts.includes(watchedDepartment)) {
+          setValue('department', depts[0]);
+        }
+      })
+      .catch(() => {
+        if (active) setAipContext({ departments: [], projects: [], ledgerAccounts: [] });
+      });
+    return () => { active = false; };
+  }, [isModalOpen, watchedFiscalYear, editingRecord]);
 
   const fetchData = async () => {
     setLoading(true);
@@ -584,7 +612,7 @@ export const Income: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className={`grid grid-cols-1 ${watchedCategory === 'National Tax Allotment (NTA)' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-4`}>
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Income Category</label>
               <select
@@ -595,26 +623,19 @@ export const Income: React.FC = () => {
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
-                {watchedCategory === 'National Tax Allotment (NTA)' ? 'Ledger Account (Auto)' : 'Ledger Account (Optional)'}
-              </label>
-              {watchedCategory === 'National Tax Allotment (NTA)' ? (
-                <input
-                  type="text"
-                  value="General Fund (Auto for NTA)"
-                  readOnly
-                  className="w-full px-3 py-2 bg-gray-100 border border-gray-300 rounded-lg text-base sm:text-sm text-gray-700 font-semibold cursor-not-allowed focus:outline-none"
-                />
-              ) : (
+            {watchedCategory !== 'National Tax Allotment (NTA)' && (
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+                  Ledger Account (Optional)
+                </label>
                 <select
                   {...register('funding_source')}
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
                 >
                   {FUNDING_SOURCES.map(fs => <option key={fs} value={fs}>{fs}</option>)}
                 </select>
-              )}
-            </div>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Department</label>
@@ -622,10 +643,27 @@ export const Income: React.FC = () => {
                 {...register('department', { required: true })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
               >
-                {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+                {(aipContext.departments.length > 0 ? Array.from(new Set([...aipContext.departments, ...DEPARTMENTS])) : DEPARTMENTS).map(d => (
+                  <option key={d} value={d}>
+                    {d}{aipContext.departments.includes(d) ? ` (FY ${watchedFiscalYear} AIP)` : ''}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
+
+          {(() => {
+            const deptProjects = aipContext.projects.filter(p => p.department === watchedDepartment);
+            const deptLedgers = Array.from(new Set(deptProjects.map(p => p.funding_source).filter(Boolean)));
+            if (!watchedFiscalYear || deptProjects.length === 0) return null;
+            return (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-900">
+                <span className="font-bold">FY {watchedFiscalYear} • {watchedDepartment}:</span>{' '}
+                {deptProjects.length} AIP {deptProjects.length === 1 ? 'project' : 'projects'}
+                {deptLedgers.length > 0 ? ` • Ledger Accounts: ${deptLedgers.join(', ')}` : ''}
+              </div>
+            );
+          })()}
 
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Description & Remarks</label>

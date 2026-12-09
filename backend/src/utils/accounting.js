@@ -199,9 +199,10 @@ function syncBudgetItemUtilization(budgetItemId) {
 /**
  * Single source of truth for Dashboard & Financial Reports calculations.
  */
-function getFiscalYearFinancialSummary(year, quarter = null) {
+function getFiscalYearFinancialSummary(year, quarter = null, department = null) {
   const yr = parseInt(year, 10) || new Date().getFullYear();
   const qtr = quarter ? parseInt(quarter, 10) : null;
+  const dept = department && String(department).trim() ? String(department).trim() : null;
 
   let monthFilterIncome = '';
   let monthFilterExp = '';
@@ -209,6 +210,7 @@ function getFiscalYearFinancialSummary(year, quarter = null) {
   const incomeParams = [yr];
   const expParams = [yr];
   const releaseParams = [yr];
+  const budgetParams = [yr];
 
   if (qtr && qtr >= 1 && qtr <= 4) {
     const qMap = { 1: ['01', '03'], 2: ['04', '06'], 3: ['07', '09'], 4: ['10', '12'] };
@@ -221,19 +223,30 @@ function getFiscalYearFinancialSummary(year, quarter = null) {
     releaseParams.push(startM, endM);
   }
 
+  let deptFilter = '';
+  if (dept) {
+    deptFilter = ' AND LOWER(TRIM(department)) = LOWER(TRIM(?))';
+    incomeParams.push(dept);
+    expParams.push(dept);
+    budgetParams.push(dept);
+  }
+
   const incomeSum = db.prepare(`
     SELECT COALESCE(SUM(amount), 0) AS total
     FROM income_records
     WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
       AND COALESCE(is_reversed, 0) = 0
       ${monthFilterIncome}
+      ${deptFilter}
   `).get(...incomeParams);
 
-  const releaseSum = db.prepare(`
-    SELECT COALESCE(SUM(amount), 0) AS total
-    FROM fund_releases
-    WHERE fiscal_year = ? ${monthFilterRelease}
-  `).get(...releaseParams);
+  const releaseSum = dept
+    ? { total: 0 }
+    : db.prepare(`
+        SELECT COALESCE(SUM(amount), 0) AS total
+        FROM fund_releases
+        WHERE fiscal_year = ? ${monthFilterRelease}
+      `).get(...releaseParams);
 
   const budgetAgg = db.prepare(`
     SELECT
@@ -245,8 +258,8 @@ function getFiscalYearFinancialSummary(year, quarter = null) {
       COUNT(CASE WHEN approval_status = 'Approved' THEN 1 END) AS approved_projects,
       COUNT(CASE WHEN status = 'ongoing' THEN 1 END) AS active_projects
     FROM budget_items
-    WHERE aip_year = ? AND status != 'cancelled'
-  `).get(yr);
+    WHERE aip_year = ? AND status != 'cancelled' ${deptFilter}
+  `).get(...budgetParams);
 
   const expAgg = db.prepare(`
     SELECT
@@ -257,16 +270,19 @@ function getFiscalYearFinancialSummary(year, quarter = null) {
     WHERE COALESCE(aip_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
       AND COALESCE(is_reversed, 0) = 0
       ${monthFilterExp}
+      ${deptFilter}
   `).get(...expParams);
 
-  const fundAgg = db.prepare(`
-    SELECT
-      COALESCE(SUM(opening_balance), 0) AS total_opening,
-      COALESCE(SUM(total_amount), 0) AS total_fund_cash,
-      COALESCE(SUM(available_amount), 0) AS total_available
-    FROM fund_status
-    WHERE fiscal_year = ?
-  `).get(yr);
+  const fundAgg = dept
+    ? { total_opening: 0, total_fund_cash: 0, total_available: 0 }
+    : db.prepare(`
+        SELECT
+          COALESCE(SUM(opening_balance), 0) AS total_opening,
+          COALESCE(SUM(total_amount), 0) AS total_fund_cash,
+          COALESCE(SUM(available_amount), 0) AS total_available
+        FROM fund_status
+        WHERE fiscal_year = ?
+      `).get(yr);
 
   const revAgg = db.prepare(`
     SELECT

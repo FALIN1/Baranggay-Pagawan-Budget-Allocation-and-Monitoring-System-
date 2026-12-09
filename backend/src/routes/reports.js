@@ -8,7 +8,7 @@ const { getFiscalYearFinancialSummary, computeAipFundingStatus, formatImplementa
 function buildLiveBreakdown(year, quarter = null, filters = {}) {
   const yr = parseInt(year, 10) || new Date().getFullYear();
   const qtr = quarter ? parseInt(quarter, 10) : null;
-  const summary = getFiscalYearFinancialSummary(yr, qtr);
+  const summary = getFiscalYearFinancialSummary(yr, qtr, filters.department || null);
 
   let qFilterIncome = '';
   let qFilterExp = '';

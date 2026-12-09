@@ -38,6 +38,8 @@ const docRoutes = require('../src/routes/documents');
 const fundRoutes = require('../src/routes/funds');
 const auditRoutes = require('../src/routes/audit');
 const backupRoutes = require('../src/routes/backups');
+const dashboardRoutes = require('../src/routes/dashboard');
+const reportsRoutes = require('../src/routes/reports');
 
 function buildTestApp(allowedOrigins = ['http://approved.example']) {
   const app = express();
@@ -75,6 +77,8 @@ function buildTestApp(allowedOrigins = ['http://approved.example']) {
   app.use('/api/funds', fundRoutes);
   app.use('/api/audit', auditRoutes);
   app.use('/api/backups', backupRoutes);
+  app.use('/api/dashboard', dashboardRoutes);
+  app.use('/api/reports', reportsRoutes);
   app.use((err, req, res, next) => {
     if (err instanceof require('multer').MulterError) {
       return res.status(400).json({ message: err.message });
@@ -431,6 +435,15 @@ async function runTests() {
     const skRowRev = funds2024AfterRev.data.find(f => f.fund_name === 'SK Fund 10%');
     assert.ok(skRowRev && Math.abs(skRowRev.used_amount - 0) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% used_amount to 0');
     assert.ok(skRowRev && Math.abs(skRowRev.remaining_allocation - 50000) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% remaining_allocation');
+
+    // Verify AIP Fiscal Year -> Department -> Project -> Ledger Account linkage & Dashboard department filter isolation
+    const aipCtxRes = await reqJson(baseUrl, 'GET', '/api/dashboard/aip-context?year=2024', { token: capToken2 });
+    assert.strictEqual(aipCtxRes.status, 200);
+    assert.ok(Array.isArray(aipCtxRes.data.departments) && aipCtxRes.data.departments.includes('Sangguniang Kabataan (SK)'));
+    const skStatsRes = await reqJson(baseUrl, 'GET', '/api/dashboard/stats?year=2024&department=' + encodeURIComponent('Sangguniang Kabataan (SK)'), { token: capToken2 });
+    assert.strictEqual(skStatsRes.status, 200);
+    assert.ok(Math.abs(skStatsRes.data.totalBudget - 50000) < 0.01, 'Dashboard department filter must isolate SK approved AIP allocation');
+    assert.ok(Math.abs(skStatsRes.data.totalExpenditure - 0) < 0.01, 'Dashboard department filter must not include General Fund expenditure in SK');
     pass('Accounting integrity, AIP workflow, revision preservation, optional reference, SK/NTA Ledger Account isolation, reversal & overspend prevention passed');
 
     // 12. Encrypted Backup, Checksum Verification & Isolated Restore Test

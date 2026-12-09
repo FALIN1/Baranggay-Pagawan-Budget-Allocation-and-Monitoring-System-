@@ -68,6 +68,7 @@ export const Expenditures: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExp, setEditingExp] = useState<HydratedExpenditure | null>(null);
   const [modalAipYear, setModalAipYear] = useState<string>('');
+  const [modalDepartment, setModalDepartment] = useState<string>('');
   const [viewingExp, setViewingExp] = useState<HydratedExpenditure | null>(null);
   const [decisionModal, setDecisionModal] = useState<{ id: number; action: 'approved' | 'rejected' } | null>(null);
   const [rejectionReason, setRejectionReason] = useState('');
@@ -99,9 +100,13 @@ export const Expenditures: React.FC = () => {
   const selectedBudgetItemId = watch('budget_item_id');
   const selectedProject = budgetItems.find(item => item.id === parseInt(selectedBudgetItemId, 10)) || null;
   const modalYearOptions = Array.from(new Set([...availableYears, ...budgetItems.map(b => b.aip_year).filter(Boolean)])).sort((a, b) => b - a);
-  const filteredModalProjects = modalAipYear
+  const modalYearProjects = modalAipYear
     ? budgetItems.filter(item => String(item.aip_year) === modalAipYear)
     : budgetItems;
+  const modalDeptOptions = Array.from(new Set(modalYearProjects.map(item => item.department).filter(Boolean))).sort();
+  const filteredModalProjects = modalDepartment
+    ? modalYearProjects.filter(item => item.department === modalDepartment)
+    : modalYearProjects;
 
   useEffect(() => {
     if (selectedBudgetItemId) {
@@ -171,6 +176,7 @@ export const Expenditures: React.FC = () => {
     setModalFileCategory(EXP_DOC_CATEGORIES[0]);
     const defaultFy = yearFilter || (budgetItems[0]?.aip_year ? String(budgetItems[0].aip_year) : String(availableYears[0] || new Date().getFullYear()));
     setModalAipYear(defaultFy);
+    setModalDepartment(deptFilter || '');
     reset({
       budget_item_id: '',
       description: '',
@@ -191,6 +197,7 @@ export const Expenditures: React.FC = () => {
     setModalFileCategory(EXP_DOC_CATEGORIES[0]);
     const rowFy = row.aip_year || parseInt(row.date.slice(0, 4), 10);
     setModalAipYear(String(rowFy));
+    setModalDepartment(row.department || '');
     reset({
       budget_item_id: String(row.budget_item_id || ''),
       description: row.description,
@@ -572,7 +579,7 @@ export const Expenditures: React.FC = () => {
         size="lg"
       >
         <form onSubmit={handleSubmit(onFormSubmit)} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
                 AIP Fiscal Year
@@ -583,6 +590,7 @@ export const Expenditures: React.FC = () => {
                 onChange={(e) => {
                   const fy = e.target.value;
                   setModalAipYear(fy);
+                  setModalDepartment('');
                   setValue('budget_item_id', '');
                   if (fy) setValue('aip_year', parseInt(fy, 10));
                 }}
@@ -591,6 +599,26 @@ export const Expenditures: React.FC = () => {
                 <option value="">All AIP Fiscal Years</option>
                 {modalYearOptions.map(yr => (
                   <option key={yr} value={String(yr)}>FY {yr}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+                AIP Department
+              </label>
+              <select
+                value={modalDepartment}
+                disabled={editingExp !== null}
+                onChange={(e) => {
+                  setModalDepartment(e.target.value);
+                  setValue('budget_item_id', '');
+                  if (e.target.value) setValue('department', e.target.value);
+                }}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none disabled:bg-gray-100"
+              >
+                <option value="">All Departments{modalAipYear ? ` (FY ${modalAipYear})` : ''}</option>
+                {modalDeptOptions.map(d => (
+                  <option key={d} value={d}>{d}</option>
                 ))}
               </select>
             </div>
