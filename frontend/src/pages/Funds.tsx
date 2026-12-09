@@ -100,11 +100,14 @@ export const Funds: React.FC = () => {
     try {
       const [res, yrsRes] = await Promise.all([
         api.get('/funds'),
-        api.get('/dashboard/years').catch(() => ({ data: [] }))
+        api.get('/income/eligible-years').catch(() => ({ data: [] }))
       ]);
       setAllFunds(res.data);
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
+      } else {
+        const boxYears = Array.from(new Set((res.data || []).map((f: EnrichedFund) => Number(f.fiscal_year)).filter(Boolean))).sort((a: any, b: any) => b - a) as number[];
+        if (boxYears.length > 0) setAvailableYears(boxYears);
       }
     } catch (err) {
       console.error('Failed to fetch funds:', err);

@@ -7,7 +7,8 @@ const {
   round2,
   ensureZeroCashFundBucket,
   syncFundLedger,
-  computeAipFundingStatus
+  computeAipFundingStatus,
+  getApprovedAipYears
 } = require('../utils/accounting');
 
 // GET /api/funds/releases - list documented fund releases
@@ -95,8 +96,11 @@ router.post('/releases', authenticateToken, roleCheck(['captain', 'treasurer']),
 
 // GET /api/funds - list all funds with exact Cash vs Approved AIP vs Proposed AIP vs Obligated metrics
 router.get('/', authenticateToken, (req, res) => {
-  const { year } = req.query;
+  const { year, include_unapproved } = req.query;
   try {
+    const approvedYears = getApprovedAipYears();
+    const approvedYearSet = new Set(approvedYears);
+
     let query = 'SELECT f.*, u.full_name AS updated_by_name FROM fund_status f LEFT JOIN users u ON f.updated_by = u.id';
     const params = [];
     if (year) {
@@ -104,7 +108,10 @@ router.get('/', authenticateToken, (req, res) => {
       params.push(parseInt(year, 10));
     }
     query += ' ORDER BY f.fiscal_year DESC, f.id DESC';
-    const funds = db.prepare(query).all(...params);
+    let funds = db.prepare(query).all(...params);
+    if (String(include_unapproved || '').toLowerCase() !== 'true') {
+      funds = funds.filter(f => approvedYearSet.has(Number(f.fiscal_year)));
+    }
 
     const aipAggStmt = db.prepare(`
       SELECT

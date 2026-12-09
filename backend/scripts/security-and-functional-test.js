@@ -236,19 +236,21 @@ async function runTests() {
     pass('Malicious & spoofed file signatures rejected and quarantined; valid PNG accepted');
 
     // 11. Accounting, AIP workflow, Budget Revisions & Expenditure integrity
-    const incRes = await reqJson(baseUrl, 'POST', '/api/income', {
+    // Income must be rejected before an Approved AIP exists for FY 2024
+    const incBeforeApprove = await reqJson(baseUrl, 'POST', '/api/income', {
       token: treasToken,
       body: {
         source: 'National Tax Allotment (NTA)',
-        amount: 500000,
+        amount: 400000,
         date: '2024-02-01',
         category: 'National Tax Allotment (NTA)',
         fiscal_year: 2024,
-        reference_number: 'NTA-TEST-001',
-        description: 'NTA Q1 receipt'
+        reference_number: 'NTA-PRE-BLOCK',
+        description: 'Should be rejected without approved AIP'
       }
     });
-    assert.strictEqual(incRes.status, 201);
+    assert.strictEqual(incBeforeApprove.status, 400);
+    assert.ok(String(incBeforeApprove.data.message || '').includes('No approved AIP found for this fiscal year'));
 
     const projRes = await reqJson(baseUrl, 'POST', '/api/budget', {
       token: capToken2,
@@ -293,6 +295,46 @@ async function runTests() {
     const appAip = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'approve', remarks: 'Approved' } });
     assert.strictEqual(appAip.status, 200);
     assert.strictEqual(appAip.data.status, 'Approved');
+
+    // Eligible years & recording multiple NTA receipts into existing FY 2024 card (no duplicate FY cards)
+    const eligRes = await reqJson(baseUrl, 'GET', '/api/income/eligible-years', { token: treasToken });
+    assert.strictEqual(eligRes.status, 200);
+    assert.ok(eligRes.data.includes(2024) && !eligRes.data.includes(2026), 'Only approved AIP years must be eligible for income');
+
+    const incRes1 = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: treasToken,
+      body: {
+        source: 'National Tax Allotment (NTA)',
+        amount: 400000,
+        date: '2024-02-01',
+        category: 'National Tax Allotment (NTA)',
+        fiscal_year: 2024,
+        reference_number: 'NTA-TEST-001',
+        description: 'NTA Q1 receipt'
+      }
+    });
+    assert.strictEqual(incRes1.status, 201);
+
+    const incRes2 = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: treasToken,
+      body: {
+        source: 'National Tax Allotment (NTA)',
+        amount: 100000,
+        date: '2024-03-01',
+        category: 'National Tax Allotment (NTA)',
+        fiscal_year: 2024,
+        reference_number: 'NTA-TEST-002',
+        description: 'NTA Q1 supplemental receipt'
+      }
+    });
+    assert.strictEqual(incRes2.status, 201);
+
+    const fundsAfterIncome = await reqJson(baseUrl, 'GET', '/api/funds', { token: treasToken });
+    assert.strictEqual(fundsAfterIncome.status, 200);
+    assert.ok(fundsAfterIncome.data.every(f => Number(f.fiscal_year) === 2024), 'Fund Status must only display fiscal years with an approved AIP');
+    const gfRows2024 = fundsAfterIncome.data.filter(f => Number(f.fiscal_year) === 2024 && f.fund_name === 'General Fund');
+    assert.strictEqual(gfRows2024.length, 1, 'Multiple NTA receipts must not create duplicate General Fund cards');
+    assert.ok(Math.abs(gfRows2024[0].received_amount - 500000) < 0.01, 'Both NTA receipts must sum inside the existing FY 2024 General Fund card');
 
     // Approved AIP without fund_releases must report 'Pending Release'
     const subsPostApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });

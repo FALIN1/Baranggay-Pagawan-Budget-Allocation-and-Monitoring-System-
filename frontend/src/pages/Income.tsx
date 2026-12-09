@@ -77,6 +77,7 @@ export const Income: React.FC = () => {
   const [endDate, setEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [eligibleYears, setEligibleYears] = useState<number[]>([]);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -109,9 +110,12 @@ export const Income: React.FC = () => {
   const watchedCategory = watch('category');
   useEffect(() => {
     if (!editingRecord && watchedDate && /^\d{4}-\d{2}-\d{2}$/.test(watchedDate)) {
-      setValue('fiscal_year', parseInt(watchedDate.slice(0, 4), 10));
+      const yr = parseInt(watchedDate.slice(0, 4), 10);
+      if (eligibleYears.includes(yr)) {
+        setValue('fiscal_year', yr);
+      }
     }
-  }, [watchedDate, editingRecord, setValue]);
+  }, [watchedDate, editingRecord, eligibleYears, setValue]);
 
   useEffect(() => {
     if (watchedCategory === 'National Tax Allotment (NTA)') {
@@ -123,15 +127,19 @@ export const Income: React.FC = () => {
     setLoading(true);
     try {
       const summaryYear = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : new Date().getFullYear();
-      const [recordsRes, summaryRes, yrsRes] = await Promise.all([
+      const [recordsRes, summaryRes, yrsRes, eligibleRes] = await Promise.all([
         api.get(`/income?year=${yearFilter}&department=${deptFilter}&category=${encodeURIComponent(categoryFilter)}&startDate=${startDate}&endDate=${endDate}&search=${encodeURIComponent(searchQuery)}`),
         api.get(`/income/summary?year=${summaryYear}`),
-        api.get('/dashboard/years').catch(() => ({ data: [] }))
+        api.get('/dashboard/years').catch(() => ({ data: [] })),
+        api.get('/income/eligible-years').catch(() => ({ data: [] }))
       ]);
       setRecords(recordsRes.data);
       setSummary(summaryRes.data);
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
+      }
+      if (Array.isArray(eligibleRes.data)) {
+        setEligibleYears(eligibleRes.data);
       }
     } catch (err) {
       console.error('Error fetching income records:', err);
@@ -168,11 +176,14 @@ export const Income: React.FC = () => {
     setEditingRecord(null);
     setModalFiles([]);
     setModalFileCategory(INCOME_DOC_CATEGORIES[0]);
+    const defaultFy = yearFilter && eligibleYears.includes(parseInt(yearFilter, 10))
+      ? parseInt(yearFilter, 10)
+      : (eligibleYears[0] || ('' as any));
     reset({
       source: '',
       amount: 0,
       date: new Date().toISOString().slice(0, 10),
-      fiscal_year: yearFilter && /^\d{4}$/.test(yearFilter) ? parseInt(yearFilter, 10) : new Date().getFullYear(),
+      fiscal_year: defaultFy,
       category: 'National Tax Allotment (NTA)',
       funding_source: 'General Fund',
       department: '',
@@ -201,6 +212,11 @@ export const Income: React.FC = () => {
   };
 
   const onFormSubmit = async (data: any) => {
+    const selectedFy = Number(data.fiscal_year);
+    if (!selectedFy || !eligibleYears.includes(selectedFy)) {
+      alert('No approved AIP found for this fiscal year. Income records can only be recorded for fiscal years with an approved AIP.');
+      return;
+    }
     setSubmitting(true);
     try {
       const parsedAmt = parseMoneyInput(data.amount);
@@ -565,14 +581,31 @@ export const Income: React.FC = () => {
 
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">AIP Fiscal Year</label>
-              <input
-                type="number"
-                min={1900}
-                max={9999}
-                list="income-year-options"
-                {...register('fiscal_year', { required: 'AIP Fiscal Year is required', valueAsNumber: true })}
+              <select
+                {...register('fiscal_year', {
+                  required: 'No approved AIP found for this fiscal year. Income records can only be recorded for fiscal years with an approved AIP.',
+                  valueAsNumber: true
+                })}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm bg-white focus:outline-none"
-              />
+              >
+                {eligibleYears.length === 0 ? (
+                  <option value="">No approved AIP available</option>
+                ) : (
+                  <>
+                    <option value="">Select Approved AIP Fiscal Year...</option>
+                    {eligibleYears.map(yr => (
+                      <option key={yr} value={yr}>FY {yr} (Approved AIP)</option>
+                    ))}
+                  </>
+                )}
+              </select>
+              {eligibleYears.length === 0 ? (
+                <p className="text-red-600 text-[11px] mt-1 font-semibold">
+                  No approved AIP found for this fiscal year. Income records can only be recorded for fiscal years with an approved AIP.
+                </p>
+              ) : errors.fiscal_year ? (
+                <p className="text-red-500 text-[10px] mt-1 font-semibold">{String(errors.fiscal_year.message)}</p>
+              ) : null}
             </div>
 
             <div>

@@ -15,7 +15,9 @@ const {
   round2,
   resolveFundingSource,
   ensureZeroCashFundBucket,
-  syncFundLedger
+  syncFundLedger,
+  hasApprovedAipForYear,
+  getApprovedAipYears
 } = require('../utils/accounting');
 
 function parseValidDate(dateStr) {
@@ -23,6 +25,16 @@ function parseValidDate(dateStr) {
   const d = new Date(`${String(dateStr).trim()}T00:00:00Z`);
   return isNaN(d.getTime()) ? null : String(dateStr).trim();
 }
+
+// GET /api/income/eligible-years - only fiscal years with an Approved AIP
+router.get('/eligible-years', authenticateToken, (req, res) => {
+  try {
+    res.json(getApprovedAipYears());
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error retrieving eligible AIP fiscal years.' });
+  }
+});
 
 // GET /api/income - list income records with filters & supporting attachments
 router.get('/', authenticateToken, (req, res) => {
@@ -204,6 +216,12 @@ router.post(
       cleanupUploadedFiles(files);
       return res.status(400).json({ message: 'Valid income source, date, fiscal year, and category are required.' });
     }
+    if (!hasApprovedAipForYear(parsedYear)) {
+      cleanupUploadedFiles(files);
+      return res.status(400).json({
+        message: 'No approved AIP found for this fiscal year. Income records can only be recorded for fiscal years with an approved AIP.'
+      });
+    }
     if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
       cleanupUploadedFiles(files);
       return res.status(400).json({ message: 'Amount received must be greater than ₱0.00.' });
@@ -339,6 +357,12 @@ router.put(
       if (!nextSource || !nextDate || !nextCategory || isNaN(nextYear)) {
         cleanupUploadedFiles(files);
         return res.status(400).json({ message: 'Valid source, date, category, and fiscal year are required.' });
+      }
+      if (!hasApprovedAipForYear(nextYear)) {
+        cleanupUploadedFiles(files);
+        return res.status(400).json({
+          message: 'No approved AIP found for this fiscal year. Income records can only be recorded for fiscal years with an approved AIP.'
+        });
       }
       if (!Number.isFinite(nextAmt) || nextAmt <= 0) {
         cleanupUploadedFiles(files);

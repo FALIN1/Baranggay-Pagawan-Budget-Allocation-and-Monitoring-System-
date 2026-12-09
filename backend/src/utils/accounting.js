@@ -372,6 +372,39 @@ function normalizeProjectDbStatus(inputStatus) {
   return s;
 }
 
+function hasApprovedAipForYear(year) {
+  const yr = parseInt(year, 10);
+  if (!yr || Number.isNaN(yr)) return false;
+  const sub = db.prepare('SELECT status FROM aip_submissions WHERE aip_year = ?').get(yr);
+  if (sub) {
+    return sub.status === 'Approved';
+  }
+  const approvedItem = db.prepare(`
+    SELECT 1 FROM budget_items
+    WHERE aip_year = ? AND status != 'cancelled' AND approval_status = 'Approved'
+    LIMIT 1
+  `).get(yr);
+  return Boolean(approvedItem);
+}
+
+function getApprovedAipYears() {
+  const rows = db.prepare(`
+    SELECT DISTINCT yr FROM (
+      SELECT aip_year AS yr FROM aip_submissions WHERE status = 'Approved'
+      UNION
+      SELECT b.aip_year AS yr
+      FROM budget_items b
+      LEFT JOIN aip_submissions s ON s.aip_year = b.aip_year
+      WHERE b.aip_year IS NOT NULL
+        AND b.status != 'cancelled'
+        AND b.approval_status = 'Approved'
+        AND s.id IS NULL
+    )
+    ORDER BY yr DESC
+  `).all();
+  return rows.map(r => Number(r.yr)).filter(n => Number.isFinite(n));
+}
+
 module.exports = {
   round2,
   parseMoneyAmount,
@@ -382,6 +415,8 @@ module.exports = {
   syncBudgetItemUtilization,
   getFiscalYearFinancialSummary,
   computeAipFundingStatus,
+  hasApprovedAipForYear,
+  getApprovedAipYears,
   formatImplementationStatus,
   normalizeProjectDbStatus
 };
