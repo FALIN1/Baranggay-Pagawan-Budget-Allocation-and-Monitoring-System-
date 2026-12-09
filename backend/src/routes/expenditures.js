@@ -631,6 +631,10 @@ router.post('/:id/reverse', authenticateToken, roleCheck(['captain']), (req, res
       }
       if (fund) {
         syncFundLedger(fund.id, req.user.id);
+        const gf = findFundRow('General Fund', expYear);
+        if (gf && gf.id !== fund.id) {
+          syncFundLedger(gf.id, req.user.id);
+        }
       }
     })();
 

@@ -127,3 +127,29 @@ export const getImplementationBadgeVariant = (status: string | undefined | null)
   if (label === 'Completed') return 'green';
   return 'blue';
 };
+
+/**
+ * Parses a money string that may optionally contain commas and decimal centavos (e.g. "24,000.50" or "24000.50").
+ */
+export const parseMoneyInput = (val: unknown): number => {
+  if (typeof val === 'number') return val;
+  const raw = String(val ?? '').trim();
+  if (!/^[\d,]+(\.\d*)?$/.test(raw) || raw === '.') return NaN;
+  const cleaned = raw.replace(/,/g, '');
+  const num = parseFloat(cleaned);
+  return Number.isFinite(num) ? num : NaN;
+};
+
+export const validateMoneyInput = (val: unknown, allowZero = false): true | string => {
+  const raw = String(val ?? '').trim();
+  if (!raw) return 'Amount is required';
+  if (!/^[\d,]+(\.\d{1,2})?$/.test(raw)) {
+    return 'Enter a valid amount (digits, optional commas, and up to 2 decimal places)';
+  }
+  const num = parseMoneyInput(raw);
+  if (!Number.isFinite(num)) return 'Enter a valid amount';
+  if (allowZero ? num < 0 : num <= 0) {
+    return allowZero ? 'Amount cannot be negative' : 'Amount must be greater than 0';
+  }
+  return true;
+};

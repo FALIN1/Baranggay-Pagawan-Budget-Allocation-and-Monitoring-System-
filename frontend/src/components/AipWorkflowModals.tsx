@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import api from '../api';
 import { AipSubmission, AipBudgetRevision } from '../utils/financeTypes';
 import { BudgetItemWithSDGs } from '../utils/sdgs';
-import { formatCurrency, formatDate } from '../utils/formatters';
+import { formatCurrency, formatDate, parseMoneyInput } from '../utils/formatters';
 import Modal from './Modal';
 import Badge from './Badge';
 import AttachmentPanel from './AttachmentPanel';
@@ -396,7 +396,7 @@ export const BudgetRevisionsModal: React.FC<BudgetRevisionsModalProps> = ({
   const chosenProject = projects.find(p => String(p.id) === selectedProjectId) || null;
   const origAmt = Number((chosenProject as any)?.original_allocated_amount ?? chosenProject?.allocated_amount ?? 0);
   const currAmt = Number(chosenProject?.allocated_amount ?? 0);
-  const parsedReq = parseFloat(requestedAmount);
+  const parsedReq = parseMoneyInput(requestedAmount);
   const diffAmt = chosenProject && !isNaN(parsedReq) ? parsedReq - currAmt : 0;
 
   const handleCreateRevision = async (submitNow: boolean) => {
@@ -522,11 +522,11 @@ export const BudgetRevisionsModal: React.FC<BudgetRevisionsModalProps> = ({
                 <div>
                   <span className="text-[10px] font-bold uppercase text-gray-400 block">Requested Revised Amount</span>
                   <input
-                    type="number"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     value={requestedAmount}
                     onChange={(e) => setRequestedAmount(e.target.value)}
-                    placeholder="Ex. 550000"
+                    placeholder="Ex. 550,000.00"
                     className="mt-0.5 w-full px-2.5 py-1 border border-gray-300 rounded text-xs bg-white font-bold"
                   />
                 </div>

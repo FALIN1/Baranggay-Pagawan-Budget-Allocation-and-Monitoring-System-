@@ -5,6 +5,13 @@ function round2(n) {
   return Object.is(r, -0) ? 0 : r;
 }
 
+function parseMoneyAmount(val) {
+  if (typeof val === 'number') return round2(val);
+  const raw = String(val ?? '').replace(/,/g, '').trim();
+  const num = parseFloat(raw);
+  return Number.isFinite(num) ? round2(num) : NaN;
+}
+
 /**
  * Resolves the target fund account name for an income category or explicit funding source.
  */
@@ -392,6 +399,7 @@ function normalizeProjectDbStatus(inputStatus) {
 
 module.exports = {
   round2,
+  parseMoneyAmount,
   resolveFundingSource,
   findFundRow,
   ensureZeroCashFundBucket,

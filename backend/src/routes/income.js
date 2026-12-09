@@ -194,7 +194,7 @@ router.post(
 
     const cleanSource = source ? String(source).trim() : '';
     const cleanDate = parseValidDate(date);
-    const parsedAmt = round2(parseFloat(amount));
+    const parsedAmt = round2(parseFloat(String(amount ?? '').replace(/,/g, '')));
     const parsedYear = parseInt(fiscal_year, 10) || (cleanDate ? parseInt(cleanDate.slice(0, 4), 10) : NaN);
     const cleanCategory = category ? String(category).trim() : '';
     const cleanDept = department ? String(department).trim() : 'General Administration';

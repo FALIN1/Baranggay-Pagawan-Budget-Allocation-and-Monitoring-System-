@@ -37,7 +37,7 @@ router.get('/releases', authenticateToken, (req, res) => {
 router.post('/releases', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
   const { funding_source, fiscal_year, amount, release_date, reference_number, remarks } = req.body;
   const yr = parseInt(fiscal_year, 10);
-  const amt = round2(parseFloat(amount));
+  const amt = round2(parseFloat(String(amount ?? '').replace(/,/g, '')));
   const cleanSource = funding_source ? String(funding_source).trim() : '';
 
   if (!cleanSource || !yr || !release_date || !Number.isFinite(amt) || amt <= 0) {

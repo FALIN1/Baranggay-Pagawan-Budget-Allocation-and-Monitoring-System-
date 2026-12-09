@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
-import { formatCurrency, formatDate } from '../utils/formatters';
+import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import {
@@ -175,10 +175,14 @@ export const Funds: React.FC = () => {
 
   const onFormSubmit = async (data: any) => {
     try {
+      const payload = {
+        ...data,
+        total_amount: parseMoneyInput(data.total_amount)
+      };
       if (editingFund) {
-        await api.put(`/funds/${editingFund.id}`, data);
+        await api.put(`/funds/${editingFund.id}`, payload);
       } else {
-        await api.post('/funds', data);
+        await api.post('/funds', payload);
       }
       if (data.fiscal_year) {
         setSelectedYear(String(data.fiscal_year));
@@ -204,11 +208,16 @@ export const Funds: React.FC = () => {
 
   const handleReleaseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const parsedReleaseAmt = parseMoneyInput(releaseForm.amount);
+    if (!Number.isFinite(parsedReleaseAmt) || parsedReleaseAmt <= 0) {
+      alert('Please enter a valid positive release amount (commas and decimal centavos allowed).');
+      return;
+    }
     setReleaseBusy(true);
     try {
       await api.post('/funds/releases', {
         ...releaseForm,
-        amount: parseFloat(releaseForm.amount)
+        amount: parsedReleaseAmt
       });
       setIsReleaseModalOpen(false);
       setReleaseForm({
@@ -569,10 +578,13 @@ export const Funds: React.FC = () => {
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Opening Cash Balance (₱)</label>
               <input
-                type="number"
-                step="0.01"
-                {...register('total_amount', { required: 'Opening balance is required', valueAsNumber: true })}
-                placeholder="0.00"
+                type="text"
+                inputMode="decimal"
+                {...register('total_amount', {
+                  required: 'Opening balance is required',
+                  validate: v => validateMoneyInput(v, true)
+                })}
+                placeholder="Ex. 100,000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.total_amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.total_amount.message}</p>}
@@ -648,12 +660,12 @@ export const Funds: React.FC = () => {
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">Released Amount (₱)</label>
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 required
                 value={releaseForm.amount}
                 onChange={(e) => setReleaseForm(f => ({ ...f, amount: e.target.value }))}
-                placeholder="100000.00"
+                placeholder="Ex. 100,000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
               />
             </div>

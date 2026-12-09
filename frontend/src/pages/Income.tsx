@@ -4,7 +4,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { IncomeRecord } from '../types';
 import { TransactionAttachment } from '../utils/financeTypes';
-import { formatCurrency, formatDate } from '../utils/formatters';
+import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import AttachmentPanel from '../components/AttachmentPanel';
@@ -196,9 +196,10 @@ export const Income: React.FC = () => {
   const onFormSubmit = async (data: any) => {
     setSubmitting(true);
     try {
+      const parsedAmt = parseMoneyInput(data.amount);
       const formData = new FormData();
       formData.append('source', data.source);
-      formData.append('amount', String(data.amount));
+      formData.append('amount', String(Number.isFinite(parsedAmt) ? parsedAmt : data.amount));
       formData.append('date', data.date);
       formData.append('fiscal_year', String(data.fiscal_year));
       formData.append('category', data.category);
@@ -525,14 +526,13 @@ export const Income: React.FC = () => {
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Amount Received (₱)</label>
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 {...register('amount', {
                   required: 'Amount is required',
-                  valueAsNumber: true,
-                  validate: v => (v > 0 ? true : 'Amount must be greater than 0')
+                  validate: v => validateMoneyInput(v)
                 })}
-                placeholder="25000.00"
+                placeholder="Ex. 25,000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.amount.message}</p>}

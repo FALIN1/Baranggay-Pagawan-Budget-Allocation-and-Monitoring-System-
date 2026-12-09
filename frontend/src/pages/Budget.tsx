@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
+import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import {
   parseOfficialAIPFile,
   ParsedAIPItem
@@ -370,7 +370,7 @@ export const Budget: React.FC = () => {
         setBulkError(`Project #${i + 1}: Project title is required.`);
         return;
       }
-      const amt = parseFloat(r.allocated_amount);
+      const amt = parseMoneyInput(r.allocated_amount);
       if (isNaN(amt) || amt <= 0) {
         setBulkError(`Project #${i + 1} (${r.title}): Please enter a valid allocated amount greater than 0.`);
         return;
@@ -385,7 +385,7 @@ export const Budget: React.FC = () => {
           title: r.title.trim(),
           department: r.department,
           category: r.category,
-          allocated_amount: parseFloat(r.allocated_amount),
+          allocated_amount: parseMoneyInput(r.allocated_amount),
           funding_source: r.funding_source.trim() || 'General Fund',
           description: r.description.trim(),
           // All checklist items start unchecked (checked: false)
@@ -422,11 +422,13 @@ export const Budget: React.FC = () => {
     const editedId = editingItem.id;
 
     try {
-      const res = await api.put(`/budget/${editedId}`, {
+      const payload = {
         ...data,
+        allocated_amount: parseMoneyInput(data.allocated_amount),
         required_documents: editReqDocs,
         sdg_ids: editSdgIds
-      });
+      };
+      const res = await api.put(`/budget/${editedId}`, payload);
 
       const updatedItem: BudgetItemWithSDGs | null = res.data?.item || null;
       if (updatedItem) {
@@ -634,7 +636,7 @@ export const Budget: React.FC = () => {
   }, { allocated: 0, totalProjects: 0, prioritized: 0 });
 
   const bulkTotal = bulkRows.reduce((sum, r) => {
-    const val = parseFloat(r.allocated_amount);
+    const val = parseMoneyInput(r.allocated_amount);
     return sum + (isNaN(val) ? 0 : val);
   }, 0);
 
@@ -1129,9 +1131,8 @@ export const Budget: React.FC = () => {
                     </td>
                     <td className="py-2 px-1.5">
                       <input
-                        type="number"
-                        step="0.01"
-                        min="0"
+                        type="text"
+                        inputMode="decimal"
                         value={row.allocated_amount}
                         onChange={(e) => updateBulkRow(row.localId, { allocated_amount: e.target.value })}
                         placeholder="0.00"
@@ -1579,10 +1580,14 @@ export const Budget: React.FC = () => {
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Allocated Budget (₱)</label>
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 disabled={(editingItem as any)?.approval_status === 'Approved'}
-                {...register('allocated_amount', { required: 'Allocated amount is required', valueAsNumber: true })}
+                {...register('allocated_amount', {
+                  required: 'Allocated amount is required',
+                  validate: v => validateMoneyInput(v)
+                })}
+                placeholder="Ex. 100,000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none focus:ring-1 focus:ring-brand-primary disabled:bg-gray-100"
               />
               {errors.allocated_amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.allocated_amount.message}</p>}
