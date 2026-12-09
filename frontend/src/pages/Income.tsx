@@ -123,23 +123,51 @@ export const Income: React.FC = () => {
     }
   }, [watchedCategory, setValue]);
 
+  const loadEligibleYears = async (): Promise<number[]> => {
+    try {
+      const res = await api.get('/income/eligible-years');
+      if (Array.isArray(res.data) && res.data.length > 0) {
+        const yrs = Array.from(new Set(res.data.map((y: any) => Number(y)).filter((n: number) => Number.isFinite(n) && n > 0))).sort((a, b) => b - a);
+        setEligibleYears(yrs);
+        return yrs;
+      }
+    } catch {
+      // Fallback to aip-submissions check below
+    }
+    try {
+      const subRes = await api.get('/budget/aip-submissions');
+      const yrs = Array.from(
+        new Set(
+          (Array.isArray(subRes.data) ? subRes.data : [])
+            .filter((s: any) => String(s?.status || '').trim().toLowerCase() === 'approved')
+            .map((s: any) => Number(s.aip_year))
+            .filter((n: number) => Number.isFinite(n) && n > 0)
+        )
+      ).sort((a, b) => b - a);
+      setEligibleYears(yrs);
+      return yrs;
+    } catch {
+      return eligibleYears;
+    }
+  };
+
   const fetchData = async () => {
     setLoading(true);
     try {
       const summaryYear = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : new Date().getFullYear();
-      const [recordsRes, summaryRes, yrsRes, eligibleRes] = await Promise.all([
+      const [recordsRes, summaryRes, yrsRes, eligYrs] = await Promise.all([
         api.get(`/income?year=${yearFilter}&department=${deptFilter}&category=${encodeURIComponent(categoryFilter)}&startDate=${startDate}&endDate=${endDate}&search=${encodeURIComponent(searchQuery)}`),
         api.get(`/income/summary?year=${summaryYear}`),
         api.get('/dashboard/years').catch(() => ({ data: [] })),
-        api.get('/income/eligible-years').catch(() => ({ data: [] }))
+        loadEligibleYears()
       ]);
       setRecords(recordsRes.data);
       setSummary(summaryRes.data);
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
       }
-      if (Array.isArray(eligibleRes.data)) {
-        setEligibleYears(eligibleRes.data);
+      if (Array.isArray(eligYrs)) {
+        setEligibleYears(eligYrs);
       }
     } catch (err) {
       console.error('Error fetching income records:', err);
@@ -172,13 +200,15 @@ export const Income: React.FC = () => {
     }
   };
 
-  const handleAddClick = () => {
+  const handleAddClick = async () => {
     setEditingRecord(null);
     setModalFiles([]);
     setModalFileCategory(INCOME_DOC_CATEGORIES[0]);
-    const defaultFy = yearFilter && eligibleYears.includes(parseInt(yearFilter, 10))
+    const latestYrs = await loadEligibleYears();
+    const yrs = latestYrs.length > 0 ? latestYrs : eligibleYears;
+    const defaultFy = yearFilter && yrs.includes(parseInt(yearFilter, 10))
       ? parseInt(yearFilter, 10)
-      : (eligibleYears[0] || ('' as any));
+      : (yrs[0] || ('' as any));
     reset({
       source: '',
       amount: 0,
@@ -193,10 +223,11 @@ export const Income: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleEditClick = (record: HydratedIncomeRecord) => {
+  const handleEditClick = async (record: HydratedIncomeRecord) => {
     setEditingRecord(record);
     setModalFiles([]);
     setModalFileCategory(INCOME_DOC_CATEGORIES[0]);
+    await loadEligibleYears();
     reset({
       source: record.source,
       amount: record.amount,

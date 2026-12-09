@@ -375,13 +375,13 @@ function normalizeProjectDbStatus(inputStatus) {
 function hasApprovedAipForYear(year) {
   const yr = parseInt(year, 10);
   if (!yr || Number.isNaN(yr)) return false;
-  const sub = db.prepare('SELECT status FROM aip_submissions WHERE aip_year = ?').get(yr);
+  const sub = db.prepare('SELECT status FROM aip_submissions WHERE CAST(aip_year AS INTEGER) = ?').get(yr);
   if (sub) {
-    return sub.status === 'Approved';
+    return String(sub.status || '').trim().toLowerCase() === 'approved';
   }
   const approvedItem = db.prepare(`
     SELECT 1 FROM budget_items
-    WHERE aip_year = ? AND status != 'cancelled' AND approval_status = 'Approved'
+    WHERE CAST(aip_year AS INTEGER) = ? AND status != 'cancelled' AND LOWER(TRIM(COALESCE(approval_status, ''))) = 'approved'
     LIMIT 1
   `).get(yr);
   return Boolean(approvedItem);
@@ -389,20 +389,21 @@ function hasApprovedAipForYear(year) {
 
 function getApprovedAipYears() {
   const rows = db.prepare(`
-    SELECT DISTINCT yr FROM (
-      SELECT aip_year AS yr FROM aip_submissions WHERE status = 'Approved'
+    SELECT DISTINCT CAST(yr AS INTEGER) AS yr FROM (
+      SELECT aip_year AS yr FROM aip_submissions WHERE LOWER(TRIM(COALESCE(status, ''))) = 'approved'
       UNION
       SELECT b.aip_year AS yr
       FROM budget_items b
-      LEFT JOIN aip_submissions s ON s.aip_year = b.aip_year
+      LEFT JOIN aip_submissions s ON CAST(s.aip_year AS INTEGER) = CAST(b.aip_year AS INTEGER)
       WHERE b.aip_year IS NOT NULL
         AND b.status != 'cancelled'
-        AND b.approval_status = 'Approved'
+        AND LOWER(TRIM(COALESCE(b.approval_status, ''))) = 'approved'
         AND s.id IS NULL
     )
+    WHERE yr IS NOT NULL
     ORDER BY yr DESC
   `).all();
-  return rows.map(r => Number(r.yr)).filter(n => Number.isFinite(n));
+  return Array.from(new Set(rows.map(r => Number(r.yr)).filter(n => Number.isFinite(n) && n > 0))).sort((a, b) => b - a);
 }
 
 module.exports = {
