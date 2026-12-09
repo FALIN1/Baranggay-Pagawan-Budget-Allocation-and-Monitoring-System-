@@ -414,10 +414,8 @@ export const Funds: React.FC = () => {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {visibleFunds.map((fund) => {
-                const utilization = fund.total_amount > 0 ? (fund.used_amount / fund.total_amount) * 100 : 0;
                 const aipAllocated = Math.round((fund.aip_allocated ?? 0) * 100) / 100;
-                const rawUnallocated = Math.round(((fund.unallocated_balance ?? (fund.total_amount - aipAllocated))) * 100) / 100;
-                const unallocated = Math.abs(rawUnallocated) < 0.005 ? 0 : rawUnallocated;
+                const utilization = (fund as any).cash_utilization ?? (aipAllocated > 0 ? Math.round(((Number(fund.used_amount || 0) / aipAllocated) * 100) * 100) / 100 : 0);
 
                 return (
                   <div
@@ -496,12 +494,6 @@ export const Funds: React.FC = () => {
                             {formatCurrency((fund as any).remaining_allocation ?? (aipAllocated - Number(fund.used_amount || 0)))}
                           </span>
                         </div>
-                        <div className="flex justify-between text-xs items-center">
-                          <span className="text-gray-600 font-bold uppercase">Cash vs AIP Variance</span>
-                          <span className={`font-extrabold ${unallocated < 0 ? 'text-amber-700' : 'text-emerald-700'}`}>
-                            {formatCurrency(unallocated)}
-                          </span>
-                        </div>
                         {(fund as any).funding_status && (
                           <div className="flex justify-between text-xs items-center pt-1">
                             <span className="text-gray-600 font-bold uppercase">Funding Status</span>
@@ -518,12 +510,12 @@ export const Funds: React.FC = () => {
                     <div className="space-y-1.5 pt-3 border-t border-gray-100">
                       <div className="flex justify-between text-[11px] font-bold">
                         <span className="text-gray-500 uppercase tracking-wide">Cash Utilization</span>
-                        <span className={getTextColor(utilization)}>{utilization.toFixed(1)}%</span>
+                        <span className={getTextColor(utilization)}>{utilization.toFixed(2)}%</span>
                       </div>
                       <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all duration-500 ${getProgressColor(utilization)}`}
-                          style={{ width: `${Math.min(100, utilization)}%` }}
+                          style={{ width: `${Math.min(100, Math.max(0, utilization))}%` }}
                         />
                       </div>
                       <p className="text-[10px] text-gray-400 text-right mt-1 font-semibold">

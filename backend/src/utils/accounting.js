@@ -345,15 +345,58 @@ function computeAipFundingStatus(fiscalYear, aipApprovalStatus, fundingSource = 
   if (!yr) return 'Pending Release';
   if (fundingSource && String(fundingSource).trim()) {
     const src = String(fundingSource).trim();
-    const row = db.prepare(`
+    const relRow = db.prepare(`
       SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
       FROM fund_releases
       WHERE fiscal_year = ? AND LOWER(TRIM(funding_source)) = LOWER(?) AND amount > 0
     `).get(yr, src);
-    return (row && Number(row.cnt) > 0 && Number(row.total) > 0) ? 'Released' : 'Pending Release';
+    if (relRow && Number(relRow.cnt) > 0 && Number(relRow.total) > 0) {
+      return 'Released';
+    }
+
+    const incRow = db.prepare(`
+      SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
+      FROM income_records
+      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+        AND COALESCE(is_reversed, 0) = 0
+        AND amount > 0
+        AND (
+          LOWER(TRIM(COALESCE(funding_source, ''))) = LOWER(?)
+          OR LOWER(TRIM(COALESCE(category, ''))) = LOWER(?)
+        )
+    `).get(yr, src, src);
+    if (incRow && Number(incRow.cnt) > 0 && Number(incRow.total) > 0) {
+      return 'Released';
+    }
+
+    // Fiscal-year-wide NTA receipts serve as documented funding for that fiscal year's AIP Ledger Accounts
+    const ntaRow = db.prepare(`
+      SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
+      FROM income_records
+      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+        AND COALESCE(is_reversed, 0) = 0
+        AND amount > 0
+        AND (
+          LOWER(TRIM(COALESCE(category, ''))) LIKE '%national tax allotment%'
+          OR LOWER(TRIM(COALESCE(category, ''))) = 'nta'
+          OR LOWER(TRIM(COALESCE(funding_source, ''))) = 'general fund'
+        )
+    `).get(yr);
+    return (ntaRow && Number(ntaRow.cnt) > 0 && Number(ntaRow.total) > 0) ? 'Released' : 'Pending Release';
   }
-  const yrRow = db.prepare('SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total FROM fund_releases WHERE fiscal_year = ? AND amount > 0').get(yr);
-  return (yrRow && Number(yrRow.cnt) > 0 && Number(yrRow.total) > 0) ? 'Released' : 'Pending Release';
+
+  const yrRelRow = db.prepare('SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total FROM fund_releases WHERE fiscal_year = ? AND amount > 0').get(yr);
+  if (yrRelRow && Number(yrRelRow.cnt) > 0 && Number(yrRelRow.total) > 0) {
+    return 'Released';
+  }
+  const yrIncRow = db.prepare(`
+    SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
+    FROM income_records
+    WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
+      AND COALESCE(is_reversed, 0) = 0
+      AND amount > 0
+  `).get(yr);
+  return (yrIncRow && Number(yrIncRow.cnt) > 0 && Number(yrIncRow.total) > 0) ? 'Released' : 'Pending Release';
 }
 
 function formatImplementationStatus(dbStatus) {
@@ -410,6 +453,7 @@ module.exports = {
   round2,
   parseMoneyAmount,
   resolveFundingSource,
+  getFundAliases,
   findFundRow,
   ensureZeroCashFundBucket,
   syncFundLedger,

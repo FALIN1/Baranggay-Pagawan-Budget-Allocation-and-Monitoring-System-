@@ -296,6 +296,10 @@ async function runTests() {
     assert.strictEqual(appAip.status, 200);
     assert.strictEqual(appAip.data.status, 'Approved');
 
+    // Approved AIP without income or fund_releases must report 'Pending Release'
+    const subsPostApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
+    assert.strictEqual(subsPostApprove.data[0].funding_status, 'Pending Release');
+
     // Eligible years & recording multiple NTA receipts into existing FY 2024 card (no duplicate FY cards)
     const eligRes = await reqJson(baseUrl, 'GET', '/api/income/eligible-years', { token: treasToken });
     assert.strictEqual(eligRes.status, 200);
@@ -335,10 +339,11 @@ async function runTests() {
     const gfRows2024 = fundsAfterIncome.data.filter(f => Number(f.fiscal_year) === 2024 && f.fund_name === 'General Fund');
     assert.strictEqual(gfRows2024.length, 1, 'Multiple NTA receipts must not create duplicate General Fund cards');
     assert.ok(Math.abs(gfRows2024[0].received_amount - 500000) < 0.01, 'Both NTA receipts must sum inside the existing FY 2024 General Fund card');
+    assert.strictEqual(gfRows2024[0].funding_status, 'Released', 'General Fund card must show Released once valid NTA income is recorded');
 
-    // Approved AIP without fund_releases must report 'Pending Release'
-    const subsPostApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
-    assert.strictEqual(subsPostApprove.data[0].funding_status, 'Pending Release');
+    // Approved AIP with valid NTA income must report 'Released' without requiring manual fund_releases
+    const subsPostIncome = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
+    assert.strictEqual(subsPostIncome.data[0].funding_status, 'Released');
 
     // Recording a valid fund release flips Funding Status to 'Released'
     const relRes = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
@@ -447,11 +452,13 @@ async function runTests() {
     const gfRow = funds2024.data.find(f => f.fund_name === 'General Fund');
     const skRow = funds2024.data.find(f => f.fund_name === 'SK Fund 10%');
     assert.ok(gfRow && Math.abs(gfRow.used_amount - 30000) < 0.01, 'General Fund must only reflect General Fund disbursements (not SK)');
+    assert.ok(gfRow && Math.abs(gfRow.cash_utilization - 25) < 0.01, 'General Fund cash_utilization must equal 30000 / 120000 * 100 = 25%');
     assert.ok(skRow && Math.abs(skRow.used_amount - 24000.50) < 0.01, 'SK Fund 10% must reflect its own approved SK disbursement');
     assert.ok(skRow && Math.abs(skRow.remaining_allocation - 25999.50) < 0.01, 'SK Fund 10% remaining_allocation must equal AIP allocated minus SK used');
-    assert.strictEqual(skRow.funding_status, 'Pending Release', 'SK Fund 10% must remain Pending Release without a specific SK fund release');
+    assert.ok(skRow && Math.abs(skRow.cash_utilization - 48.00) < 0.02, 'SK Fund 10% cash_utilization must equal 24000.50 / 50000 * 100 = 48.00%');
+    assert.strictEqual(skRow.funding_status, 'Released', 'FY 2024 Ledger Account must show Released when valid FY 2024 NTA income is recorded');
 
-    // Record SK Fund 10% release -> transitions SK Fund 10% Funding Status to Released
+    // Record SK Fund 10% release -> stays Released
     const skRelRes = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
       token: treasToken,
       body: {
@@ -467,7 +474,7 @@ async function runTests() {
     const skRowRel = funds2024AfterRel.data.find(f => f.fund_name === 'SK Fund 10%');
     assert.strictEqual(skRowRel.funding_status, 'Released', 'SK Fund 10% must be Released after valid SK fund release');
 
-    // Reverse SK expenditure -> restores SK Fund 10% balance cleanly
+    // Reverse SK expenditure -> restores SK Fund 10% balance and resets cash_utilization cleanly
     const skRevRes = await reqJson(baseUrl, 'POST', `/api/expenditures/${skExpNoRef.data.id}/reverse`, {
       token: capToken2,
       body: { reason: 'Test reversal restores ledger account balance' }
@@ -477,6 +484,7 @@ async function runTests() {
     const skRowRev = funds2024AfterRev.data.find(f => f.fund_name === 'SK Fund 10%');
     assert.ok(skRowRev && Math.abs(skRowRev.used_amount - 0) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% used_amount to 0');
     assert.ok(skRowRev && Math.abs(skRowRev.remaining_allocation - 50000) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% remaining_allocation');
+    assert.ok(skRowRev && Math.abs(skRowRev.cash_utilization - 0) < 0.01, 'Reversing SK disbursement must recalculate cash_utilization to 0');
 
     // Verify AIP Fiscal Year -> Department -> Project -> Ledger Account linkage & Dashboard department filter isolation
     const aipCtxRes = await reqJson(baseUrl, 'GET', '/api/dashboard/aip-context?year=2024', { token: capToken2 });

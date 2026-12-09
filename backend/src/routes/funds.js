@@ -5,6 +5,7 @@ const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const {
   round2,
+  getFundAliases,
   ensureZeroCashFundBucket,
   syncFundLedger,
   computeAipFundingStatus,
@@ -119,20 +120,20 @@ router.get('/', authenticateToken, (req, res) => {
       funds = funds.filter(f => approvedYearSet.has(Number(f.fiscal_year)));
     }
 
-    const aipAggStmt = db.prepare(`
-      SELECT
-        COALESCE(SUM(allocated_amount), 0) AS proposed_aip_allocated,
-        COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS approved_aip_allocated,
-        COUNT(id) AS aip_project_count
-      FROM budget_items
-      WHERE aip_year = ?
-        AND status != 'cancelled'
-        AND (LOWER(funding_source) = LOWER(?) OR LOWER(funding_source) = LOWER(?))
-    `);
-
     const enrichedFunds = funds.map(fund => {
       const synced = syncFundLedger(fund.id) || fund;
-      const agg = aipAggStmt.get(fund.fiscal_year, fund.fund_name, fund.funding_type || fund.fund_name);
+      const aliasList = getFundAliases(fund);
+      const placeholders = aliasList.map(() => '?').join(',');
+      const agg = db.prepare(`
+        SELECT
+          COALESCE(SUM(allocated_amount), 0) AS proposed_aip_allocated,
+          COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS approved_aip_allocated,
+          COUNT(id) AS aip_project_count
+        FROM budget_items
+        WHERE aip_year = ?
+          AND status != 'cancelled'
+          AND LOWER(TRIM(COALESCE(funding_source, ''))) IN (${placeholders})
+      `).get(fund.fiscal_year, ...aliasList);
 
       const proposedAipAllocated = round2(agg ? agg.proposed_aip_allocated : 0);
       const approvedAipAllocated = round2(agg ? agg.approved_aip_allocated : 0);
@@ -140,6 +141,7 @@ router.get('/', authenticateToken, (req, res) => {
       const aipProjectCount = agg ? Number(agg.aip_project_count) : 0;
       const totalAmt = round2(synced.total_amount);
       const remainingAllocation = round2(aipAllocated - round2(synced.used_amount));
+      const cashUtilization = aipAllocated > 0 ? round2((round2(synced.used_amount) / aipAllocated) * 100) : 0;
       const unallocatedBalance = round2(totalAmt - approvedAipAllocated);
       const unfundedAipGap = round2(Math.max(0, approvedAipAllocated - totalAmt));
       const aipSub = db.prepare('SELECT status FROM aip_submissions WHERE aip_year = ?').get(fund.fiscal_year);
@@ -160,6 +162,7 @@ router.get('/', authenticateToken, (req, res) => {
         approved_aip_allocated: approvedAipAllocated,
         aip_allocated: aipAllocated,
         remaining_allocation: remainingAllocation,
+        cash_utilization: cashUtilization,
         aip_project_count: aipProjectCount,
         unallocated_balance: unallocatedBalance,
         unfunded_aip_gap: unfundedAipGap,
