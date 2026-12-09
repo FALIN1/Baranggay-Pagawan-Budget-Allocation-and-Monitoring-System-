@@ -384,7 +384,7 @@ async function runTests() {
       body: {
         budget_item_id: skProjId,
         description: 'SK expenses without ref',
-        amount: 400,
+        amount: '24,000.50',
         date: '2024-12-31',
         department: 'Sangguniang Kabataan (SK)',
         payee: 'SK Council',

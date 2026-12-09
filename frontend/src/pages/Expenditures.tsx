@@ -198,10 +198,11 @@ export const Expenditures: React.FC = () => {
   const onFormSubmit = async (data: any) => {
     setSubmitting(true);
     try {
+      const parsedAmt = parseFloat(String(data.amount || '').replace(/,/g, ''));
       const formData = new FormData();
       formData.append('budget_item_id', String(data.budget_item_id));
       formData.append('description', data.description);
-      formData.append('amount', String(data.amount));
+      formData.append('amount', String(Number.isFinite(parsedAmt) ? parsedAmt : data.amount));
       formData.append('date', data.date);
       formData.append('department', data.department);
       formData.append('expense_category', data.expense_category);
@@ -645,14 +646,20 @@ export const Expenditures: React.FC = () => {
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Amount Spent (₱)</label>
               <input
-                type="number"
-                step="0.01"
+                type="text"
+                inputMode="decimal"
                 {...register('amount', {
                   required: 'Disbursement amount is required',
-                  valueAsNumber: true,
-                  validate: v => (v > 0 ? true : 'Amount must be greater than 0')
+                  validate: (v) => {
+                    const raw = String(v || '').trim();
+                    if (!/^[\d,]+(\.\d+)?$/.test(raw)) {
+                      return 'Enter a valid amount using numbers, commas, or a decimal point (e.g. 24,000.00)';
+                    }
+                    const num = parseFloat(raw.replace(/,/g, ''));
+                    return Number.isFinite(num) && num > 0 ? true : 'Amount must be greater than 0';
+                  }
                 })}
-                placeholder="10000.00"
+                placeholder="Ex. 24,000.00"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
               {errors.amount && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.amount.message}</p>}

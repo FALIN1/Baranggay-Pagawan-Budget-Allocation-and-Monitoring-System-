@@ -215,7 +215,7 @@ router.post(
     } = req.body;
 
     const cleanDate = parseValidDate(date);
-    const parsedAmt = round2(parseFloat(amount));
+    const parsedAmt = round2(parseFloat(String(amount || '').replace(/,/g, '')));
     const cleanDesc = description ? String(description).trim() : '';
     const cleanPayee = payee ? String(payee).trim() : '';
     const cleanVoucher = voucher_number ? String(voucher_number).trim() : '';
@@ -277,19 +277,13 @@ router.post(
         });
       }
 
-      // Verify actual received/released cash balance (check specific fund bucket or overall FY unobligated cash from NTA/General Fund)
+      // Ensure fund bucket exists; pending disbursement requests do not deduct cash until Barangay Captain approval
       const { fund } = ensureZeroCashFundBucket(resolvedFundSource, resolvedYear, req.user.id);
       const syncedFund = syncFundLedger(fund.id);
       const effectiveFundCash = round2(syncedFund.available_amount - syncedFund.pending_obligated);
       const fySummary = getFiscalYearFinancialSummary(resolvedYear);
       const overallFyCash = round2(fySummary.unobligatedFundBalance);
-
-      if (parsedAmt > effectiveFundCash && parsedAmt > overallFyCash) {
-        cleanupUploadedFiles(files);
-        return res.status(400).json({
-          message: `Insufficient actual available funds in "${fund.fund_name}" (FY ${resolvedYear}). Unobligated fund cash is ₱${Math.max(0, effectiveFundCash).toLocaleString()} and overall FY unobligated cash is ₱${Math.max(0, overallFyCash).toLocaleString()} (record received income or fund release first).`
-        });
-      }
+      const cashReadyForApproval = parsedAmt <= effectiveFundCash || parsedAmt <= overallFyCash;
 
       const { newExpId, attachments } = db.transaction(() => {
         const result = db.prepare(`
@@ -340,7 +334,9 @@ router.post(
       );
 
       res.status(201).json({
-        message: 'Disbursement request recorded successfully and queued for Barangay Captain approval. Fund balances will be deducted upon approval.',
+        message: cashReadyForApproval
+          ? 'Disbursement request recorded successfully and queued for Barangay Captain approval. Fund balances will be deducted upon approval.'
+          : `Disbursement request recorded as Pending. Note: Record received income or a fund release for FY ${resolvedYear} before Barangay Captain approval so balances can be deducted.`,
         id: newExpId,
         attachments
       });
@@ -510,7 +506,7 @@ router.put(
       const nextPayee = payee !== undefined ? String(payee).trim() : expenditure.payee;
       const nextVoucher = voucher_number !== undefined ? String(voucher_number).trim() : expenditure.voucher_number;
       const nextDate = date !== undefined ? parseValidDate(date) : expenditure.date;
-      const nextAmt = amount !== undefined ? round2(parseFloat(amount)) : round2(expenditure.amount);
+      const nextAmt = amount !== undefined ? round2(parseFloat(String(amount).replace(/,/g, ''))) : round2(expenditure.amount);
       const nextCategory = expense_category !== undefined ? String(expense_category).trim() : expenditure.expense_category;
 
       if (!nextDesc || !nextPayee || !nextDate) {
