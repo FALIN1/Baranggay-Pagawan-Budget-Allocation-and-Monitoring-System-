@@ -14,8 +14,10 @@ const {
 const {
   round2,
   findFundRow,
+  ensureZeroCashFundBucket,
   syncFundLedger,
-  syncBudgetItemUtilization
+  syncBudgetItemUtilization,
+  getFiscalYearFinancialSummary
 } = require('../utils/accounting');
 
 function parseValidDate(dateStr) {
@@ -219,10 +221,10 @@ router.post(
     const cleanVoucher = voucher_number ? String(voucher_number).trim() : '';
     const parsedBudgetId = budget_item_id ? parseInt(budget_item_id, 10) : null;
 
-    if (!parsedBudgetId || !cleanDesc || !cleanDate || !cleanPayee || !cleanVoucher) {
+    if (!parsedBudgetId || !cleanDesc || !cleanDate || !cleanPayee) {
       cleanupUploadedFiles(files);
       return res.status(400).json({
-        message: 'Linked AIP project, description, valid date, payee, and disbursement reference number are required.'
+        message: 'Linked AIP project, description, valid date, and payee are required.'
       });
     }
     if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
@@ -231,19 +233,21 @@ router.post(
     }
 
     try {
-      // Prevent duplicate disbursement voucher numbers among active/pending/approved vouchers
-      const dupVoucher = db.prepare(`
-        SELECT id, description, status FROM expenditure_records
-        WHERE LOWER(TRIM(voucher_number)) = LOWER(?)
-          AND status != 'rejected'
-          AND COALESCE(is_reversed, 0) = 0
-        LIMIT 1
-      `).get(cleanVoucher);
-      if (dupVoucher) {
-        cleanupUploadedFiles(files);
-        return res.status(400).json({
-          message: `Duplicate disbursement reference number "${cleanVoucher}" already exists (${dupVoucher.status}).`
-        });
+      // Prevent duplicate disbursement reference numbers when provided
+      if (cleanVoucher) {
+        const dupVoucher = db.prepare(`
+          SELECT id, description, status FROM expenditure_records
+          WHERE LOWER(TRIM(voucher_number)) = LOWER(?)
+            AND status != 'rejected'
+            AND COALESCE(is_reversed, 0) = 0
+          LIMIT 1
+        `).get(cleanVoucher);
+        if (dupVoucher) {
+          cleanupUploadedFiles(files);
+          return res.status(400).json({
+            message: `Duplicate disbursement reference number "${cleanVoucher}" already exists (${dupVoucher.status}).`
+          });
+        }
       }
 
       const budgetItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(parsedBudgetId);
@@ -273,21 +277,17 @@ router.post(
         });
       }
 
-      // Verify actual received/released cash balance in fund_status
-      const fund = findFundRow(resolvedFundSource, resolvedYear);
-      if (!fund) {
-        cleanupUploadedFiles(files);
-        return res.status(400).json({
-          message: `Funding source "${resolvedFundSource}" for FY ${resolvedYear} not found in Fund Status.`
-        });
-      }
-
+      // Verify actual received/released cash balance (check specific fund bucket or overall FY unobligated cash from NTA/General Fund)
+      const { fund } = ensureZeroCashFundBucket(resolvedFundSource, resolvedYear, req.user.id);
       const syncedFund = syncFundLedger(fund.id);
       const effectiveFundCash = round2(syncedFund.available_amount - syncedFund.pending_obligated);
-      if (parsedAmt > effectiveFundCash) {
+      const fySummary = getFiscalYearFinancialSummary(resolvedYear);
+      const overallFyCash = round2(fySummary.unobligatedFundBalance);
+
+      if (parsedAmt > effectiveFundCash && parsedAmt > overallFyCash) {
         cleanupUploadedFiles(files);
         return res.status(400).json({
-          message: `Insufficient actual available funds in "${fund.fund_name}" (FY ${resolvedYear}). Unobligated available cash is ₱${Math.max(0, effectiveFundCash).toLocaleString()} (record received income or fund release first).`
+          message: `Insufficient actual available funds in "${fund.fund_name}" (FY ${resolvedYear}). Unobligated fund cash is ₱${Math.max(0, effectiveFundCash).toLocaleString()} and overall FY unobligated cash is ₱${Math.max(0, overallFyCash).toLocaleString()} (record received income or fund release first).`
         });
       }
 
@@ -427,8 +427,9 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res)
       }
 
       const freshFund = syncFundLedger(fund.id);
-      if (expenditure.amount > freshFund.available_amount) {
-        throw Object.assign(new Error(`Cannot approve. Actual available balance in "${fund.fund_name}" is ₱${freshFund.available_amount.toLocaleString()}.`), { statusCode: 400 });
+      const fySummary = getFiscalYearFinancialSummary(expYear);
+      if (expenditure.amount > freshFund.available_amount && expenditure.amount > fySummary.actualAvailableFundBalance) {
+        throw Object.assign(new Error(`Cannot approve. Available balance in "${fund.fund_name}" is ₱${Math.max(0, freshFund.available_amount).toLocaleString()} and overall FY ${expYear} available cash is ₱${Math.max(0, fySummary.actualAvailableFundBalance).toLocaleString()}.`), { statusCode: 400 });
       }
 
       db.prepare(`
@@ -512,23 +513,25 @@ router.put(
       const nextAmt = amount !== undefined ? round2(parseFloat(amount)) : round2(expenditure.amount);
       const nextCategory = expense_category !== undefined ? String(expense_category).trim() : expenditure.expense_category;
 
-      if (!nextDesc || !nextPayee || !nextVoucher || !nextDate) {
+      if (!nextDesc || !nextPayee || !nextDate) {
         cleanupUploadedFiles(files);
-        return res.status(400).json({ message: 'Description, payee, disbursement reference number, and valid date are required.' });
+        return res.status(400).json({ message: 'Description, payee, and valid date are required.' });
       }
       if (!Number.isFinite(nextAmt) || nextAmt <= 0) {
         cleanupUploadedFiles(files);
         return res.status(400).json({ message: 'Amount must be greater than ₱0.00.' });
       }
 
-      const dupVoucher = db.prepare(`
-        SELECT id FROM expenditure_records
-        WHERE id != ? AND LOWER(TRIM(voucher_number)) = LOWER(?) AND status != 'rejected' AND COALESCE(is_reversed, 0) = 0
-        LIMIT 1
-      `).get(expenditure.id, nextVoucher);
-      if (dupVoucher) {
-        cleanupUploadedFiles(files);
-        return res.status(400).json({ message: `Disbursement Reference Number "${nextVoucher}" is already used by another active record.` });
+      if (nextVoucher) {
+        const dupVoucher = db.prepare(`
+          SELECT id FROM expenditure_records
+          WHERE id != ? AND LOWER(TRIM(voucher_number)) = LOWER(?) AND status != 'rejected' AND COALESCE(is_reversed, 0) = 0
+          LIMIT 1
+        `).get(expenditure.id, nextVoucher);
+        if (dupVoucher) {
+          cleanupUploadedFiles(files);
+          return res.status(400).json({ message: `Disbursement Reference Number "${nextVoucher}" is already used by another active record.` });
+        }
       }
 
       if (expenditure.budget_item_id) {

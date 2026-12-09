@@ -368,7 +368,36 @@ async function runTests() {
       }
     });
     assert.strictEqual(overspend.status, 400);
-    pass('Accounting integrity, AIP workflow, revision preservation, and overspend prevention passed');
+
+    // Optional Disbursement Reference Number + statutory fund (SK Fund 10%) drawing from General Fund/NTA cash
+    const skProjInsert = db.prepare(`
+      INSERT INTO budget_items (title, department, category, allocated_amount, original_allocated_amount, used_amount, status, approval_status, funding_source, aip_year, required_documents, created_by)
+      VALUES ('SK Youth Program', 'Sangguniang Kabataan (SK)', 'MOOE', 50000, 50000, 0, 'planned', 'Approved', 'SK Fund 10%', 2024, ?, 1)
+    `).run(JSON.stringify([{ label: 'Program of Works', checked: true }]));
+    const skProjId = skProjInsert.lastInsertRowid;
+    db.prepare(`
+      INSERT INTO documents (title, type, file_path, file_size, is_public, visibility, department, budget_item_id, requirement_label, is_archived, uploaded_by)
+      VALUES ('POW2.pdf', 'Supporting Document', 'test-pow2.pdf', 1024, 0, 'internal', 'Sangguniang Kabataan (SK)', ?, 'Program of Works', 0, 1)
+    `).run(skProjId);
+    const skExpNoRef = await reqJson(baseUrl, 'POST', '/api/expenditures', {
+      token: treasToken,
+      body: {
+        budget_item_id: skProjId,
+        description: 'SK expenses without ref',
+        amount: 400,
+        date: '2024-12-31',
+        department: 'Sangguniang Kabataan (SK)',
+        payee: 'SK Council',
+        voucher_number: ''
+      }
+    });
+    assert.strictEqual(skExpNoRef.status, 201);
+    const skExpApp = await reqJson(baseUrl, 'PUT', `/api/expenditures/${skExpNoRef.data.id}/approve`, {
+      token: capToken2,
+      body: { decision: 'approved' }
+    });
+    assert.strictEqual(skExpApp.status, 200);
+    pass('Accounting integrity, AIP workflow, revision preservation, optional reference, SK/NTA funding, and overspend prevention passed');
 
     // 12. Encrypted Backup, Checksum Verification & Isolated Restore Test
     const backup = await createSystemBackup({ includeUploads: false });

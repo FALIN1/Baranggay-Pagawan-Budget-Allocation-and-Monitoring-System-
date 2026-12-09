@@ -610,14 +610,13 @@ export const Expenditures: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Disbursement Reference Number</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Disbursement Reference Number (Optional)</label>
               <input
                 type="text"
-                {...register('voucher_number', { required: 'Disbursement Reference Number is required' })}
-                placeholder="Ex. DV-2025-0104"
+                {...register('voucher_number')}
+                placeholder="Optional (Ex. DV-2024-0104)"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none"
               />
-              {errors.voucher_number && <p className="text-red-500 text-[10px] mt-1 font-semibold">{errors.voucher_number.message}</p>}
             </div>
           </div>
 
