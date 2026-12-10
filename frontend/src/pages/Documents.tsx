@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { Document } from '../types';
 import { formatDate, formatBytes } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateModule } from '../utils/aipCache';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import { 
@@ -62,11 +63,20 @@ export const Documents: React.FC = () => {
     }
   });
 
-  const fetchDocuments = async () => {
-    setLoading(true);
+  const fetchDocuments = async (forceRefresh = false) => {
+    const cacheKey = buildCacheKey('documents', 'all', `${deptFilter}|${typeFilter}|${searchQuery}`);
+    const cached = !forceRefresh ? getCachedEntry<Document[]>(cacheKey) : null;
+    if (cached) {
+      setDocuments(cached.data);
+      setLoading(false);
+      if (cached.isFresh) return;
+    } else {
+      setLoading(true);
+    }
     try {
       const docsRes = await api.get(`/documents?department=${deptFilter}&type=${typeFilter}&search=${searchQuery}`);
       setDocuments(docsRes.data);
+      setCachedEntry(cacheKey, docsRes.data, 'documents', 'all');
     } catch (err) {
       console.error('Failed to load documents:', err);
     } finally {
@@ -106,7 +116,8 @@ export const Documents: React.FC = () => {
       });
       setIsUploadOpen(false);
       setSelectedFile(null);
-      fetchDocuments();
+      invalidateModule('documents');
+      fetchDocuments(true);
     } catch (err: any) {
       setUploadError(err.response?.data?.message || 'Failed to upload document.');
     } finally {
@@ -117,7 +128,8 @@ export const Documents: React.FC = () => {
   const handlePublishToggle = async (id: number) => {
     try {
       await api.put(`/documents/${id}/publish`);
-      fetchDocuments();
+      invalidateModule('documents');
+      fetchDocuments(true);
     } catch (err) {
       console.error('Failed to toggle publish status:', err);
     }

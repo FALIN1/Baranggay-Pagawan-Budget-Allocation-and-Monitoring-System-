@@ -592,6 +592,55 @@ async function runTests() {
     const unauthDl = await fetch(`${baseUrl}/api/documents/${docxDoc.id}/download`);
     assert.strictEqual(unauthDl.status, 401);
 
+    // Resident account: can download public documents, blocked from confidential/internal documents
+    const bcrypt = require('bcryptjs');
+    const resPw = await bcrypt.hash('ResidentPass123!', 10);
+    const resUserIns = await db.run(
+      `INSERT INTO users (username, password, full_name, role, status, email)
+       VALUES ('resident_user', $1, 'Juan Resident', 'resident', 'active', 'resident@pagawan.test')
+       RETURNING id`,
+      [resPw]
+    );
+    const resLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
+      body: { username: 'resident_user', password: 'ResidentPass123!' }
+    });
+    assert.strictEqual(resLogin.status, 200);
+    const residentToken = resLogin.data.token;
+
+    const resPublicDl = await fetch(`${baseUrl}/api/documents/${uploadedDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${residentToken}` }
+    });
+    assert.strictEqual(resPublicDl.status, 200, 'Resident must be able to download public document');
+
+    const resPrivateDl = await fetch(`${baseUrl}/api/documents/${docxDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${residentToken}` }
+    });
+    assert.strictEqual(resPrivateDl.status, 403, 'Resident must be blocked from private document');
+
+    // Income summary verification (thisMonth, thisQuarter, thisYear)
+    const todayManila = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })).toISOString().slice(0, 10);
+    const todayInc = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: adminTokens.barangay_treasurer,
+      body: {
+        source: 'Real Property Tax',
+        amount: 25000,
+        date: todayManila,
+        fiscal_year: 2024,
+        category: 'Local Taxes & Fees',
+        funding_source: 'General Fund',
+        reference_number: 'RPT-TODAY-01'
+      }
+    });
+    assert.strictEqual(todayInc.status, 201);
+    const incSummaryAuto = await reqJson(baseUrl, 'GET', '/api/income/summary', {
+      token: adminTokens.barangay_treasurer
+    });
+    assert.strictEqual(incSummaryAuto.status, 200);
+    assert(incSummaryAuto.data.thisMonth >= 25000, `Expected thisMonth >= 25000, got ${incSummaryAuto.data.thisMonth}`);
+    assert(incSummaryAuto.data.thisQuarter >= 25000, `Expected thisQuarter >= 25000, got ${incSummaryAuto.data.thisQuarter}`);
+    assert(incSummaryAuto.data.thisYear >= 25000, `Expected thisYear >= 25000, got ${incSummaryAuto.data.thisYear}`);
+    void resUserIns;
+
     // Dashboard stats & charts timing check
     const tDash = Date.now();
     const dashStats = await reqJson(baseUrl, 'GET', '/api/dashboard/stats?year=2024', { token: creatorToken });

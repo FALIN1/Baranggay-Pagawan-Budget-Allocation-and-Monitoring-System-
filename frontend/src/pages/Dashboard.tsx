@@ -4,6 +4,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { DashboardStats, DashboardCharts } from '../types';
 import { formatCurrency, formatDate, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
 import { 
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, 
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
@@ -44,23 +45,66 @@ export const Dashboard: React.FC = () => {
 
   useEffect(() => {
     const fetchDashboardData = async () => {
-      setLoading(true);
       setDashboardError(null);
+      const suffix = selectedDepartment || 'all';
+      const statsKey = buildCacheKey('dashboard-stats', selectedYear, suffix);
+      const chartsKey = buildCacheKey('dashboard-charts', selectedYear, suffix);
+      const ctxKey = buildCacheKey('dashboard-context', selectedYear, 'all');
+      const yearsKey = buildCacheKey('dashboard-years', 'all', 'all');
+
+      const cachedStats = reloadNonce === 0 ? getCachedEntry<DashboardStats & { latestAipYear?: number; totalProposedBudget?: number }>(statsKey) : null;
+      const cachedCharts = reloadNonce === 0 ? getCachedEntry<DashboardCharts & { sdgBreakdown?: SDGDashboardSummary }>(chartsKey) : null;
+      const cachedCtx = reloadNonce === 0 ? getCachedEntry<{ departments: string[] }>(ctxKey) : null;
+      const cachedYears = reloadNonce === 0 ? getCachedEntry<number[]>(yearsKey) : null;
+
+      if (cachedStats && cachedCharts) {
+        setStats(cachedStats.data);
+        setCharts(cachedCharts.data);
+        setSdgSummary(cachedCharts.data.sdgBreakdown || null);
+        if (cachedYears?.data?.length) setAvailableYears(cachedYears.data);
+        if (cachedCtx?.data?.departments) setYearDepartments(cachedCtx.data.departments);
+        setLoading(false);
+
+        const latestAipYear = Number(cachedStats.data?.latestAipYear || 0);
+        if (
+          !userSelectedYearRef.current &&
+          latestAipYear > 0 &&
+          latestAipYear !== selectedYear &&
+          Number(cachedStats.data?.totalProposedBudget || 0) === 0 &&
+          Number(cachedStats.data?.totalIncome || 0) === 0
+        ) {
+          userSelectedYearRef.current = true;
+          setSelectedYear(latestAipYear);
+          return;
+        }
+        if (cachedStats.isFresh && cachedCharts.isFresh) {
+          return; // Skip redundant DB fetch while cache is fresh
+        }
+      } else {
+        setLoading(true);
+      }
+
       try {
         const deptQuery = selectedDepartment ? `&department=${encodeURIComponent(selectedDepartment)}` : '';
         const [statsRes, chartsRes, yearsRes, ctxRes] = await Promise.all([
           api.get(`/dashboard/stats?year=${selectedYear}${deptQuery}`),
           api.get(`/dashboard/charts?year=${selectedYear}${deptQuery}`),
-          api.get('/dashboard/years').catch(() => ({ data: [] })),
-          api.get(`/dashboard/aip-context?year=${selectedYear}`).catch(() => ({ data: { departments: [] } }))
+          cachedYears?.isFresh ? Promise.resolve({ data: cachedYears.data }) : api.get('/dashboard/years').catch(() => ({ data: [] })),
+          cachedCtx?.isFresh ? Promise.resolve({ data: cachedCtx.data }) : api.get(`/dashboard/aip-context?year=${selectedYear}`).catch(() => ({ data: { departments: [] } }))
         ]);
         setStats(statsRes.data);
         setCharts(chartsRes.data);
         setSdgSummary(chartsRes.data.sdgBreakdown || null);
+        setCachedEntry(statsKey, statsRes.data, 'dashboard', selectedYear);
+        setCachedEntry(chartsKey, chartsRes.data, 'dashboard', selectedYear);
+
         if (Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
           setAvailableYears(yearsRes.data);
+          setCachedEntry(yearsKey, yearsRes.data, 'dashboard', 'all');
         }
-        setYearDepartments(Array.isArray(ctxRes.data?.departments) ? ctxRes.data.departments : []);
+        const depts = Array.isArray(ctxRes.data?.departments) ? ctxRes.data.departments : [];
+        setYearDepartments(depts);
+        setCachedEntry(ctxKey, { departments: depts }, 'dashboard', selectedYear);
 
         // Automatically switch from default 2024 to the latest existing AIP year when 2024 has no records
         const latestAipYear = Number(statsRes.data?.latestAipYear || 0);
@@ -77,7 +121,9 @@ export const Dashboard: React.FC = () => {
         }
       } catch (err: any) {
         console.error('Failed to load dashboard data:', err);
-        setDashboardError(err?.response?.data?.message || 'Unable to load latest dashboard figures. Please try again.');
+        if (!cachedStats) {
+          setDashboardError(err?.response?.data?.message || 'Unable to load latest dashboard figures. Please try again.');
+        }
       } finally {
         setLoading(false);
       }

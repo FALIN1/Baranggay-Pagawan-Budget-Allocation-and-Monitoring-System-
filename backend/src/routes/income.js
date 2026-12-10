@@ -113,40 +113,71 @@ router.get('/', authenticateToken, async (req, res) => {
 // GET /api/income/summary
 router.get('/summary', authenticateToken, async (req, res) => {
   const { year } = req.query;
-  const currentYear = parseInt(year, 10) || new Date().getFullYear();
-  const now = new Date();
-  const currentMonth = now.getMonth() + 1;
-  const currentQuarter = Math.floor(now.getMonth() / 3) + 1;
+  const manilaNow = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' }));
+  const calYear = manilaNow.getFullYear();
+  const currentMonth = manilaNow.getMonth() + 1;
+  const currentQuarter = Math.floor(manilaNow.getMonth() / 3) + 1;
   const qRanges = { 1: [1, 3], 2: [4, 6], 3: [7, 9], 4: [10, 12] };
   const [startM, endM] = qRanges[currentQuarter];
 
   try {
-    const yearData = await db.get(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM income_records
-       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-         AND COALESCE(is_reversed, FALSE) = FALSE`,
-      [currentYear]
-    );
-    const monthData = await db.get(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM income_records
-       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-         AND EXTRACT(MONTH FROM date)::int = $2
-         AND COALESCE(is_reversed, FALSE) = FALSE`,
-      [currentYear, currentMonth]
-    );
-    const quarterData = await db.get(
-      `SELECT COALESCE(SUM(amount), 0) AS total
-       FROM income_records
-       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-         AND EXTRACT(MONTH FROM date)::int BETWEEN $2 AND $3
-         AND COALESCE(is_reversed, FALSE) = FALSE`,
-      [currentYear, startM, endM]
-    );
+    let targetYear = parseInt(year, 10);
+    if (!Number.isInteger(targetYear) || targetYear <= 0) {
+      const calCheck = await db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM income_records
+         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           AND COALESCE(is_reversed, FALSE) = FALSE`,
+        [calYear]
+      );
+      if (Number(calCheck?.total || 0) > 0) {
+        targetYear = calYear;
+      } else {
+        const latestRow = await db.get(
+          `SELECT COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) AS fy
+           FROM income_records
+           WHERE COALESCE(is_reversed, FALSE) = FALSE
+           ORDER BY fy DESC
+           LIMIT 1`
+        );
+        targetYear = latestRow?.fy ? Number(latestRow.fy) : calYear;
+      }
+    }
+
+    const [yearData, monthData, quarterData] = await Promise.all([
+      db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM income_records
+         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           AND COALESCE(is_reversed, FALSE) = FALSE`,
+        [targetYear]
+      ),
+      db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM income_records
+         WHERE (
+           COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           OR EXTRACT(YEAR FROM date)::int = $2
+         )
+           AND EXTRACT(MONTH FROM date)::int = $3
+           AND COALESCE(is_reversed, FALSE) = FALSE`,
+        [targetYear, calYear, currentMonth]
+      ),
+      db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM income_records
+         WHERE (
+           COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           OR EXTRACT(YEAR FROM date)::int = $2
+         )
+           AND EXTRACT(MONTH FROM date)::int BETWEEN $3 AND $4
+           AND COALESCE(is_reversed, FALSE) = FALSE`,
+        [targetYear, calYear, startM, endM]
+      )
+    ]);
 
     res.json({
-      year: currentYear,
+      year: targetYear,
       thisMonth: round2(monthData?.total || 0),
       thisQuarter: round2(quarterData?.total || 0),
       thisYear: round2(yearData?.total || 0)

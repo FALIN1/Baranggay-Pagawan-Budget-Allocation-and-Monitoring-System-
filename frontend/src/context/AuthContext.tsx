@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import api from '../api';
 import { User } from '../types';
+import { setCacheUserScope, clearAllCache } from '../utils/aipCache';
 
 interface AuthContextType {
   user: User | null;
@@ -38,6 +39,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await api.get('/auth/me');
       const resolvedUser = res.data?.user || res.data || null;
       if (resolvedUser && resolvedUser.id) {
+        setCacheUserScope(resolvedUser.id, resolvedUser.role);
         setUser(resolvedUser);
         localStorage.setItem('user', JSON.stringify(resolvedUser));
       } else {
@@ -85,6 +87,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       localStorage.setItem('token', receivedToken);
       localStorage.setItem('user', JSON.stringify(receivedUser));
       
+      setCacheUserScope(receivedUser?.id, receivedUser?.role);
       setToken(receivedToken);
       setUser(receivedUser);
     } catch (err) {
@@ -114,6 +117,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (activeToken) {
       api.post('/auth/logout').catch(() => {});
     }
+    clearAllCache();
     localStorage.removeItem('token');
     localStorage.removeItem('user');
     setToken(null);

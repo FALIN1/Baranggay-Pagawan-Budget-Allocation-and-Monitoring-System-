@@ -4,6 +4,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
 import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import {
@@ -95,14 +96,26 @@ export const Funds: React.FC = () => {
     }
   });
 
-  const fetchFunds = async () => {
-    setLoading(true);
+  const fetchFunds = async (forceRefresh = false) => {
+    const cacheKey = buildCacheKey('funds', 'all', 'list');
+    const cached = !forceRefresh ? getCachedEntry<EnrichedFund[]>(cacheKey) : null;
+    if (cached) {
+      setAllFunds(cached.data);
+      const boxYears = Array.from(new Set((cached.data || []).map((f: EnrichedFund) => Number(f.fiscal_year)).filter(Boolean))).sort((a: any, b: any) => b - a) as number[];
+      if (boxYears.length > 0) setAvailableYears(boxYears);
+      setLoading(false);
+      if (cached.isFresh) return;
+    } else {
+      setLoading(true);
+    }
+
     try {
       const [res, yrsRes] = await Promise.all([
         api.get('/funds'),
         api.get('/income/eligible-years').catch(() => ({ data: [] }))
       ]);
       setAllFunds(res.data);
+      setCachedEntry(cacheKey, res.data, 'funds', 'all');
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
       } else {

@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
 import {
   parseOfficialAIPFile,
   ParsedAIPItem
@@ -177,9 +178,25 @@ export const Budget: React.FC = () => {
     }
   };
 
-  const fetchBudgetItems = async (options?: { silent?: boolean }): Promise<BudgetItemWithSDGs[]> => {
+  const fetchBudgetItems = async (options?: { silent?: boolean; forceRefresh?: boolean }): Promise<BudgetItemWithSDGs[]> => {
     const silent = options?.silent ?? false;
-    if (!silent) {
+    const forceRefresh = options?.forceRefresh ?? false;
+    const yrKey = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : 'all';
+    const filterSuffix = `${deptFilter}|${statusFilter}|${sdgFilter}|${searchQuery}`;
+    const cacheKey = buildCacheKey('budget', yrKey, filterSuffix);
+
+    if (!forceRefresh) {
+      const cached = getCachedEntry<BudgetItemWithSDGs[]>(cacheKey);
+      if (cached) {
+        setBudgetItems(cached.data);
+        setLoading(false);
+        if (cached.isFresh) {
+          return cached.data;
+        }
+      }
+    }
+
+    if (!silent && !getCachedEntry(cacheKey)) {
       setLoading(true);
     }
     setError(null);
@@ -188,6 +205,7 @@ export const Budget: React.FC = () => {
         `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&sdg_id=${encodeURIComponent(sdgFilter)}&search=${encodeURIComponent(searchQuery)}`
       );
       setBudgetItems(res.data);
+      setCachedEntry(cacheKey, res.data, 'budget', yrKey);
       return res.data;
     } catch (err: any) {
       setError(err.response?.data?.message || 'Failed to fetch budget items.');
@@ -410,9 +428,10 @@ export const Budget: React.FC = () => {
 
       const res = await api.post('/budget/bulk', payload);
       setIsBulkModalOpen(false);
+      invalidateYear(bulkYear);
       setYearFilter(String(bulkYear));
       setFeedbackBanner({ type: 'success', text: res.data.message });
-      await fetchBudgetItems();
+      await fetchBudgetItems({ forceRefresh: true });
       setTimeout(() => setFeedbackBanner(null), 7000);
     } catch (err: any) {
       setBulkError(err.response?.data?.message || 'Failed to save Fiscal Year AIP.');
@@ -460,8 +479,9 @@ export const Budget: React.FC = () => {
           return prev.map(p => (p.id === editedId ? updatedItem : p));
         });
       } else {
-        await fetchBudgetItems({ silent: true });
+        await fetchBudgetItems({ silent: true, forceRefresh: true });
       }
+      invalidateYear(editingItem.aip_year);
 
       setEditingItem(null);
       requestAnimationFrame(() => {
@@ -484,7 +504,8 @@ export const Budget: React.FC = () => {
     try {
       await api.delete(`/budget/${deleteConfirmId}`);
       setDeleteConfirmId(null);
-      await fetchBudgetItems({ silent: true });
+      invalidateYear(yearFilter || null);
+      await fetchBudgetItems({ silent: true, forceRefresh: true });
       requestAnimationFrame(() => {
         if (scrollContainer) {
           scrollContainer.scrollTop = prevScrollTop;
@@ -507,7 +528,8 @@ export const Budget: React.FC = () => {
   const refreshDocModalProject = async (projectId: number) => {
     const scrollContainer = document.querySelector('main');
     const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
-    const updatedList = await fetchBudgetItems({ silent: true });
+    invalidateYear(yearFilter || null);
+    const updatedList = await fetchBudgetItems({ silent: true, forceRefresh: true });
     const updated = updatedList.find(p => p.id === projectId);
     if (updated) {
       setDocProject(updated);
@@ -1775,7 +1797,10 @@ export const Budget: React.FC = () => {
         onClose={() => setIsAipApprovalOpen(false)}
         userRole={user?.role || ''}
         initialYear={yearFilter ? parseInt(yearFilter, 10) : null}
-        onUpdated={() => fetchBudgetItems({ silent: true })}
+        onUpdated={() => {
+          invalidateYear(yearFilter || null);
+          fetchBudgetItems({ silent: true, forceRefresh: true });
+        }}
       />
 
       {/* AIP Budget Revisions & Price Adjustments Modal */}
@@ -1785,7 +1810,10 @@ export const Budget: React.FC = () => {
         userRole={user?.role || ''}
         projects={budgetItems}
         initialProjectId={revisionModalProjectId}
-        onUpdated={() => fetchBudgetItems({ silent: true })}
+        onUpdated={() => {
+          invalidateYear(yearFilter || null);
+          fetchBudgetItems({ silent: true, forceRefresh: true });
+        }}
       />
 
       {/* Delete Confirmation Modal */}

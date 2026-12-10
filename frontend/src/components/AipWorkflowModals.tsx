@@ -3,6 +3,7 @@ import api from '../api';
 import { AipSubmission, AipBudgetRevision } from '../utils/financeTypes';
 import { BudgetItemWithSDGs } from '../utils/sdgs';
 import { formatCurrency, formatDate, parseMoneyInput } from '../utils/formatters';
+import { invalidateYear } from '../utils/aipCache';
 import Modal from './Modal';
 import Badge from './Badge';
 import AttachmentPanel from './AttachmentPanel';
@@ -86,6 +87,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
       const res = await api.post(`/budget/aip/${yr}/submit`, { remarks });
       setRemarks('');
       setMsg({ type: 'success', text: res.data.message });
+      invalidateYear(yr);
       await fetchSubmissions();
       onUpdated();
     } catch (err: any) {
@@ -106,6 +108,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
       const res = await api.post(`/budget/aip/${yr}/review`, { action, remarks });
       setRemarks('');
       setMsg({ type: 'success', text: res.data.message });
+      invalidateYear(yr);
       await fetchSubmissions();
       onUpdated();
     } catch (err: any) {

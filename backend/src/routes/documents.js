@@ -424,7 +424,10 @@ function authorizeDocAccess(doc, user) {
     doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id
   );
   if (user.role === ROLES.RESIDENT) {
-    if (isInternalAttachment || !doc.is_public || (doc.visibility && doc.visibility !== 'public')) {
+    const isPublic = doc.is_public === true || doc.is_public === 1 || String(doc.is_public).toLowerCase() === 'true';
+    const visOk = !doc.visibility || String(doc.visibility).toLowerCase() === 'public';
+    const isArchived = doc.is_archived === true || doc.is_archived === 1;
+    if (isInternalAttachment || !isPublic || !visOk || isArchived) {
       return false;
     }
   }

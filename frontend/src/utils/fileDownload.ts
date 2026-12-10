@@ -45,18 +45,37 @@ export async function downloadAuthenticatedDocument({
   filePath = '',
   onProgress,
 }: DownloadOptions): Promise<string> {
-  const response = await api.get(`/documents/${docId}/download`, {
-    responseType: 'blob',
-    timeout: 60000,
-    onDownloadProgress: (evt) => {
-      if (!onProgress) return;
-      if (evt.total && evt.total > 0) {
-        onProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
-      } else {
-        onProgress(null);
+  let response;
+  try {
+    response = await api.get(`/documents/${docId}/download`, {
+      responseType: 'blob',
+      timeout: 60000,
+      onDownloadProgress: (evt) => {
+        if (!onProgress) return;
+        if (evt.total && evt.total > 0) {
+          onProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
+        } else {
+          onProgress(null);
+        }
+      },
+    });
+  } catch (err: any) {
+    // Parse JSON error message out of Blob response when backend returns 401/403/404/500
+    if (err?.response?.data instanceof Blob) {
+      try {
+        const text = await err.response.data.text();
+        const parsed = JSON.parse(text);
+        if (parsed?.message) {
+          throw new Error(parsed.message);
+        }
+      } catch (parseErr: any) {
+        if (parseErr?.message && !parseErr.message.includes('JSON')) {
+          throw parseErr;
+        }
       }
-    },
-  });
+    }
+    throw err;
+  }
 
   const mimeType = response.headers?.['content-type'] || response.data?.type || 'application/octet-stream';
   const fallbackName = buildFallbackFilename(title, filePath);

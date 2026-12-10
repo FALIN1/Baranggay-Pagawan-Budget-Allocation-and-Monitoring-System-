@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { ExpenditureRecord, BudgetItem } from '../types';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -127,23 +128,43 @@ export const Expenditures: React.FC = () => {
     }
   }, [selectedBudgetItemId, budgetItems, setValue]);
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (forceRefresh = false) => {
+    const yrKey = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : 'all';
+    const filterKey = `${deptFilter}|${statusFilter}|${startDate}|${endDate}|${searchQuery}`;
+    const expCacheKey = buildCacheKey('expenditures', yrKey, filterKey);
+    const budgetCacheKey = buildCacheKey('budget', 'all', '|||');
+
+    const cachedExp = !forceRefresh ? getCachedEntry<HydratedExpenditure[]>(expCacheKey) : null;
+    const cachedBudget = !forceRefresh ? getCachedEntry<BudgetProjectChoice[]>(budgetCacheKey) : null;
+
+    const filterEligibleProjects = (list: BudgetProjectChoice[]) =>
+      (list || []).filter((item: BudgetProjectChoice) =>
+        (item.approval_status === 'Approved' || ['planned', 'ongoing', 'completed'].includes(item.status)) &&
+        item.status !== 'pending_documents' &&
+        item.status !== 'cancelled'
+      );
+
+    if (cachedExp && cachedBudget) {
+      setExpenditures(cachedExp.data);
+      setBudgetItems(filterEligibleProjects(cachedBudget.data));
+      setLoading(false);
+      if (cachedExp.isFresh && cachedBudget.isFresh) return;
+    } else {
+      setLoading(true);
+    }
+
     try {
       const [expRes, budgetRes, yrsRes] = await Promise.all([
         api.get(`/expenditures?year=${yearFilter}&department=${deptFilter}&status=${statusFilter}&startDate=${startDate}&endDate=${endDate}&search=${encodeURIComponent(searchQuery)}`),
-        api.get('/budget'),
+        cachedBudget?.isFresh ? Promise.resolve({ data: cachedBudget.data }) : api.get('/budget'),
         api.get('/dashboard/years').catch(() => ({ data: [] }))
       ]);
       setExpenditures(expRes.data);
-      // Only Approved & document-complete AIP projects can be charged
-      setBudgetItems(
-        (budgetRes.data || []).filter((item: BudgetProjectChoice) =>
-          (item.approval_status === 'Approved' || ['planned', 'ongoing', 'completed'].includes(item.status)) &&
-          item.status !== 'pending_documents' &&
-          item.status !== 'cancelled'
-        )
-      );
+      setCachedEntry(expCacheKey, expRes.data, 'expenditures', yrKey);
+      if (!cachedBudget?.isFresh) {
+        setCachedEntry(budgetCacheKey, budgetRes.data, 'budget', 'all');
+      }
+      setBudgetItems(filterEligibleProjects(budgetRes.data));
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
       }

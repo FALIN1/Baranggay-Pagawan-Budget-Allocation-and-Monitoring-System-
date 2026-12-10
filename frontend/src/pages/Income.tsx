@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { IncomeRecord } from '../types';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import AttachmentPanel from '../components/AttachmentPanel';
@@ -159,18 +160,38 @@ export const Income: React.FC = () => {
     }
   };
 
-  const fetchData = async () => {
-    setLoading(true);
+  const fetchData = async (forceRefresh = false) => {
+    const hasYear = Boolean(yearFilter && /^\d{4}$/.test(yearFilter));
+    const filterKey = `${deptFilter}|${categoryFilter}|${startDate}|${endDate}|${searchQuery}`;
+    const recCacheKey = buildCacheKey('income', hasYear ? yearFilter : 'all', filterKey);
+    const sumCacheKey = buildCacheKey('income-summary', hasYear ? yearFilter : 'auto', 'summary');
+
+    const cachedRecs = !forceRefresh ? getCachedEntry<HydratedIncomeRecord[]>(recCacheKey) : null;
+    const cachedSum = !forceRefresh ? getCachedEntry<{ year?: number; thisMonth: number; thisQuarter: number; thisYear: number }>(sumCacheKey) : null;
+
+    if (cachedRecs && cachedSum) {
+      setRecords(cachedRecs.data);
+      setSummary(cachedSum.data);
+      setLoading(false);
+      if (cachedRecs.isFresh && cachedSum.isFresh) {
+        return;
+      }
+    } else {
+      setLoading(true);
+    }
+
     try {
-      const summaryYear = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : new Date().getFullYear();
+      const summaryUrl = hasYear ? `/income/summary?year=${yearFilter}` : '/income/summary';
       const [recordsRes, summaryRes, yrsRes, eligYrs] = await Promise.all([
         api.get(`/income?year=${yearFilter}&department=${deptFilter}&category=${encodeURIComponent(categoryFilter)}&startDate=${startDate}&endDate=${endDate}&search=${encodeURIComponent(searchQuery)}`),
-        api.get(`/income/summary?year=${summaryYear}`),
+        api.get(summaryUrl),
         api.get('/dashboard/years').catch(() => ({ data: [] })),
         loadEligibleYears()
       ]);
       setRecords(recordsRes.data);
       setSummary(summaryRes.data);
+      setCachedEntry(recCacheKey, recordsRes.data, 'income', hasYear ? yearFilter : 'all');
+      setCachedEntry(sumCacheKey, summaryRes.data, 'income', hasYear ? yearFilter : 'all');
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
         setAvailableYears(yrsRes.data);
       }
@@ -289,7 +310,8 @@ export const Income: React.FC = () => {
       }
       setIsModalOpen(false);
       setModalFiles([]);
-      fetchData();
+      invalidateYear(data.fiscal_year || (data.date ? data.date.slice(0, 4) : null));
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error saving income record.');
     } finally {
@@ -302,7 +324,8 @@ export const Income: React.FC = () => {
     try {
       await api.delete(`/income/${deleteConfirmId}`);
       setDeleteConfirmId(null);
-      fetchData();
+      invalidateYear();
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to delete record.');
       setDeleteConfirmId(null);
@@ -316,7 +339,8 @@ export const Income: React.FC = () => {
       setReverseTarget(null);
       setReverseReason('');
       setViewingRecord(null);
-      fetchData();
+      invalidateYear(reverseTarget.fiscal_year);
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to reverse income record.');
     }

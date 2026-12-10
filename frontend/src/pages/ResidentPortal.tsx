@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { BudgetReport, Document as DocType, DashboardStats } from '../types';
 import { formatCurrency, formatDate, formatBytes } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
+import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
 import { exportTableToPDF } from '../utils/exporters';
 import { UN_SDGS, getSdgMeta, BudgetItemWithSDGs, SDGDashboardSummary } from '../utils/sdgs';
 import { SDGBadges, ProjectDetailsModal } from '../components/SDGComponents';
@@ -37,29 +38,83 @@ export const ResidentPortal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'reports' | 'documents' | 'about'>('dashboard');
   const [selectedYear, setSelectedYear] = useState<number>(2024);
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const userSelectedYearRef = useRef(false);
 
   // Modals
   const [viewingReport, setViewingReport] = useState<BudgetReport | null>(null);
   const [viewingProject, setViewingProject] = useState<BudgetItemWithSDGs | null>(null);
 
   const fetchPortalData = async () => {
-    setLoading(true);
+    const statsKey = buildCacheKey('portal-stats', selectedYear, 'all');
+    const chartsKey = buildCacheKey('portal-charts', selectedYear, 'all');
+    const reportsKey = buildCacheKey('reports', 'all', 'public');
+    const docsKey = buildCacheKey('documents', 'all', 'public');
+
+    const cachedStats = getCachedEntry<DashboardStats & { latestAipYear?: number; totalProposedBudget?: number }>(statsKey);
+    const cachedCharts = getCachedEntry<any>(chartsKey);
+    const cachedReports = getCachedEntry<BudgetReport[]>(reportsKey);
+    const cachedDocs = getCachedEntry<DocType[]>(docsKey);
+
+    if (cachedStats && cachedCharts && cachedReports && cachedDocs) {
+      setStats(cachedStats.data);
+      setReports(cachedReports.data);
+      setDocuments(cachedDocs.data);
+      setChartData(cachedCharts.data.budgetByDepartment || []);
+      setSdgSummary(cachedCharts.data.sdgBreakdown || null);
+      setLoading(false);
+
+      const latestAipYear = Number(cachedStats.data?.latestAipYear || 0);
+      if (
+        !userSelectedYearRef.current &&
+        latestAipYear > 0 &&
+        latestAipYear !== selectedYear &&
+        Number(cachedStats.data?.totalProposedBudget || 0) === 0 &&
+        Number(cachedStats.data?.totalIncome || 0) === 0
+      ) {
+        userSelectedYearRef.current = true;
+        setSelectedYear(latestAipYear);
+        return;
+      }
+      if (cachedStats.isFresh && cachedCharts.isFresh && cachedReports.isFresh && cachedDocs.isFresh) {
+        return;
+      }
+    } else {
+      setLoading(true);
+    }
+
     try {
-      const [statsRes, reportsRes, docsRes, chartsRes, yearsRes, sdgRes] = await Promise.all([
+      const [statsRes, reportsRes, docsRes, chartsRes, yearsRes] = await Promise.all([
         api.get(`/dashboard/stats?year=${selectedYear}`),
-        api.get('/reports'), // Will only return published reports for residents
-        api.get('/documents'), // Will only return public docs for residents
+        cachedReports?.isFresh ? Promise.resolve({ data: cachedReports.data }) : api.get('/reports'),
+        cachedDocs?.isFresh ? Promise.resolve({ data: cachedDocs.data }) : api.get('/documents'),
         api.get(`/dashboard/charts?year=${selectedYear}`),
-        api.get('/dashboard/years').catch(() => ({ data: [] })),
-        api.get(`/dashboard/sdg-summary?year=${selectedYear}`).catch(() => ({ data: null }))
+        api.get('/dashboard/years').catch(() => ({ data: [] }))
       ]);
       setStats(statsRes.data);
       setReports(reportsRes.data);
       setDocuments(docsRes.data);
       setChartData(chartsRes.data.budgetByDepartment || []);
-      setSdgSummary(sdgRes.data || chartsRes.data.sdgBreakdown || null);
+      setSdgSummary(chartsRes.data.sdgBreakdown || null);
+      setCachedEntry(statsKey, statsRes.data, 'dashboard', selectedYear);
+      setCachedEntry(chartsKey, chartsRes.data, 'dashboard', selectedYear);
+      setCachedEntry(reportsKey, reportsRes.data, 'reports', 'all');
+      setCachedEntry(docsKey, docsRes.data, 'documents', 'all');
+
       if (Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
         setAvailableYears(yearsRes.data);
+      }
+
+      const latestAipYear = Number(statsRes.data?.latestAipYear || 0);
+      if (
+        !userSelectedYearRef.current &&
+        latestAipYear > 0 &&
+        latestAipYear !== selectedYear &&
+        Number(statsRes.data?.totalProposedBudget || 0) === 0 &&
+        Number(statsRes.data?.totalIncome || 0) === 0
+      ) {
+        userSelectedYearRef.current = true;
+        setSelectedYear(latestAipYear);
+        return;
       }
     } catch (err) {
       console.error('Failed to load citizen portal data:', err);
