@@ -8,25 +8,25 @@ This guide explains how to deploy the **Barangay Pagawan Budget Allocation and M
 
 1. Sign in to [Supabase](https://supabase.com/) and create a new project.
 2. Go to **Project Settings → Database → Connection string**.
-3. Copy the **Transaction Pooler** or **Session Pooler** URI (recommended for Vercel serverless functions) and replace `[YOUR-PASSWORD]` with your database password.
-   - Example:
+3. Copy the **Transaction Pooler** URI (port `6543`, recommended for Vercel serverless functions) and replace `[YOUR-PASSWORD]` with your database password.
+   - Format:
      `postgresql://postgres.[PROJECT-REF]:[PASSWORD]@aws-0-[REGION].pooler.supabase.com:6543/postgres`
-4. Set `DATABASE_URL` to this connection string and `DATABASE_SSL=true`.
+4. Set `DATABASE_URL` to this connection string.
+   - SSL is enabled automatically by the backend for any non-localhost `DATABASE_URL` (no `DATABASE_SSL` variable is required).
    - On first API request, `initDatabase()` automatically creates all tables, partial unique indexes, and seeds the 17 UN Sustainable Development Goals (SDGs) with **zero default user accounts**.
 
 ---
 
-## 2. Create Supabase Private Storage Bucket
+## 2. Configure Supabase Private Storage Bucket
 
 All uploaded Valid IDs, AIP supporting documents, income/expenditure attachments, and system backups are stored in a **private** Supabase Storage bucket (never public).
 
-1. In Supabase Dashboard, open **Storage → New bucket**.
-2. Name the bucket `barangay-pagawan-private` (or your preferred name).
-3. Leave **Public bucket** **OFF** (Private).
-4. Go to **Project Settings → API** and copy:
+1. In Supabase Dashboard, open **Storage** and ensure your private bucket **`barangay-documents`** exists.
+2. Confirm **Public bucket** is **OFF** (Private).
+3. Go to **Project Settings → API** and copy:
    - **Project URL** → `SUPABASE_URL`
    - **service_role secret key** → `SUPABASE_SERVICE_ROLE_KEY` (keep strictly server-side; never expose in `VITE_*` variables).
-5. Set `SUPABASE_STORAGE_BUCKET=barangay-pagawan-private`.
+4. Set `SUPABASE_STORAGE_BUCKET=barangay-documents`.
 
 ---
 
@@ -34,16 +34,16 @@ All uploaded Valid IDs, AIP supporting documents, income/expenditure attachments
 
 The system sends single-use Admin Invitation links and 6-digit Password Reset OTP codes via Gmail SMTP.
 
-1. Use a dedicated Gmail account for system emails (e.g., `pagawan.system@gmail.com`).
+1. Use a dedicated Gmail account for system emails (e.g., `your_sender_gmail@gmail.com`).
 2. Enable **2-Step Verification** on the Google Account.
 3. Open **Google Account → Security → App passwords** and generate a 16-character App Password for **Mail**.
 4. Set:
    - `SMTP_HOST=smtp.gmail.com`
-   - `SMTP_PORT=465`
-   - `SMTP_SECURE=true`
-   - `SMTP_USER=your-sender@gmail.com`
-   - `SMTP_PASS=your-16-char-app-password`
-   - `EMAIL_FROM="Barangay Pagawan System <your-sender@gmail.com>"`
+   - `SMTP_PORT=587`
+   - `SMTP_SECURE=false`
+   - `SMTP_USER=your_sender_gmail@gmail.com`
+   - `SMTP_PASS=your_gmail_app_password`
+   - `SMTP_FROM=your_sender_gmail@gmail.com` (or `"Barangay Pagawan Budget System <your_sender_gmail@gmail.com>"`)
 
 ---
 
@@ -54,29 +54,29 @@ The system sends single-use Admin Invitation links and 6-digit Password Reset OT
    - Frontend builds with `npm --prefix frontend run build` (`frontend/dist`).
    - Backend runs as a serverless Express handler at `api/index.js` (`/api/(.*)`).
    - Client-side routes (`/login`, `/creator-setup`, `/accept-invitation`, `/admin/*`, `/portal`) rewrite to `index.html`.
-3. Add the following **Production** Environment Variables in **Vercel → Project Settings → Environment Variables**:
+3. **Important (`VITE_API_URL`):** Leave `VITE_API_URL` **unset** in Vercel when the frontend and backend are deployed on the same Vercel domain. Because the frontend Axios client appends `/api` to `VITE_API_URL`, setting `VITE_API_URL=/api` would cause duplicated `/api/api` request paths.
+4. Add the following **Production** Environment Variables in **Vercel → Project Settings → Environment Variables**:
 
 | Variable | Required | Purpose |
 | :--- | :--- | :--- |
 | `NODE_ENV` | Yes | Set to `production` |
-| `JWT_SECRET` | Yes | Strong random secret (at least 32+ random bytes) |
-| `CREATOR_BOOTSTRAP_SECRET` | Yes | Strong one-time secret for initializing the single Creator account |
-| `DATABASE_URL` | Yes | Supabase PostgreSQL connection string |
-| `DATABASE_SSL` | Yes | `true` |
+| `FORCE_HTTPS` | Recommended | Set to `true` to enforce HTTPS and HSTS headers |
+| `FRONTEND_URL` | Yes | Exact allowed frontend origin(s) for CORS and invitation links (comma-separated, e.g. `https://your-project.vercel.app`) |
+| `JWT_SECRET` | Yes | Strong random secret (minimum 32 random characters) |
+| `CREATOR_BOOTSTRAP_SECRET` | Yes | Strong one-time secret (minimum 24 random characters) for initializing the single Creator account |
+| `DATABASE_URL` | Yes | Supabase PostgreSQL Transaction Pooler connection string (port `6543`) |
 | `SUPABASE_URL` | Yes | Supabase Project URL |
 | `SUPABASE_SERVICE_ROLE_KEY` | Yes | Supabase Service Role Key (server-side only) |
-| `SUPABASE_STORAGE_BUCKET` | Yes | Private bucket name (e.g. `barangay-pagawan-private`) |
+| `SUPABASE_STORAGE_BUCKET` | Yes | Private Storage bucket name: `barangay-documents` |
 | `SMTP_HOST` | Yes | `smtp.gmail.com` |
-| `SMTP_PORT` | Yes | `465` |
-| `SMTP_SECURE` | Yes | `true` |
-| `SMTP_USER` | Yes | Gmail address |
+| `SMTP_PORT` | Yes | `587` |
+| `SMTP_SECURE` | Yes | `false` (STARTTLS on port `587`) |
+| `SMTP_USER` | Yes | Sender Gmail address |
 | `SMTP_PASS` | Yes | 16-character Gmail App Password |
-| `EMAIL_FROM` | Recommended | Display name + sender email |
-| `FRONTEND_URL` | Yes | Your deployed Vercel URL (e.g. `https://pagawan-budget.vercel.app`) |
-| `ALLOWED_ORIGINS` | Yes | Comma-separated allowed origins (same as `FRONTEND_URL`) |
-| `BACKUP_ENCRYPTION_KEY` | Recommended | 64-char hex key for encrypted JSON backups |
+| `SMTP_FROM` | Recommended | Sender display name / email address |
+| `BACKUP_ENCRYPTION_KEY` | Recommended | Optional 64-char hex key for AES-256-GCM encrypted JSON backups |
 
-4. Redeploy after saving environment variables.
+5. Redeploy after saving environment variables.
 
 ---
 
