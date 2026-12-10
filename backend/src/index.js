@@ -1,5 +1,6 @@
 const os = require('os');
 const { app, initDatabase } = require('./app');
+const { diagnoseDatabaseConnection } = require('./db/database');
 
 const PORT = Number(process.env.PORT || 5000);
 
@@ -35,7 +36,11 @@ const startServer = (port, remainingAttempts = 10) => {
 
 initDatabase()
   .then(() => startServer(PORT))
-  .catch((err) => {
+  .catch(async (err) => {
+    const diag = await diagnoseDatabaseConnection(err).catch(() => null);
     console.error('Fatal database startup error:', err?.message || 'Database connection failed.');
+    if (diag) {
+      console.error(`Database diagnostic [${diag.category}]: ${diag.detail}`);
+    }
     process.exit(1);
   });

@@ -1,4 +1,6 @@
 const { Pool } = require('pg');
+const dns = require('dns');
+const net = require('net');
 const { UN_SDGS } = require('../utils/sdgConstants');
 
 let pool = null;
@@ -17,15 +19,109 @@ function getPool() {
     if (!connectionString) {
       throw new Error('DATABASE_URL environment variable is not configured.');
     }
+    const useSsl = shouldUseSsl(connectionString);
     pool = new Pool({
       connectionString,
       max: Number(process.env.PG_POOL_MAX || 10),
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
-      ssl: shouldUseSsl(connectionString) ? { rejectUnauthorized: false } : false
+      connectionTimeoutMillis: Number(process.env.PG_CONNECTION_TIMEOUT_MS || 20000),
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
+      allowExitOnIdle: Boolean(process.env.VERCEL),
+      ssl: useSsl ? { rejectUnauthorized: false } : false
+    });
+    pool.on('error', (err) => {
+      console.error('PostgreSQL pool idle client error:', err?.message || 'Unknown pool error');
     });
   }
   return pool;
+}
+
+/**
+ * Runs a safe, secret-free diagnostic on DATABASE_URL to classify connectivity issues
+ * (DNS, network/firewall, SSL/TLS, authentication, or timeout) without printing credentials.
+ */
+async function diagnoseDatabaseConnection(err = null) {
+  const raw = String(process.env.DATABASE_URL || '').trim();
+  if (!raw) {
+    return { category: 'MISSING_CONFIG', detail: 'DATABASE_URL is not set.' };
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { category: 'INVALID_URI', detail: 'DATABASE_URL is not a valid PostgreSQL URI.' };
+  }
+
+  const host = parsed.hostname;
+  const port = Number(parsed.port) || 5432;
+  const sslEnabled = shouldUseSsl(raw);
+  const msg = String(err?.message || '').toLowerCase();
+  const code = String(err?.code || '').toUpperCase();
+
+  if (code === '28P01' || code === '28000' || msg.includes('password authentication failed')) {
+    return { category: 'AUTH_ERROR', host, port, sslEnabled, detail: `Authentication failed for ${host}:${port}. Verify DB password and pooler username format (postgres.<project-ref>).` };
+  }
+  if (msg.includes('ssl') || msg.includes('tls') || msg.includes('self signed') || code === 'DEPTH_ZERO_SELF_SIGNED_CERT') {
+    return { category: 'SSL_ERROR', host, port, sslEnabled, detail: `SSL/TLS handshake failed connecting to ${host}:${port}.` };
+  }
+
+  // Check DNS resolution
+  const dnsResult = await new Promise((resolve) => {
+    dns.lookup(host, { all: true }, (dnsErr, addresses) => {
+      if (dnsErr) return resolve({ ok: false, error: dnsErr.code || dnsErr.message });
+      resolve({ ok: true, count: Array.isArray(addresses) ? addresses.length : 0 });
+    });
+  });
+
+  if (!dnsResult.ok) {
+    return { category: 'DNS_ERROR', host, port, sslEnabled, detail: `DNS lookup failed for ${host} (${dnsResult.error}).` };
+  }
+
+  // Check raw TCP reachability
+  const tcpResult = await new Promise((resolve) => {
+    const socket = net.connect({ host, port, timeout: 6000 }, () => {
+      socket.destroy();
+      resolve({ ok: true });
+    });
+    socket.on('timeout', () => {
+      socket.destroy();
+      resolve({ ok: false, reason: 'TCP_TIMEOUT' });
+    });
+    socket.on('error', (tcpErr) => {
+      socket.destroy();
+      resolve({ ok: false, reason: tcpErr.code || tcpErr.message });
+    });
+  });
+
+  if (!tcpResult.ok) {
+    return {
+      category: tcpResult.reason === 'TCP_TIMEOUT' ? 'CONNECTION_TIMEOUT' : 'NETWORK_ERROR',
+      host,
+      port,
+      sslEnabled,
+      detail: `Cannot reach ${host}:${port} over TCP (${tcpResult.reason}). Check internet/firewall or Supabase pooler port 6543.`
+    };
+  }
+
+  if (msg.includes('timeout') || code === 'ETIMEDOUT') {
+    return {
+      category: 'CONNECTION_TIMEOUT',
+      host,
+      port,
+      sslEnabled,
+      detail: `TCP reached ${host}:${port}, but PostgreSQL handshake/query timed out (Supabase project may be waking up or under load).`
+    };
+  }
+
+  return {
+    category: 'DATABASE_ERROR',
+    host,
+    port,
+    sslEnabled,
+    detail: err?.message || `PostgreSQL error connecting to ${host}:${port}.`
+  };
 }
 
 function setTestPool(customPool) {
@@ -468,6 +564,10 @@ async function runSchemaInitialization() {
 }
 
 async function seedSDGs() {
+  const countRow = await db.get('SELECT COUNT(id)::int AS cnt FROM sdgs');
+  if (Number(countRow?.cnt || 0) >= UN_SDGS.length) {
+    return;
+  }
   for (const sdg of UN_SDGS) {
     await db.run(
       `INSERT INTO sdgs (id, number, name, color, icon)
@@ -509,5 +609,6 @@ module.exports = {
   getPool,
   setTestPool,
   initDatabase,
+  diagnoseDatabaseConnection,
   logAudit
 };
