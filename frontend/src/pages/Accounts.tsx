@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { User, AdminInvitation } from '../types';
@@ -17,6 +18,7 @@ const ADMIN_SLOTS: { role: 'barangay_captain' | 'barangay_treasurer' | 'barangay
 
 export const Accounts: React.FC = () => {
   const { user: currentUser } = useAuth();
+  const [searchParams] = useSearchParams();
   const isCreator = currentUser?.role === 'creator';
   const [users, setUsers] = useState<User[]>([]);
   const [invitations, setInvitations] = useState<AdminInvitation[]>([]);
@@ -98,8 +100,13 @@ export const Accounts: React.FC = () => {
   const adminsCount = users.filter(u => ['barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(u.role) && u.status === 'active').length;
   const pendingInvitesCount = invitations.filter(i => i.status.toLowerCase() === 'pending').length;
 
-  // Set default active tab based on pending accounts
+  // Set default active tab based on URL query or pending accounts
   useEffect(() => {
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'invitations' && isCreator) {
+      setActiveTab('invitations');
+      return;
+    }
     if (!loading && users.length > 0) {
       if (pendingCount > 0) {
         setActiveTab('pending');
@@ -109,7 +116,7 @@ export const Accounts: React.FC = () => {
         setActiveTab('admins');
       }
     }
-  }, [loading]);
+  }, [loading, isCreator, searchParams]);
 
   // Strictly segregated accounts based on active tab
   const filteredUsers = React.useMemo(() => {

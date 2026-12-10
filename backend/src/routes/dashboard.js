@@ -101,22 +101,29 @@ router.get('/charts', authenticateToken, async (req, res) => {
       [currentYear, ...deptParam]
     );
 
+    const isCreatorViewer = req.user.role === 'creator';
+    const creatorActivityFilter = isCreatorViewer ? '' : " AND COALESCE(u_rec.role, '') != 'creator'";
+
     const recentIncome = await db.all(
-      `SELECT 'income' AS tx_type, source AS description, amount, date, department, reference_number, id, created_at
-       FROM income_records
-       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-         AND COALESCE(is_reversed, FALSE) = FALSE
-         ${deptCond2}`,
+      `SELECT 'income' AS tx_type, i.source AS description, i.amount, i.date, i.department, i.reference_number, i.id, i.created_at
+       FROM income_records i
+       LEFT JOIN users u_rec ON i.recorded_by = u_rec.id
+       WHERE COALESCE(i.fiscal_year, EXTRACT(YEAR FROM i.date)::int) = $1
+         AND COALESCE(i.is_reversed, FALSE) = FALSE
+         ${deptCond2 ? deptCond2.replace('department', 'i.department') : ''}
+         ${creatorActivityFilter}`,
       [currentYear, ...deptParam]
     );
 
     const recentExp = await db.all(
-      `SELECT 'expenditure' AS tx_type, description, amount, date, department, voucher_number AS reference_number, id, created_at
-       FROM expenditure_records
-       WHERE status = 'approved'
-         AND COALESCE(is_reversed, FALSE) = FALSE
-         AND COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
-         ${deptCond2}`,
+      `SELECT 'expenditure' AS tx_type, e.description, e.amount, e.date, e.department, e.voucher_number AS reference_number, e.id, e.created_at
+       FROM expenditure_records e
+       LEFT JOIN users u_rec ON e.recorded_by = u_rec.id
+       WHERE e.status = 'approved'
+         AND COALESCE(e.is_reversed, FALSE) = FALSE
+         AND COALESCE(e.aip_year, EXTRACT(YEAR FROM e.date)::int) = $1
+         ${deptCond2 ? deptCond2.replace('department', 'e.department') : ''}
+         ${creatorActivityFilter}`,
       [currentYear, ...deptParam]
     );
 

@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import api from '../api';
 import { AuditLog as AuditLogType } from '../types';
+import { useAuth } from '../context/AuthContext';
 import { formatRoleLabel, formatDateTimePH } from '../utils/formatters';
 import Table from '../components/Table';
 
-const ACTIONS = [
+const BASE_ACTIONS = [
   'USER_LOGIN', 'USER_REGISTER', 'USER_APPROVE', 'USER_SUSPEND', 'USER_ACTIVE', 'USER_DELETE', 'USER_UPDATE',
   'BUDGET_CREATE', 'BUDGET_UPDATE', 'BUDGET_DELETE', 'BUDGET_UTILIZE',
   'INCOME_CREATE', 'INCOME_UPDATE', 'INCOME_DELETE',
@@ -14,7 +15,16 @@ const ACTIONS = [
   'REPORT_CREATE', 'REPORT_PUBLISH', 'REPORT_DELETE'
 ];
 
+const CREATOR_ACTIONS = [
+  'CREATOR_INITIALIZED', 'CREATOR_SECURITY_UPDATED',
+  'ADMIN_INVITATION_CREATED', 'ADMIN_INVITATION_ACCEPTED', 'ADMIN_INVITATION_REVOKED',
+  'ADMIN_INVITATION_EXPIRED', 'ADMIN_ACCOUNT_REPLACED',
+  'PASSWORD_RECOVERY_REQUESTED', 'OTP_VERIFICATION_SUCCESS', 'OTP_VERIFICATION_FAILED', 'PASSWORD_RESET_SUCCESS'
+];
+
 export const AuditLog: React.FC = () => {
+  const { user } = useAuth();
+  const ACTIONS = user?.role === 'creator' ? [...BASE_ACTIONS, ...CREATOR_ACTIONS] : BASE_ACTIONS;
   const [logs, setLogs] = useState<AuditLogType[]>([]);
   const [loading, setLoading] = useState(true);
 

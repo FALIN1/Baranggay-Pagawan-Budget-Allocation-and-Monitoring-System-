@@ -18,6 +18,17 @@ router.get('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), as
     `;
     const params = [];
 
+    // Creator activity privacy: non-Creator accounts must never see Creator audit logs or timestamps
+    if (req.user.role !== ROLES.CREATOR) {
+      query += `
+        AND COALESCE(u.role, '') != 'creator'
+        AND a.action NOT LIKE 'CREATOR_%'
+        AND a.action NOT LIKE 'ADMIN_INVITATION_%'
+        AND a.action != 'ADMIN_ACCOUNT_REPLACED'
+        AND NOT (a.action = 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT' AND LOWER(COALESCE(a.details, '')) LIKE '%creator%')
+      `;
+    }
+
     if (action) {
       params.push(action);
       query += ` AND a.action = $${params.length}`;

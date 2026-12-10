@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
+import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { ExpenditureRecord, BudgetItem } from '../types';
@@ -79,9 +80,16 @@ export const Expenditures: React.FC = () => {
   const [modalFileCategory, setModalFileCategory] = useState(EXP_DOC_CATEGORIES[0]);
   const [submitting, setSubmitting] = useState(false);
 
+  const [searchParams] = useSearchParams();
   const isTreasurer = user?.role === 'barangay_treasurer';
-  const isCaptain = user?.role === 'barangay_captain';
-  const isAdmin = ['barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+  const isCaptain = ['creator', 'barangay_captain'].includes(user?.role || '');
+  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+
+  useEffect(() => {
+    if (isAdmin && searchParams.get('action') === 'new') {
+      setIsModalOpen(true);
+    }
+  }, [isAdmin, searchParams]);
 
   const { register, handleSubmit, reset, watch, setValue, formState: { errors } } = useForm({
     defaultValues: {

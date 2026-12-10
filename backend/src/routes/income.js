@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const { ROLES } = require('../config/security');
+const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const {
   supportingUpload,
   SUPPORTING_ALLOWED_EXTS,
@@ -90,14 +90,19 @@ router.get('/', authenticateToken, async (req, res) => {
     query += ' ORDER BY i.date DESC, i.created_at DESC';
     const records = await db.all(query, params);
     const attMap = isResident ? new Map() : await loadAttachmentsMap('income_record_id', records.map(r => r.id), false);
+    const creatorIds = await getCreatorIdSet(db);
 
     res.json(
-      records.map(r => ({
-        ...r,
-        fiscal_year: r.fiscal_year || (r.date ? parseInt(String(r.date).slice(0, 4), 10) : new Date().getFullYear()),
-        funding_source: r.funding_source || resolveFundingSource(r.category),
-        attachments: isResident ? [] : (attMap.get(r.id) || [])
-      }))
+      records.map(r => {
+        const redacted = redactCreatorMetadata(r, creatorIds, req.user.role);
+        const atts = isResident ? [] : (attMap.get(r.id) || []).map(a => redactCreatorMetadata(a, creatorIds, req.user.role));
+        return {
+          ...redacted,
+          fiscal_year: r.fiscal_year || (r.date ? parseInt(String(r.date).slice(0, 4), 10) : new Date().getFullYear()),
+          funding_source: r.funding_source || resolveFundingSource(r.category),
+          attachments: atts
+        };
+      })
     );
   } catch (err) {
     console.error(err);
@@ -169,13 +174,16 @@ router.get('/:id', authenticateToken, async (req, res) => {
 
     const isResident = req.user.role === ROLES.RESIDENT;
     const allAtts = isResident ? [] : ((await loadAttachmentsMap('income_record_id', [record.id], true)).get(record.id) || []);
+    const creatorIds = await getCreatorIdSet(db);
+    const redactedRecord = redactCreatorMetadata(record, creatorIds, req.user.role);
+    const redactedAtts = allAtts.map(a => redactCreatorMetadata(a, creatorIds, req.user.role));
 
     res.json({
-      ...record,
+      ...redactedRecord,
       fiscal_year: record.fiscal_year || (record.date ? parseInt(String(record.date).slice(0, 4), 10) : new Date().getFullYear()),
       funding_source: record.funding_source || resolveFundingSource(record.category),
-      attachments: allAtts.filter(a => !a.is_archived),
-      archived_attachments: allAtts.filter(a => a.is_archived)
+      attachments: redactedAtts.filter(a => !a.is_archived),
+      archived_attachments: redactedAtts.filter(a => a.is_archived)
     });
   } catch (err) {
     console.error(err);

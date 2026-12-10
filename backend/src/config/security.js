@@ -177,6 +177,47 @@ function getAllowedCorsOrigins() {
     .filter(Boolean);
 }
 
+/**
+ * Redacts Creator user identifiers, names, and action timestamps from records
+ * when viewed by any account other than the authenticated Creator.
+ */
+function redactCreatorMetadata(record, creatorIdsSet, viewerRole) {
+  if (!record || viewerRole === ROLES.CREATOR || !creatorIdsSet || creatorIdsSet.size === 0) {
+    return record;
+  }
+  const clone = { ...record };
+  const actorPairs = [
+    ['created_by', 'created_by_name', ['created_at', 'updated_at']],
+    ['recorded_by', 'recorded_by_name', ['created_at', 'updated_at']],
+    ['updated_by', 'updated_by_name', ['updated_at']],
+    ['approved_by', 'approved_by_name', ['approved_at']],
+    ['submitted_by', 'submitted_by_name', ['submitted_at']],
+    ['reviewed_by', 'reviewed_by_name', ['reviewed_at']],
+    ['acted_by', 'acted_by_name', ['acted_at']],
+    ['uploaded_by', 'uploaded_by_name', ['created_at', 'uploaded_at']],
+    ['published_by', 'published_by_name', ['published_at', 'created_at']],
+    ['reversed_by', 'reversed_by_name', ['reversed_at']],
+    ['requested_by', 'requested_by_name', ['requested_at', 'created_at']]
+  ];
+
+  for (const [idField, nameField, tsFields] of actorPairs) {
+    const actorId = clone[idField] !== undefined && clone[idField] !== null ? Number(clone[idField]) : null;
+    if (actorId && creatorIdsSet.has(actorId)) {
+      clone[idField] = null;
+      if (nameField in clone) clone[nameField] = 'System';
+      for (const tsField of tsFields) {
+        if (tsField in clone) clone[tsField] = null;
+      }
+    }
+  }
+  return clone;
+}
+
+async function getCreatorIdSet(db) {
+  const rows = await db.all('SELECT id FROM users WHERE role = $1', [ROLES.CREATOR]);
+  return new Set(rows.map(r => Number(r.id)));
+}
+
 module.exports = {
   ROLES,
   ADMIN_ROLES,
@@ -193,5 +234,7 @@ module.exports = {
   sanitizePlainText,
   assertSafeObjectKey,
   assertSafeUploadPath,
-  getAllowedCorsOrigins
+  getAllowedCorsOrigins,
+  redactCreatorMetadata,
+  getCreatorIdSet
 };

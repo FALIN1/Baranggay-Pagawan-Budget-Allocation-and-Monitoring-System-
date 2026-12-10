@@ -7,7 +7,7 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { parseChecklist, syncBudgetItemDocumentStatus } = require('../utils/projectDocuments');
-const { ROLES } = require('../config/security');
+const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const { DISALLOWED_EXTS, scanAndValidateUploadedFile } = require('../utils/fileScanner');
 const {
   supportingUpload,
@@ -111,7 +111,8 @@ router.get('/', authenticateToken, async (req, res) => {
 
     query += ' ORDER BY COALESCE(d.is_archived, FALSE) ASC, d.created_at DESC, d.id DESC';
     const docs = await db.all(query, params);
-    res.json(docs);
+    const creatorIds = await getCreatorIdSet(db);
+    res.json(docs.map(doc => redactCreatorMetadata(doc, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving documents.' });

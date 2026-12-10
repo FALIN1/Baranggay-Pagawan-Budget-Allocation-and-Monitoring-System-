@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const { ROLES } = require('../config/security');
+const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const {
   supportingUpload,
   SUPPORTING_ALLOWED_EXTS,
@@ -119,10 +119,11 @@ router.get('/', authenticateToken, async (req, res) => {
 
     const isResident = req.user.role === ROLES.RESIDENT;
     const attMap = isResident ? new Map() : await loadAttachmentsMap('expenditure_record_id', records.map(r => r.id), false);
+    const creatorIds = await getCreatorIdSet(db);
 
     res.json(records.map(r => ({
-      ...r,
-      attachments: attMap.get(r.id) || []
+      ...redactCreatorMetadata(r, creatorIds, req.user.role),
+      attachments: (attMap.get(r.id) || []).map(a => redactCreatorMetadata(a, creatorIds, req.user.role))
     })));
   } catch (err) {
     console.error(err);
@@ -177,11 +178,13 @@ router.get('/:id', authenticateToken, async (req, res) => {
 
     const isResident = req.user.role === ROLES.RESIDENT;
     const allAtts = isResident ? [] : ((await loadAttachmentsMap('expenditure_record_id', [record.id], true)).get(record.id) || []);
+    const creatorIds = await getCreatorIdSet(db);
+    const redactedAtts = allAtts.map(a => redactCreatorMetadata(a, creatorIds, req.user.role));
 
     res.json({
-      ...record,
-      attachments: allAtts.filter(a => !a.is_archived),
-      archived_attachments: allAtts.filter(a => a.is_archived)
+      ...redactCreatorMetadata(record, creatorIds, req.user.role),
+      attachments: redactedAtts.filter(a => !a.is_archived),
+      archived_attachments: redactedAtts.filter(a => a.is_archived)
     });
   } catch (err) {
     console.error(err);

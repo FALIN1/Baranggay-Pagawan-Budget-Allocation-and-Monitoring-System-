@@ -53,8 +53,8 @@ export const Reports: React.FC = () => {
   } | null>(null);
   const [calculating, setCalculating] = useState(false);
 
-  const isCaptain = user?.role === 'barangay_captain';
-  const isAdmin = ['barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
+  const isCaptain = ['creator', 'barangay_captain'].includes(user?.role || '');
+  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
 
   const { register, handleSubmit, watch, reset, formState: { errors } } = useForm({
     defaultValues: {

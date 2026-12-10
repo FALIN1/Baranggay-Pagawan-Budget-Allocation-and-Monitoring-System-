@@ -386,6 +386,84 @@ async function runTests() {
     assert(!(fundList.data || []).some((f) => Number(f.fiscal_year) === 2026));
     pass('PostgreSQL AIP approval, eligible fiscal year dropdown, income recording, and fund status');
 
+    // 8. Creator full administrative control & Creator activity privacy / timestamp protection
+    const creatorProject = await reqJson(baseUrl, 'POST', '/api/budget', {
+      token: creatorToken,
+      body: {
+        title: 'Creator Water System Project',
+        department: 'Infrastructure',
+        category: 'Capital Outlay',
+        allocated_amount: 100000,
+        funding_source: 'General Fund',
+        aip_year: 2025,
+        description: 'Created by System Creator',
+        sdg_ids: [6]
+      }
+    });
+    assert.strictEqual(creatorProject.status, 201, `Creator project create failed: ${JSON.stringify(creatorProject.data)}`);
+
+    const creatorIncome = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: creatorToken,
+      body: {
+        source: 'Creator Recorded Local Fee',
+        amount: 5000,
+        date: '2024-03-10',
+        fiscal_year: 2024,
+        category: 'Local Taxes & Fees',
+        funding_source: 'General Fund',
+        reference_number: 'CR-INC-001'
+      }
+    });
+    assert.strictEqual(creatorIncome.status, 201, `Creator income create failed: ${JSON.stringify(creatorIncome.data)}`);
+
+    const creatorReport = await reqJson(baseUrl, 'POST', '/api/reports', {
+      token: creatorToken,
+      body: {
+        title: 'FY 2024 Creator Transparency Report',
+        period: 'Annual 2024',
+        year: 2024,
+        content: 'Official FY 2024 summary'
+      }
+    });
+    assert.strictEqual(creatorReport.status, 201, `Creator report create failed: ${JSON.stringify(creatorReport.data)}`);
+
+    // Audit log privacy: Creator sees Creator events & timestamps; Barangay Captain must NOT
+    const creatorAudit = await reqJson(baseUrl, 'GET', '/api/audit', { token: creatorToken });
+    assert.strictEqual(creatorAudit.status, 200);
+    assert(creatorAudit.data.some((l) => l.action === 'CREATOR_INITIALIZED' && l.created_at), 'Creator must see own audit logs and timestamps');
+    assert(creatorAudit.data.some((l) => l.role === 'creator'), 'Creator audit log must include Creator role events');
+
+    const captainAudit = await reqJson(baseUrl, 'GET', '/api/audit', { token: adminTokens.barangay_captain });
+    assert.strictEqual(captainAudit.status, 200);
+    assert(!captainAudit.data.some((l) => l.role === 'creator'), 'Barangay Captain must NOT see Creator audit rows');
+    assert(!captainAudit.data.some((l) => String(l.action || '').startsWith('CREATOR_')), 'Barangay Captain must NOT see CREATOR_* audit events');
+    assert(!captainAudit.data.some((l) => String(l.action || '').startsWith('ADMIN_INVITATION_')), 'Barangay Captain must NOT see ADMIN_INVITATION_* audit events');
+
+    const treasurerAudit = await reqJson(baseUrl, 'GET', '/api/audit', { token: adminTokens.barangay_treasurer });
+    assert.strictEqual(treasurerAudit.status, 403, 'Barangay Treasurer must not access audit logs');
+
+    // Dashboard recentActivity & record metadata privacy
+    const captainCharts = await reqJson(baseUrl, 'GET', '/api/dashboard/charts?year=2024', { token: adminTokens.barangay_captain });
+    assert.strictEqual(captainCharts.status, 200);
+    assert(!captainCharts.data.recentActivity.some((a) => a.description === 'Creator Recorded Local Fee'), 'Creator income must not appear in non-Creator recentActivity feed');
+
+    const creatorCharts = await reqJson(baseUrl, 'GET', '/api/dashboard/charts?year=2024', { token: creatorToken });
+    assert.strictEqual(creatorCharts.status, 200);
+    assert(creatorCharts.data.recentActivity.some((a) => a.description === 'Creator Recorded Local Fee'), 'Creator must see own recentActivity');
+
+    const captainIncomeList = await reqJson(baseUrl, 'GET', '/api/income', { token: adminTokens.barangay_captain });
+    const redactedInc = captainIncomeList.data.find((i) => i.reference_number === 'CR-INC-001');
+    assert(redactedInc, 'Financial income row remains in ledger for accounting accuracy');
+    assert.strictEqual(redactedInc.recorded_by, null, 'Creator user id must be redacted for non-Creator');
+    assert.strictEqual(redactedInc.recorded_by_name, 'System', 'Creator name must be redacted for non-Creator');
+    assert.strictEqual(redactedInc.created_at, null, 'Creator timestamp must be redacted for non-Creator');
+
+    const creatorIncomeList = await reqJson(baseUrl, 'GET', '/api/income', { token: creatorToken });
+    const fullInc = creatorIncomeList.data.find((i) => i.reference_number === 'CR-INC-001');
+    assert(fullInc && fullInc.created_at && fullInc.recorded_by, 'Creator must see own unredacted record and timestamp');
+
+    pass('Creator full administrative access, audit privacy, and timestamp protection');
+
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
       console.log(`[${r.status}] ${r.name}`);

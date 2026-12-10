@@ -10,7 +10,7 @@ import {
 } from 'recharts';
 import { 
   Wallet, TrendingUp, TrendingDown, DollarSign, 
-  Clock, FolderKanban, Plus, FileSpreadsheet, UserCog, ArrowUpRight, Target
+  Clock, FolderKanban, Plus, FileSpreadsheet, UserCog, ArrowUpRight, Target, MailPlus, ShieldAlert
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -229,25 +229,39 @@ export const Dashboard: React.FC = () => {
       {/* Quick Actions Panel */}
       <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
         <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Quick Actions</h3>
-        <div className="flex flex-wrap gap-3">
-          {['barangay_captain', 'barangay_treasurer'].includes(user?.role || '') && (
+        <div className="flex flex-wrap gap-2.5 sm:gap-3">
+          {['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '') && (
             <>
               <button 
-                onClick={() => handleQuickAction('/admin/budget')}
+                onClick={() => handleQuickAction('/admin/budget?action=new-aip')}
                 className="flex items-center gap-2 px-4 py-2.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors"
               >
                 <Plus size={16} />
-                <span>Input Full Year AIP</span>
+                <span>Create New AIP</span>
               </button>
               <button 
-                onClick={() => handleQuickAction('/admin/income')}
+                onClick={() => handleQuickAction('/admin/budget?action=new-project')}
+                className="flex items-center gap-2 px-4 py-2.5 bg-emerald-800 text-white text-xs font-bold rounded-lg hover:bg-emerald-900 transition-colors"
+              >
+                <FolderKanban size={16} />
+                <span>Create New Project</span>
+              </button>
+              <button 
+                onClick={() => handleQuickAction('/admin/budget')}
+                className="flex items-center gap-2 px-4 py-2.5 bg-green-700 text-white text-xs font-bold rounded-lg hover:bg-green-800 transition-colors"
+              >
+                <Wallet size={16} />
+                <span>Add Budget Allocation</span>
+              </button>
+              <button 
+                onClick={() => handleQuickAction('/admin/income?action=new')}
                 className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 text-white text-xs font-bold rounded-lg hover:bg-emerald-850 transition-colors"
               >
                 <Plus size={16} />
                 <span>Record Income</span>
               </button>
               <button 
-                onClick={() => handleQuickAction('/admin/expenditures')}
+                onClick={() => handleQuickAction('/admin/expenditures?action=new')}
                 className="flex items-center gap-2 px-4 py-2.5 bg-amber-700 text-white text-xs font-bold rounded-lg hover:bg-amber-850 transition-colors"
               >
                 <Plus size={16} />
@@ -255,7 +269,7 @@ export const Dashboard: React.FC = () => {
               </button>
             </>
           )}
-          {user?.role === 'barangay_captain' && (
+          {['creator', 'barangay_captain'].includes(user?.role || '') && (
             <>
               <button 
                 onClick={() => handleQuickAction('/admin/expenditures?status=pending')}
@@ -269,25 +283,41 @@ export const Dashboard: React.FC = () => {
                 className="flex items-center gap-2 px-4 py-2.5 bg-sky-700 text-white text-xs font-bold rounded-lg hover:bg-sky-850 transition-colors"
               >
                 <UserCog size={16} />
-                <span>Manage Users / Approve Residents</span>
+                <span>Manage User Accounts</span>
+              </button>
+              <button 
+                onClick={() => handleQuickAction('/admin/audit')}
+                className="flex items-center gap-2 px-4 py-2.5 bg-purple-700 text-white text-xs font-bold rounded-lg hover:bg-purple-800 transition-colors"
+              >
+                <ShieldAlert size={16} />
+                <span>Audit Logs</span>
               </button>
             </>
           )}
-          {['barangay_captain', 'barangay_secretary'].includes(user?.role || '') && (
+          {user?.role === 'creator' && (
+            <button 
+              onClick={() => handleQuickAction('/admin/accounts?tab=invitations')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-blue-700 text-white text-xs font-bold rounded-lg hover:bg-blue-800 transition-colors"
+            >
+              <MailPlus size={16} />
+              <span>Invite Barangay Official</span>
+            </button>
+          )}
+          {['creator', 'barangay_captain', 'barangay_secretary'].includes(user?.role || '') && (
             <>
               <button 
-                onClick={() => handleQuickAction('/admin/documents')}
+                onClick={() => handleQuickAction('/admin/documents?action=upload')}
                 className="flex items-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-bold rounded-lg hover:bg-teal-850 transition-colors"
               >
                 <Plus size={16} />
-                <span>Upload Official Document</span>
+                <span>Upload Document</span>
               </button>
               <button 
                 onClick={() => handleQuickAction('/admin/reports')}
                 className="flex items-center gap-2 px-4 py-2.5 bg-slate-700 text-white text-xs font-bold rounded-lg hover:bg-slate-850 transition-colors"
               >
                 <FileSpreadsheet size={16} />
-                <span>Create Report</span>
+                <span>Generate Reports</span>
               </button>
             </>
           )}

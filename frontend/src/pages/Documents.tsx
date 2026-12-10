@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -42,7 +43,14 @@ export const Documents: React.FC = () => {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const canUpload = ['barangay_captain', 'barangay_secretary'].includes(user?.role || '');
+  const [searchParams] = useSearchParams();
+  const canUpload = ['creator', 'barangay_captain', 'barangay_secretary'].includes(user?.role || '');
+
+  useEffect(() => {
+    if (canUpload && searchParams.get('action') === 'upload') {
+      setIsUploadOpen(true);
+    }
+  }, [canUpload, searchParams]);
 
   const { register, handleSubmit, reset, formState: { errors } } = useForm({
     defaultValues: {

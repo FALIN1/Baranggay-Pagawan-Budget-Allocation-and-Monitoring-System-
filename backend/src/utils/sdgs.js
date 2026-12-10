@@ -112,7 +112,7 @@ async function getSdgDashboardSummary(year) {
     `SELECT COUNT(DISTINCT bi.id)::int AS aligned_projects_count,
             COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
      FROM budget_items bi
-     WHERE EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
+     WHERE bi.id IN (SELECT DISTINCT budget_item_id FROM project_sdgs)
        ${biYearFilter}`,
     yearParams
   );
@@ -122,24 +122,51 @@ async function getSdgDashboardSummary(year) {
             COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
      FROM budget_items bi
      WHERE ${approvedCond}
-       AND EXISTS (SELECT 1 FROM project_sdgs ps WHERE ps.budget_item_id = bi.id)
+       AND bi.id IN (SELECT DISTINCT budget_item_id FROM project_sdgs)
        ${biYearFilter}`,
     yearParams
   );
 
-  const sdgRows = await db.all(
+  const rawSdgJoins = await db.all(
     `SELECT s.id, s.number, s.name, s.color, s.icon,
-            COUNT(DISTINCT bi.id)::int AS project_count,
-            COALESCE(SUM(bi.allocated_amount), 0) AS total_budget,
-            COUNT(DISTINCT CASE WHEN ${approvedCond} THEN bi.id END)::int AS approved_project_count,
-            COALESCE(SUM(CASE WHEN ${approvedCond} THEN bi.allocated_amount ELSE 0 END), 0) AS approved_budget
+            bi.id AS project_id, bi.allocated_amount, bi.approval_status, bi.status
      FROM sdgs s
      LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
      LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter}
-     GROUP BY s.id, s.number, s.name, s.color, s.icon
      ORDER BY s.number ASC`,
     yearParams
   );
+
+  const sdgMap = new Map();
+  for (const row of rawSdgJoins) {
+    if (!sdgMap.has(row.id)) {
+      sdgMap.set(row.id, {
+        id: row.id,
+        number: row.number,
+        name: row.name,
+        color: row.color,
+        icon: row.icon,
+        _projIds: new Set(),
+        _appProjIds: new Set(),
+        project_count: 0,
+        total_budget: 0,
+        approved_project_count: 0,
+        approved_budget: 0
+      });
+    }
+    const bucket = sdgMap.get(row.id);
+    if (row.project_id && !bucket._projIds.has(row.project_id)) {
+      bucket._projIds.add(row.project_id);
+      bucket.project_count += 1;
+      bucket.total_budget += Number(row.allocated_amount || 0);
+      if (row.approval_status === 'Approved' && row.status !== 'cancelled') {
+        bucket._appProjIds.add(row.project_id);
+        bucket.approved_project_count += 1;
+        bucket.approved_budget += Number(row.allocated_amount || 0);
+      }
+    }
+  }
+  const sdgRows = Array.from(sdgMap.values()).map(({ _projIds, _appProjIds, ...rest }) => rest);
 
   const activeSdgsCount = sdgRows.filter(r => Number(r.project_count) > 0).length;
   const approvedActiveSdgsCount = sdgRows.filter(r => Number(r.approved_project_count) > 0).length;

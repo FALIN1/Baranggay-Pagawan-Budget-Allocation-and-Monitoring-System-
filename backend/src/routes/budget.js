@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const { ROLES } = require('../config/security');
+const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const {
   DEFAULT_REQUIRED_DOCUMENTS,
   parseChecklist,
@@ -198,7 +198,8 @@ router.get('/', authenticateToken, async (req, res) => {
       });
     }
 
-    res.json(enriched);
+    const creatorIds = await getCreatorIdSet(db);
+    res.json(enriched.map(item => redactCreatorMetadata(item, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving budget items.' });
@@ -257,10 +258,11 @@ router.get('/aip-submissions', authenticateToken, async (req, res) => {
       LEFT JOIN users u ON h.acted_by = u.id
       ORDER BY h.acted_at DESC, h.id DESC
     `);
+    const creatorIds = await getCreatorIdSet(db);
     const histMap = new Map();
     for (const h of historyRows) {
       if (!histMap.has(h.aip_submission_id)) histMap.set(h.aip_submission_id, []);
-      histMap.get(h.aip_submission_id).push(h);
+      histMap.get(h.aip_submission_id).push(redactCreatorMetadata(h, creatorIds, req.user.role));
     }
 
     const hydrated = [];
@@ -273,7 +275,7 @@ router.get('/aip-submissions', authenticateToken, async (req, res) => {
         storedMissing = [];
       }
       hydrated.push({
-        ...s,
+        ...redactCreatorMetadata(s, creatorIds, req.user.role),
         funding_status: await computeAipFundingStatus(s.aip_year, s.status),
         project_count: live.projectCount,
         total_original_allocated: live.totalOriginal,

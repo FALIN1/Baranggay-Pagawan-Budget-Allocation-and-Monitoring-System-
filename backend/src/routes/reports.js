@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const { ROLES } = require('../config/security');
+const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const { getFiscalYearFinancialSummary, computeAipFundingStatus, formatImplementationStatus, round2 } = require('../utils/accounting');
 
 const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
@@ -218,7 +218,9 @@ router.get('/', authenticateToken, async (req, res) => {
       query += " WHERE r.status = 'published'";
     }
     query += ' ORDER BY r.year DESC, r.quarter DESC NULLS LAST, r.created_at DESC';
-    res.json(await db.all(query));
+    const rows = await db.all(query);
+    const creatorIds = await getCreatorIdSet(db);
+    res.json(rows.map(row => redactCreatorMetadata(row, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving reports.' });
@@ -239,7 +241,8 @@ router.get('/:id', authenticateToken, async (req, res) => {
     if (req.user.role === ROLES.RESIDENT && report.status !== 'published') {
       return res.status(403).json({ message: 'Access denied. Report is not published.' });
     }
-    res.json(report);
+    const creatorIds = await getCreatorIdSet(db);
+    res.json(redactCreatorMetadata(report, creatorIds, req.user.role));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving report.' });

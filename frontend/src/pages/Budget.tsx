@@ -141,8 +141,17 @@ export const Budget: React.FC = () => {
   const [revisionModalProjectId, setRevisionModalProjectId] = useState<number | null>(null);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
 
-  const isAdmin = ['barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
-  const canManageProjectDocs = ['barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
+  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+  const canManageProjectDocs = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
+
+  useEffect(() => {
+    const action = searchParams.get('action');
+    if (isAdmin && (action === 'new-aip' || action === 'new-project')) {
+      handleOpenBulkModal();
+    } else if (action === 'revisions') {
+      setIsRevisionsOpen(true);
+    }
+  }, [isAdmin, searchParams]);
 
   const { register, handleSubmit, setValue, formState: { errors } } = useForm({
     defaultValues: {
