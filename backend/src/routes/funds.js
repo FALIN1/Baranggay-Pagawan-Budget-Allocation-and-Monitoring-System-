@@ -127,56 +127,60 @@ router.get('/', authenticateToken, async (req, res) => {
       funds = funds.filter(f => approvedYearSet.has(Number(f.fiscal_year)));
     }
 
-    const enrichedFunds = [];
-    for (const fund of funds) {
-      const synced = (await syncFundLedger(fund.id)) || fund;
-      const aliasList = getFundAliases(fund);
-      const agg = await db.get(
-        `SELECT
-           COALESCE(SUM(allocated_amount), 0) AS proposed_aip_allocated,
-           COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS approved_aip_allocated,
-           COUNT(id)::int AS aip_project_count
-         FROM budget_items
-         WHERE aip_year = $1
-           AND status != 'cancelled'
-           AND LOWER(TRIM(COALESCE(funding_source, ''))) = ANY($2::text[])`,
-        [fund.fiscal_year, aliasList]
-      );
+    const enrichedFunds = await Promise.all(
+      funds.map(async (fund) => {
+        const aliasList = getFundAliases(fund);
+        const [syncedRow, agg, aipSub] = await Promise.all([
+          syncFundLedger(fund.id),
+          db.get(
+            `SELECT
+               COALESCE(SUM(allocated_amount), 0) AS proposed_aip_allocated,
+               COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS approved_aip_allocated,
+               COUNT(id)::int AS aip_project_count
+             FROM budget_items
+             WHERE aip_year = $1
+               AND status != 'cancelled'
+               AND LOWER(TRIM(COALESCE(funding_source, ''))) = ANY($2::text[])`,
+            [fund.fiscal_year, aliasList]
+          ),
+          db.get('SELECT status FROM aip_submissions WHERE aip_year = $1', [fund.fiscal_year])
+        ]);
 
-      const proposedAipAllocated = round2(agg ? agg.proposed_aip_allocated : 0);
-      const approvedAipAllocated = round2(agg ? agg.approved_aip_allocated : 0);
-      const aipAllocated = approvedAipAllocated > 0 ? approvedAipAllocated : proposedAipAllocated;
-      const aipProjectCount = agg ? Number(agg.aip_project_count) : 0;
-      const totalAmt = round2(synced.total_amount);
-      const remainingAllocation = round2(aipAllocated - round2(synced.used_amount));
-      const cashUtilization = aipAllocated > 0 ? round2((round2(synced.used_amount) / aipAllocated) * 100) : 0;
-      const unallocatedBalance = round2(totalAmt - approvedAipAllocated);
-      const unfundedAipGap = round2(Math.max(0, approvedAipAllocated - totalAmt));
-      const aipSub = await db.get('SELECT status FROM aip_submissions WHERE aip_year = $1', [fund.fiscal_year]);
-      const effectiveAipStatus = aipSub?.status || (approvedAipAllocated > 0 ? 'Approved' : 'Draft');
-      const fundingStatus = await computeAipFundingStatus(fund.fiscal_year, effectiveAipStatus, fund.fund_name);
+        const synced = syncedRow || fund;
+        const proposedAipAllocated = round2(agg ? agg.proposed_aip_allocated : 0);
+        const approvedAipAllocated = round2(agg ? agg.approved_aip_allocated : 0);
+        const aipAllocated = approvedAipAllocated > 0 ? approvedAipAllocated : proposedAipAllocated;
+        const aipProjectCount = agg ? Number(agg.aip_project_count) : 0;
+        const totalAmt = round2(synced.total_amount);
+        const remainingAllocation = round2(aipAllocated - round2(synced.used_amount));
+        const cashUtilization = aipAllocated > 0 ? round2((round2(synced.used_amount) / aipAllocated) * 100) : 0;
+        const unallocatedBalance = round2(totalAmt - approvedAipAllocated);
+        const unfundedAipGap = round2(Math.max(0, approvedAipAllocated - totalAmt));
+        const effectiveAipStatus = aipSub?.status || (approvedAipAllocated > 0 ? 'Approved' : 'Draft');
+        const fundingStatus = await computeAipFundingStatus(fund.fiscal_year, effectiveAipStatus, fund.fund_name);
 
-      enrichedFunds.push({
-        ...fund,
-        opening_balance: round2(synced.opening_balance),
-        received_amount: round2(synced.received_amount),
-        released_amount: round2(synced.released_amount),
-        total_amount: totalAmt,
-        available_amount: round2(synced.available_amount),
-        used_amount: round2(synced.used_amount),
-        pending_obligated: round2(synced.pending_obligated),
-        unobligated_cash: round2(synced.unobligated_cash),
-        proposed_aip_allocated: proposedAipAllocated,
-        approved_aip_allocated: approvedAipAllocated,
-        aip_allocated: aipAllocated,
-        remaining_allocation: remainingAllocation,
-        cash_utilization: cashUtilization,
-        aip_project_count: aipProjectCount,
-        unallocated_balance: unallocatedBalance,
-        unfunded_aip_gap: unfundedAipGap,
-        funding_status: fundingStatus
-      });
-    }
+        return {
+          ...fund,
+          opening_balance: round2(synced.opening_balance),
+          received_amount: round2(synced.received_amount),
+          released_amount: round2(synced.released_amount),
+          total_amount: totalAmt,
+          available_amount: round2(synced.available_amount),
+          used_amount: round2(synced.used_amount),
+          pending_obligated: round2(synced.pending_obligated),
+          unobligated_cash: round2(synced.unobligated_cash),
+          proposed_aip_allocated: proposedAipAllocated,
+          approved_aip_allocated: approvedAipAllocated,
+          aip_allocated: aipAllocated,
+          remaining_allocation: remainingAllocation,
+          cash_utilization: cashUtilization,
+          aip_project_count: aipProjectCount,
+          unallocated_balance: unallocatedBalance,
+          unfunded_aip_gap: unfundedAipGap,
+          funding_status: fundingStatus
+        };
+      })
+    );
 
     res.json(enrichedFunds);
   } catch (err) {

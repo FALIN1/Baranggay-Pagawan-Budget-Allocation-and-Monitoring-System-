@@ -8,6 +8,7 @@ const {
   DEFAULT_REQUIRED_DOCUMENTS,
   parseChecklist,
   getProjectDocSummary,
+  getProjectDocSummaryMap,
   syncBudgetItemDocumentStatus
 } = require('../utils/projectDocuments');
 const {
@@ -54,6 +55,7 @@ async function computeAipMissingRequirements(aipYear) {
     [aipYear]
   );
 
+  const docMap = await getProjectDocSummaryMap(projects);
   const missingList = [];
   let totalOriginal = 0;
   let totalAllocated = 0;
@@ -61,7 +63,7 @@ async function computeAipMissingRequirements(aipYear) {
   for (const p of projects) {
     totalOriginal += Number(p.original_allocated_amount ?? p.allocated_amount ?? 0);
     totalAllocated += Number(p.allocated_amount ?? 0);
-    const summary = await getProjectDocSummary(p);
+    const summary = docMap.get(p.id) || { documents_complete: false, missing_documents: [] };
     if (!summary.documents_complete) {
       missingList.push({
         budget_item_id: p.id,
@@ -172,33 +174,59 @@ router.get('/', authenticateToken, async (req, res) => {
         b.id DESC
     `;
 
-    const items = await db.all(query, params);
-    const revCounts = await db.all(`
-      SELECT budget_item_id,
-             COUNT(CASE WHEN status IN ('Submitted','Under Review','In Progress','Return for Compliance','Returned for Correction') THEN 1 END)::int AS pending_revisions,
-             COUNT(CASE WHEN status = 'Approved' THEN 1 END)::int AS approved_revisions
-      FROM aip_budget_revisions
-      GROUP BY budget_item_id
-    `);
+    const [items, revCounts, creatorIds] = await Promise.all([
+      db.all(query, params),
+      db.all(`
+        SELECT budget_item_id,
+               COUNT(CASE WHEN status IN ('Submitted','Under Review','In Progress','Return for Compliance','Returned for Correction') THEN 1 END)::int AS pending_revisions,
+               COUNT(CASE WHEN status = 'Approved' THEN 1 END)::int AS approved_revisions
+        FROM aip_budget_revisions
+        GROUP BY budget_item_id
+      `),
+      getCreatorIdSet(db)
+    ]);
     const revMap = new Map(revCounts.map(r => [r.budget_item_id, r]));
 
-    const withSdgs = await attachSdgsToProjects(items);
-    const enriched = [];
-    for (const item of withSdgs) {
-      const docSummary = await getProjectDocSummary(item);
-      const revInfo = revMap.get(item.id) || { pending_revisions: 0, approved_revisions: 0 };
-      const approvalStatus = item.approval_status || 'Draft';
-      enriched.push({
-        ...item,
-        ...docSummary,
-        implementation_status: formatImplementationStatus(item.status),
-        funding_status: await computeAipFundingStatus(item.aip_year, approvalStatus, item.funding_source),
-        pending_revisions_count: Number(revInfo.pending_revisions || 0),
-        approved_revisions_count: Number(revInfo.approved_revisions || 0)
-      });
-    }
+    const [withSdgs, docSummaryMap] = await Promise.all([
+      attachSdgsToProjects(items),
+      getProjectDocSummaryMap(items)
+    ]);
 
-    const creatorIds = await getCreatorIdSet(db);
+    // Memoize funding status per (aip_year, approval_status, funding_source) within this request
+    const fundingStatusCache = new Map();
+    const getCachedFundingStatus = (yr, appStatus, src) => {
+      const key = `${yr}:${appStatus}:${src || ''}`;
+      if (!fundingStatusCache.has(key)) {
+        fundingStatusCache.set(key, computeAipFundingStatus(yr, appStatus, src));
+      }
+      return fundingStatusCache.get(key);
+    };
+
+    const enriched = await Promise.all(
+      withSdgs.map(async (item) => {
+        const docSummary = docSummaryMap.get(item.id) || {
+          required_documents: [],
+          checklist: [],
+          attached_documents: [],
+          required_count: 0,
+          checked_count: 0,
+          uploaded_count: 0,
+          missing_documents: [],
+          documents_complete: false
+        };
+        const revInfo = revMap.get(item.id) || { pending_revisions: 0, approved_revisions: 0 };
+        const approvalStatus = item.approval_status || 'Draft';
+        return {
+          ...item,
+          ...docSummary,
+          implementation_status: formatImplementationStatus(item.status),
+          funding_status: await getCachedFundingStatus(item.aip_year, approvalStatus, item.funding_source),
+          pending_revisions_count: Number(revInfo.pending_revisions || 0),
+          approved_revisions_count: Number(revInfo.approved_revisions || 0)
+        };
+      })
+    );
+
     res.json(enriched.map(item => redactCreatorMetadata(item, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
@@ -265,27 +293,31 @@ router.get('/aip-submissions', authenticateToken, async (req, res) => {
       histMap.get(h.aip_submission_id).push(redactCreatorMetadata(h, creatorIds, req.user.role));
     }
 
-    const hydrated = [];
-    for (const s of submissions) {
-      const live = await computeAipMissingRequirements(s.aip_year);
-      let storedMissing = [];
-      try {
-        storedMissing = JSON.parse(s.missing_requirements || '[]');
-      } catch {
-        storedMissing = [];
-      }
-      hydrated.push({
-        ...redactCreatorMetadata(s, creatorIds, req.user.role),
-        funding_status: await computeAipFundingStatus(s.aip_year, s.status),
-        project_count: live.projectCount,
-        total_original_allocated: live.totalOriginal,
-        total_allocated: live.totalAllocated,
-        incomplete_projects_count: live.missingCount,
-        live_missing_requirements: live.missingList,
-        missing_requirements_parsed: storedMissing,
-        history: histMap.get(s.id) || []
-      });
-    }
+    const hydrated = await Promise.all(
+      submissions.map(async (s) => {
+        const [live, fundingStatus] = await Promise.all([
+          computeAipMissingRequirements(s.aip_year),
+          computeAipFundingStatus(s.aip_year, s.status)
+        ]);
+        let storedMissing = [];
+        try {
+          storedMissing = JSON.parse(s.missing_requirements || '[]');
+        } catch {
+          storedMissing = [];
+        }
+        return {
+          ...redactCreatorMetadata(s, creatorIds, req.user.role),
+          funding_status: fundingStatus,
+          project_count: live.projectCount,
+          total_original_allocated: live.totalOriginal,
+          total_allocated: live.totalAllocated,
+          incomplete_projects_count: live.missingCount,
+          live_missing_requirements: live.missingList,
+          missing_requirements_parsed: storedMissing,
+          history: histMap.get(s.id) || []
+        };
+      })
+    );
 
     res.json(hydrated);
   } catch (err) {

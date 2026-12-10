@@ -49,16 +49,8 @@ function parseChecklist(raw, forceUnchecked = false) {
   return normalized;
 }
 
-async function getProjectDocSummary(budgetItem) {
+function buildDocSummaryFromDocs(budgetItem, attachedDocs) {
   const checklist = parseChecklist(budgetItem.required_documents, false);
-  const attachedDocs = await db.all(
-    `SELECT d.*, u.full_name AS uploaded_by_name
-     FROM documents d
-     LEFT JOIN users u ON d.uploaded_by = u.id
-     WHERE d.budget_item_id = $1 AND COALESCE(d.is_archived, FALSE) = FALSE
-     ORDER BY d.created_at DESC`,
-    [budgetItem.id]
-  );
 
   if (checklist.length === 0) {
     return {
@@ -102,6 +94,50 @@ async function getProjectDocSummary(budgetItem) {
   };
 }
 
+async function getProjectDocSummary(budgetItem) {
+  const attachedDocs = await db.all(
+    `SELECT d.*, u.full_name AS uploaded_by_name
+     FROM documents d
+     LEFT JOIN users u ON d.uploaded_by = u.id
+     WHERE d.budget_item_id = $1 AND COALESCE(d.is_archived, FALSE) = FALSE
+     ORDER BY d.created_at DESC`,
+    [budgetItem.id]
+  );
+  return buildDocSummaryFromDocs(budgetItem, attachedDocs);
+}
+
+/**
+ * Bulk-loads attached documents for many budget items in a single SQL query
+ * to eliminate N+1 query overhead.
+ */
+async function getProjectDocSummaryMap(budgetItems) {
+  const map = new Map();
+  if (!Array.isArray(budgetItems) || budgetItems.length === 0) return map;
+
+  const ids = budgetItems.map(b => b.id).filter(Boolean);
+  const docs = ids.length > 0
+    ? await db.all(
+        `SELECT d.*, u.full_name AS uploaded_by_name
+         FROM documents d
+         LEFT JOIN users u ON d.uploaded_by = u.id
+         WHERE d.budget_item_id = ANY($1::int[]) AND COALESCE(d.is_archived, FALSE) = FALSE
+         ORDER BY d.created_at DESC`,
+        [ids]
+      )
+    : [];
+
+  const docsByItem = new Map();
+  for (const doc of docs) {
+    if (!docsByItem.has(doc.budget_item_id)) docsByItem.set(doc.budget_item_id, []);
+    docsByItem.get(doc.budget_item_id).push(doc);
+  }
+
+  for (const item of budgetItems) {
+    map.set(item.id, buildDocSummaryFromDocs(item, docsByItem.get(item.id) || []));
+  }
+  return map;
+}
+
 async function syncBudgetItemDocumentStatus(budgetItemId) {
   if (!budgetItemId) return null;
   const item = await db.get('SELECT * FROM budget_items WHERE id = $1', [budgetItemId]);
@@ -136,5 +172,6 @@ module.exports = {
   DEFAULT_REQUIRED_DOCUMENTS,
   parseChecklist,
   getProjectDocSummary,
+  getProjectDocSummaryMap,
   syncBudgetItemDocumentStatus
 };

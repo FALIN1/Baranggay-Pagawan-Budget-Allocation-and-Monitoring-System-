@@ -188,7 +188,6 @@ export const Budget: React.FC = () => {
         `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&sdg_id=${encodeURIComponent(sdgFilter)}&search=${encodeURIComponent(searchQuery)}`
       );
       setBudgetItems(res.data);
-      fetchAvailableYears();
       return res.data;
     } catch (err: any) {
       setError(err.response?.data?.message || 'Failed to fetch budget items.');
@@ -199,6 +198,10 @@ export const Budget: React.FC = () => {
       }
     }
   };
+
+  useEffect(() => {
+    fetchAvailableYears();
+  }, []);
 
   useEffect(() => {
     const paramSdg = searchParams.get('sdg_id') || '';
