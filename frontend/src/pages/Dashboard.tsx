@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -36,6 +36,7 @@ export const Dashboard: React.FC = () => {
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const userSelectedYearRef = useRef(false);
 
   useEffect(() => {
     setSdgYear(String(selectedYear));
@@ -60,6 +61,20 @@ export const Dashboard: React.FC = () => {
           setAvailableYears(yearsRes.data);
         }
         setYearDepartments(Array.isArray(ctxRes.data?.departments) ? ctxRes.data.departments : []);
+
+        // Automatically switch from default 2024 to the latest existing AIP year when 2024 has no records
+        const latestAipYear = Number(statsRes.data?.latestAipYear || 0);
+        if (
+          !userSelectedYearRef.current &&
+          latestAipYear > 0 &&
+          latestAipYear !== selectedYear &&
+          Number(statsRes.data?.totalProposedBudget || 0) === 0 &&
+          Number(statsRes.data?.totalIncome || 0) === 0
+        ) {
+          userSelectedYearRef.current = true;
+          setSelectedYear(latestAipYear);
+          return;
+        }
       } catch (err: any) {
         console.error('Failed to load dashboard data:', err);
         setDashboardError(err?.response?.data?.message || 'Unable to load latest dashboard figures. Please try again.');
@@ -155,6 +170,7 @@ export const Dashboard: React.FC = () => {
           <select
             value={selectedYear}
             onChange={(e) => {
+              userSelectedYearRef.current = true;
               setSelectedYear(parseInt(e.target.value, 10));
               setSelectedDepartment('');
             }}

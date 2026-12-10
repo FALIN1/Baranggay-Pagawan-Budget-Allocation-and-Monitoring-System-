@@ -11,9 +11,20 @@ router.get('/stats', authenticateToken, async (req, res) => {
   const department = req.query.department ? String(req.query.department).trim() : null;
 
   try {
-    const summary = await getFiscalYearFinancialSummary(currentYear, null, department);
+    const [summary, latestYearRow] = await Promise.all([
+      getFiscalYearFinancialSummary(currentYear, null, department),
+      db.get(
+        `SELECT aip_year
+         FROM budget_items
+         WHERE aip_year IS NOT NULL AND status != 'cancelled'
+         GROUP BY aip_year
+         ORDER BY MAX(CASE WHEN approval_status = 'Approved' THEN 1 ELSE 0 END) DESC, aip_year DESC
+         LIMIT 1`
+      )
+    ]);
     res.json({
       year: summary.year,
+      latestAipYear: latestYearRow?.aip_year ? Number(latestYearRow.aip_year) : null,
       totalBudget: summary.approvedAipAllocation,
       totalProposedBudget: summary.totalProposedBudget,
       originalAipAllocation: summary.originalAipAllocation,
@@ -49,15 +60,8 @@ router.get('/charts', authenticateToken, async (req, res) => {
     const isCreatorViewer = req.user.role === 'creator';
     const creatorActivityFilter = isCreatorViewer ? '' : " AND COALESCE(u_rec.role, '') != 'creator'";
 
-    const [
-      monthlyIncRows,
-      monthlyExpRows,
-      deptBudgetData,
-      deptExpData,
-      recentIncome,
-      recentExp,
-      sdgBreakdown
-    ] = await Promise.all([
+    // Batch in small groups (max 4 concurrent queries) to avoid exhausting Supabase pooler connections
+    const [monthlyIncRows, monthlyExpRows, deptBudgetData, deptExpData] = await Promise.all([
       db.all(
         `SELECT EXTRACT(MONTH FROM date)::int AS month_num, COALESCE(SUM(amount), 0) AS total
          FROM income_records
@@ -95,7 +99,10 @@ router.get('/charts', authenticateToken, async (req, res) => {
          ORDER BY value DESC
          LIMIT 5`,
         [currentYear, ...deptParam]
-      ),
+      )
+    ]);
+
+    const [recentIncome, recentExp, sdgBreakdown] = await Promise.all([
       db.all(
         `SELECT 'income' AS tx_type, i.source AS description, i.amount, i.date, i.department, i.reference_number, i.id, i.created_at
          FROM income_records i

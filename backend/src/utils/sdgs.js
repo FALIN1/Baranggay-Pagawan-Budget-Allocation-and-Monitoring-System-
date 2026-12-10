@@ -90,53 +90,26 @@ async function getSdgDashboardSummary(year) {
   const hasYear = Number.isInteger(parsedYear) && parsedYear > 0;
   const yearParams = hasYear ? [parsedYear] : [];
   const biYearFilter = hasYear ? 'AND bi.aip_year = $1' : '';
-  const plainYearWhere = hasYear ? 'WHERE aip_year = $1' : '';
-  const approvedCond = "bi.approval_status = 'Approved' AND bi.status != 'cancelled'";
-  const plainApprovedCond = "approval_status = 'Approved' AND status != 'cancelled'";
 
-  const overallRow = await db.get(
-    `SELECT COUNT(id)::int AS total_projects, COALESCE(SUM(allocated_amount), 0) AS total_budget
-     FROM budget_items
-     ${plainYearWhere}`,
-    yearParams
-  );
+  const [projectRows, rawSdgJoins] = await Promise.all([
+    db.all(
+      `SELECT bi.id, bi.allocated_amount, bi.approval_status, bi.status
+       FROM budget_items bi
+       ${hasYear ? 'WHERE bi.aip_year = $1' : ''}`,
+      yearParams
+    ),
+    db.all(
+      `SELECT s.id, s.number, s.name, s.color, s.icon,
+              bi.id AS project_id, bi.allocated_amount, bi.approval_status, bi.status
+       FROM sdgs s
+       LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
+       LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter}
+       ORDER BY s.number ASC`,
+      yearParams
+    )
+  ]);
 
-  const approvedOverallRow = await db.get(
-    `SELECT COUNT(id)::int AS approved_projects, COALESCE(SUM(allocated_amount), 0) AS approved_budget
-     FROM budget_items
-     WHERE ${plainApprovedCond} ${hasYear ? 'AND aip_year = $1' : ''}`,
-    yearParams
-  );
-
-  const alignedRow = await db.get(
-    `SELECT COUNT(DISTINCT bi.id)::int AS aligned_projects_count,
-            COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
-     FROM budget_items bi
-     WHERE bi.id IN (SELECT DISTINCT budget_item_id FROM project_sdgs)
-       ${biYearFilter}`,
-    yearParams
-  );
-
-  const approvedAlignedRow = await db.get(
-    `SELECT COUNT(DISTINCT bi.id)::int AS aligned_projects_count,
-            COALESCE(SUM(bi.allocated_amount), 0) AS aligned_budget_total
-     FROM budget_items bi
-     WHERE ${approvedCond}
-       AND bi.id IN (SELECT DISTINCT budget_item_id FROM project_sdgs)
-       ${biYearFilter}`,
-    yearParams
-  );
-
-  const rawSdgJoins = await db.all(
-    `SELECT s.id, s.number, s.name, s.color, s.icon,
-            bi.id AS project_id, bi.allocated_amount, bi.approval_status, bi.status
-     FROM sdgs s
-     LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
-     LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter}
-     ORDER BY s.number ASC`,
-    yearParams
-  );
-
+  const alignedProjectIds = new Set();
   const sdgMap = new Map();
   for (const row of rawSdgJoins) {
     if (!sdgMap.has(row.id)) {
@@ -155,33 +128,66 @@ async function getSdgDashboardSummary(year) {
       });
     }
     const bucket = sdgMap.get(row.id);
-    if (row.project_id && !bucket._projIds.has(row.project_id)) {
-      bucket._projIds.add(row.project_id);
-      bucket.project_count += 1;
-      bucket.total_budget += Number(row.allocated_amount || 0);
-      if (row.approval_status === 'Approved' && row.status !== 'cancelled') {
-        bucket._appProjIds.add(row.project_id);
-        bucket.approved_project_count += 1;
-        bucket.approved_budget += Number(row.allocated_amount || 0);
+    if (row.project_id) {
+      alignedProjectIds.add(row.project_id);
+      if (!bucket._projIds.has(row.project_id)) {
+        bucket._projIds.add(row.project_id);
+        bucket.project_count += 1;
+        bucket.total_budget += Number(row.allocated_amount || 0);
+        if (row.approval_status === 'Approved' && row.status !== 'cancelled') {
+          bucket._appProjIds.add(row.project_id);
+          bucket.approved_project_count += 1;
+          bucket.approved_budget += Number(row.allocated_amount || 0);
+        }
       }
     }
   }
   const sdgRows = Array.from(sdgMap.values()).map(({ _projIds, _appProjIds, ...rest }) => rest);
+
+  let overallTotalProjects = 0;
+  let overallTotalBudget = 0;
+  let alignedProjectsCount = 0;
+  let alignedBudgetTotal = 0;
+  let approvedTotalProjects = 0;
+  let approvedTotalBudget = 0;
+  let approvedAlignedProjectsCount = 0;
+  let approvedAlignedBudgetTotal = 0;
+
+  for (const p of projectRows) {
+    const amt = Number(p.allocated_amount || 0);
+    const isApproved = p.approval_status === 'Approved' && p.status !== 'cancelled';
+    const isAligned = alignedProjectIds.has(p.id);
+
+    overallTotalProjects += 1;
+    overallTotalBudget += amt;
+    if (isAligned) {
+      alignedProjectsCount += 1;
+      alignedBudgetTotal += amt;
+    }
+    if (isApproved) {
+      approvedTotalProjects += 1;
+      approvedTotalBudget += amt;
+      if (isAligned) {
+        approvedAlignedProjectsCount += 1;
+        approvedAlignedBudgetTotal += amt;
+      }
+    }
+  }
 
   const activeSdgsCount = sdgRows.filter(r => Number(r.project_count) > 0).length;
   const approvedActiveSdgsCount = sdgRows.filter(r => Number(r.approved_project_count) > 0).length;
 
   return {
     year: hasYear ? parsedYear : null,
-    overallTotalProjects: Number(overallRow?.total_projects || 0),
-    overallTotalBudget: Number(overallRow?.total_budget || 0),
-    alignedProjectsCount: Number(alignedRow?.aligned_projects_count || 0),
-    alignedBudgetTotal: Number(alignedRow?.aligned_budget_total || 0),
+    overallTotalProjects,
+    overallTotalBudget,
+    alignedProjectsCount,
+    alignedBudgetTotal,
     activeSdgsCount,
-    approvedTotalProjects: Number(approvedOverallRow?.approved_projects || 0),
-    approvedTotalBudget: Number(approvedOverallRow?.approved_budget || 0),
-    approvedAlignedProjectsCount: Number(approvedAlignedRow?.aligned_projects_count || 0),
-    approvedAlignedBudgetTotal: Number(approvedAlignedRow?.approved_budget_total || 0),
+    approvedTotalProjects,
+    approvedTotalBudget,
+    approvedAlignedProjectsCount,
+    approvedAlignedBudgetTotal,
     approvedActiveSdgsCount,
     sdgs: sdgRows
   };
