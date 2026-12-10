@@ -95,9 +95,10 @@ export const formatBytes = (bytes: number | undefined | null): string => {
 };
 
 const ROLE_LABELS: Record<string, string> = {
-  captain: 'Barangay Captain',
-  treasurer: 'Barangay Treasurer',
-  secretary: 'Barangay Secretary',
+  creator: 'Creator',
+  barangay_captain: 'Barangay Captain',
+  barangay_treasurer: 'Barangay Treasurer',
+  barangay_secretary: 'Barangay Secretary',
   resident: 'Resident'
 };
 

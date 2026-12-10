@@ -1,9 +1,41 @@
 const crypto = require('crypto');
 const path = require('path');
 
+const ROLES = {
+  CREATOR: 'creator',
+  CAPTAIN: 'barangay_captain',
+  TREASURER: 'barangay_treasurer',
+  SECRETARY: 'barangay_secretary',
+  RESIDENT: 'resident'
+};
+
+const ADMIN_ROLES = [
+  ROLES.CAPTAIN,
+  ROLES.TREASURER,
+  ROLES.SECRETARY
+];
+
+const PRIVILEGED_ROLES = [
+  ROLES.CREATOR,
+  ...ADMIN_ROLES
+];
+
+const ROLE_LABELS = {
+  [ROLES.CREATOR]: 'Creator',
+  [ROLES.CAPTAIN]: 'Barangay Captain',
+  [ROLES.TREASURER]: 'Barangay Treasurer',
+  [ROLES.SECRETARY]: 'Barangay Secretary',
+  [ROLES.RESIDENT]: 'Resident'
+};
+
+function getRoleLabel(role) {
+  return ROLE_LABELS[role] || 'User';
+}
+
 const WEAK_SECRET_VALUES = new Set([
   'super_secret_key_for_barangay_budget',
   'change_this_to_a_strong_random_secret',
+  'change_this_bootstrap_secret',
   'secret',
   'changeme',
   'default',
@@ -11,8 +43,7 @@ const WEAK_SECRET_VALUES = new Set([
   'jwt_secret'
 ]);
 
-// Ephemeral in-memory secret used ONLY in non-production when JWT_SECRET env var is omitted.
-// Never hardcoded as a static literal, so tokens cannot be forged across restarts or environments.
+// Ephemeral in-memory secrets used ONLY in non-production when env vars are omitted.
 let ephemeralDevSecret = null;
 
 function isProductionEnv() {
@@ -39,16 +70,36 @@ function getJwtSecret() {
   if (!ephemeralDevSecret) {
     ephemeralDevSecret = crypto.randomBytes(48).toString('hex');
     console.warn(
-      'SECURITY WARNING: JWT_SECRET is missing or weak (<32 chars). Using an ephemeral random development secret; set a strong JWT_SECRET in backend/.env.'
+      'SECURITY WARNING: JWT_SECRET is missing or weak (<32 chars). Using an ephemeral random development secret.'
     );
   }
   return ephemeralDevSecret;
+}
+
+function getCreatorBootstrapSecret() {
+  const configured = String(process.env.CREATOR_BOOTSTRAP_SECRET || '').trim();
+  const isWeak = !configured || configured.length < 24 || WEAK_SECRET_VALUES.has(configured.toLowerCase());
+  if (isWeak) {
+    return null;
+  }
+  return configured;
+}
+
+function timingSafeSecretEqual(provided, expected) {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(String(provided), 'utf8');
+  const b = Buffer.from(String(expected), 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 function validateProductionConfig() {
   getJwtSecret();
 
   if (isProductionEnv()) {
+    if (!String(process.env.DATABASE_URL || '').trim()) {
+      throw new Error('FATAL SECURITY ERROR: DATABASE_URL is required in production.');
+    }
     const frontendOrigins = String(process.env.FRONTEND_URL || '')
       .split(',')
       .map(s => s.trim())
@@ -56,6 +107,11 @@ function validateProductionConfig() {
     if (frontendOrigins.length === 0 || frontendOrigins.includes('*')) {
       console.warn(
         'SECURITY WARNING: FRONTEND_URL is not configured with explicit origin(s) for production CORS.'
+      );
+    }
+    if (!String(process.env.SUPABASE_URL || '').trim() || !String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()) {
+      console.warn(
+        'SECURITY WARNING: SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY not configured; private file uploads will fail.'
       );
     }
   }
@@ -83,11 +139,19 @@ function validatePasswordStrength(password) {
 function sanitizePlainText(input, maxLen = 2000) {
   if (input === undefined || input === null) return '';
   let str = String(input);
-  // Strip ASCII control characters except tab/newline
   str = str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
-  // Neutralize raw HTML/script angle brackets in stored metadata fields
   str = str.replace(/[<>]/g, '');
   return str.trim().slice(0, maxLen);
+}
+
+function assertSafeObjectKey(storedKey) {
+  if (!storedKey || typeof storedKey !== 'string') {
+    throw new Error('Invalid file reference.');
+  }
+  if (storedKey.includes('..') || storedKey.includes('\0') || storedKey.startsWith('/')) {
+    throw new Error('Path traversal attempt blocked.');
+  }
+  return storedKey;
 }
 
 function assertSafeUploadPath(baseDir, storedFilename) {
@@ -107,20 +171,27 @@ function assertSafeUploadPath(baseDir, storedFilename) {
 }
 
 function getAllowedCorsOrigins() {
-  const raw = String(process.env.FRONTEND_URL || '')
+  return String(process.env.FRONTEND_URL || '')
     .split(',')
     .map(o => o.trim())
     .filter(Boolean);
-  return raw;
 }
 
 module.exports = {
+  ROLES,
+  ADMIN_ROLES,
+  PRIVILEGED_ROLES,
+  ROLE_LABELS,
+  getRoleLabel,
   isProductionEnv,
   getJwtSecret,
+  getCreatorBootstrapSecret,
+  timingSafeSecretEqual,
   validateProductionConfig,
   parsePositiveInt,
   validatePasswordStrength,
   sanitizePlainText,
+  assertSafeObjectKey,
   assertSafeUploadPath,
   getAllowedCorsOrigins
 };

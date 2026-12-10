@@ -90,7 +90,7 @@ export const Income: React.FC = () => {
   const [modalFileCategory, setModalFileCategory] = useState(INCOME_DOC_CATEGORIES[0]);
   const [submitting, setSubmitting] = useState(false);
 
-  const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
+  const isAdmin = ['barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
 
   const { register, handleSubmit, reset, setValue, watch, formState: { errors } } = useForm({
     defaultValues: {

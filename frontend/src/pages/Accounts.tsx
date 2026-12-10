@@ -2,20 +2,39 @@ import React, { useState, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
-import { User } from '../types';
+import { User, AdminInvitation } from '../types';
 import { formatDate, formatRoleLabel } from '../utils/formatters';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
-import { Check, X, ShieldAlert, Edit2, Trash2, Eye, EyeOff, ShieldCheck, UserCheck, AlertCircle } from 'lucide-react';
+import { Check, X, ShieldAlert, Edit2, Trash2, Eye, EyeOff, ShieldCheck, UserCheck, AlertCircle, MailPlus, RefreshCw, Ban, Crown } from 'lucide-react';
+
+const ADMIN_SLOTS: { role: 'barangay_captain' | 'barangay_treasurer' | 'barangay_secretary'; label: string }[] = [
+  { role: 'barangay_captain', label: 'Barangay Captain' },
+  { role: 'barangay_treasurer', label: 'Barangay Treasurer' },
+  { role: 'barangay_secretary', label: 'Barangay Secretary' },
+];
 
 export const Accounts: React.FC = () => {
   const { user: currentUser } = useAuth();
+  const isCreator = currentUser?.role === 'creator';
   const [users, setUsers] = useState<User[]>([]);
+  const [invitations, setInvitations] = useState<AdminInvitation[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Tab State: Only 3 dedicated tabs (No "All Accounts")
-  const [activeTab, setActiveTab] = useState<'pending' | 'residents' | 'admins'>('pending');
+  // Tab State
+  const [activeTab, setActiveTab] = useState<'pending' | 'residents' | 'admins' | 'invitations'>('pending');
+
+  // Admin Invitation / Replace Modal State (Creator-only)
+  const [inviteModal, setInviteModal] = useState<{
+    mode: 'invite' | 'replace';
+    role: 'barangay_captain' | 'barangay_treasurer' | 'barangay_secretary';
+    roleLabel: string;
+  } | null>(null);
+  const [inviteFullName, setInviteFullName] = useState('');
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteExpiresHours, setInviteExpiresHours] = useState(24);
+  const [inviteSubmitting, setInviteSubmitting] = useState(false);
 
   // Modals & Feedback
   const [editingUser, setEditingUser] = useState<User | null>(null);
@@ -58,6 +77,10 @@ export const Accounts: React.FC = () => {
     try {
       const res = await api.get('/users');
       setUsers(res.data);
+      if (isCreator) {
+        const invRes = await api.get('/invitations');
+        setInvitations(invRes.data?.invitations || []);
+      }
     } catch (err) {
       console.error('Failed to load accounts:', err);
     } finally {
@@ -67,18 +90,21 @@ export const Accounts: React.FC = () => {
 
   useEffect(() => {
     fetchUsers();
-  }, []);
+  }, [isCreator]);
 
   // Counts
   const pendingCount = users.filter(u => u.status === 'pending').length;
   const residentsCount = users.filter(u => u.role === 'resident' && u.status !== 'pending').length;
-  const adminsCount = users.filter(u => ['captain', 'treasurer', 'secretary'].includes(u.role)).length;
+  const adminsCount = users.filter(u => ['barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(u.role) && u.status === 'active').length;
+  const pendingInvitesCount = invitations.filter(i => i.status.toLowerCase() === 'pending').length;
 
   // Set default active tab based on pending accounts
   useEffect(() => {
     if (!loading && users.length > 0) {
       if (pendingCount > 0) {
         setActiveTab('pending');
+      } else if (isCreator) {
+        setActiveTab('invitations');
       } else {
         setActiveTab('admins');
       }
@@ -93,11 +119,56 @@ export const Accounts: React.FC = () => {
       case 'residents':
         return users.filter(u => u.role === 'resident' && u.status !== 'pending');
       case 'admins':
-        return users.filter(u => ['captain', 'treasurer', 'secretary'].includes(u.role));
+        return users.filter(u => ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(u.role) && u.status === 'active');
       default:
         return [];
     }
   }, [users, activeTab]);
+
+  const openInviteModal = (
+    mode: 'invite' | 'replace',
+    role: 'barangay_captain' | 'barangay_treasurer' | 'barangay_secretary',
+    roleLabel: string
+  ) => {
+    setInviteModal({ mode, role, roleLabel });
+    setInviteFullName('');
+    setInviteEmail('');
+    setInviteExpiresHours(24);
+  };
+
+  const handleInviteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inviteModal) return;
+    setInviteSubmitting(true);
+    try {
+      const endpoint = inviteModal.mode === 'replace' ? '/invitations/replace' : '/invitations';
+      const res = await api.post(endpoint, {
+        role: inviteModal.role,
+        full_name: inviteFullName.trim(),
+        email: inviteEmail.trim(),
+        expires_hours: inviteExpiresHours,
+      });
+      setStatusMessage({ type: 'success', text: res.data?.message || 'Invitation sent successfully.' });
+      setInviteModal(null);
+      fetchUsers();
+      setTimeout(() => setStatusMessage(null), 5000);
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Failed to send invitation.' });
+    } finally {
+      setInviteSubmitting(false);
+    }
+  };
+
+  const handleRevokeInvitation = async (id: number) => {
+    try {
+      const res = await api.post(`/invitations/${id}/revoke`);
+      setStatusMessage({ type: 'success', text: res.data?.message || 'Invitation revoked.' });
+      fetchUsers();
+      setTimeout(() => setStatusMessage(null), 5000);
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Failed to revoke invitation.' });
+    }
+  };
 
   // Approve resident registration
   const handleApprove = async (targetUser: User) => {
@@ -185,9 +256,10 @@ export const Accounts: React.FC = () => {
 
   const getRoleVariant = (role: string): 'purple' | 'blue' | 'teal' | 'gray' => {
     switch (role) {
-      case 'captain': return 'purple';
-      case 'treasurer': return 'blue';
-      case 'secretary': return 'teal';
+      case 'creator': return 'purple';
+      case 'barangay_captain': return 'purple';
+      case 'barangay_treasurer': return 'blue';
+      case 'barangay_secretary': return 'teal';
       default: return 'gray';
     }
   };
@@ -328,18 +400,28 @@ export const Accounts: React.FC = () => {
     },
     {
       header: 'Actions',
-      render: (row: User) => (
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => handleEditClick(row)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-bold transition-all focus:outline-none"
-            title="Edit profile information"
-          >
-            <Edit2 size={13} />
-            <span>Edit Profile</span>
-          </button>
-        </div>
-      )
+      render: (row: User) => {
+        const canEditRow = row.role === 'creator'
+          ? isCreator && currentUser?.id === row.id
+          : isCreator || currentUser?.id === row.id;
+
+        if (!canEditRow) {
+          return <span className="text-[11px] text-gray-400 italic">Protected</span>;
+        }
+
+        return (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => handleEditClick(row)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 rounded-lg text-xs font-bold transition-all focus:outline-none"
+              title="Edit profile information"
+            >
+              <Edit2 size={13} />
+              <span>Edit Profile</span>
+            </button>
+          </div>
+        );
+      }
     }
   ];
 
@@ -474,9 +556,29 @@ export const Accounts: React.FC = () => {
           <ShieldCheck size={16} />
           <span>Administrators</span>
           <span className="px-2 py-0.5 text-[10px] font-extrabold bg-emerald-100 text-emerald-800 rounded-full">
-            {adminsCount}
+            {adminsCount}/3
           </span>
         </button>
+
+        {/* Creator-only Admin Invitations Tab */}
+        {isCreator && (
+          <button
+            onClick={() => setActiveTab('invitations')}
+            className={`flex items-center gap-2 px-4 py-3 font-bold text-xs uppercase tracking-wider border-b-2 transition-all focus:outline-none min-h-[44px] ${
+              activeTab === 'invitations'
+                ? 'border-brand-primary text-brand-primary bg-emerald-50/50'
+                : 'border-transparent text-gray-500 hover:text-gray-850'
+            }`}
+          >
+            <Crown size={16} />
+            <span>Creator &amp; Invitations</span>
+            {pendingInvitesCount > 0 && (
+              <span className="px-2 py-0.5 text-[10px] font-extrabold bg-blue-600 text-white rounded-full">
+                {pendingInvitesCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {/* Residents Tab */}
         <button
@@ -518,8 +620,8 @@ export const Accounts: React.FC = () => {
         {activeTab === 'admins' && (
           <div>
             <div className="mb-3 px-2">
-              <h3 className="text-sm font-bold text-gray-800">Authorized Officials & Administrators</h3>
-              <p className="text-xs text-gray-500">Permanent administrator accounts for Barangay Pagawan (Barangay Captain, Barangay Treasurer, Barangay Secretary).</p>
+              <h3 className="text-sm font-bold text-gray-800">Authorized Officials &amp; Administrators</h3>
+              <p className="text-xs text-gray-500">Official administrative positions for Barangay Pagawan (Barangay Captain, Barangay Treasurer, Barangay Secretary).</p>
             </div>
             <Table
               columns={adminColumns}
@@ -528,6 +630,132 @@ export const Accounts: React.FC = () => {
               searchPlaceholder="Search administrators..."
               searchKeys={['full_name', 'username', 'role', 'contact']}
             />
+          </div>
+        )}
+
+        {isCreator && activeTab === 'invitations' && (
+          <div className="space-y-6 p-2">
+            <div>
+              <h3 className="text-sm font-bold text-gray-800">Official Administrative Positions (Max 3 Active Accounts)</h3>
+              <p className="text-xs text-gray-500">
+                Invite or replace the Barangay Captain, Barangay Treasurer, and Barangay Secretary via secure single-use email links.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-4">
+                {ADMIN_SLOTS.map((slot) => {
+                  const holder = users.find((u) => u.role === slot.role && u.status === 'active');
+                  const pendingInvite = invitations.find((i) => i.role === slot.role && i.status.toLowerCase() === 'pending');
+
+                  return (
+                    <div key={slot.role} className="border border-gray-200 rounded-xl p-4 bg-gray-50/70 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-2">
+                          <span className="text-xs font-bold uppercase tracking-wider text-gray-700">{slot.label}</span>
+                          <Badge text={holder ? 'ACTIVE' : pendingInvite ? 'INVITED' : 'VACANT'} variant={holder ? 'green' : pendingInvite ? 'blue' : 'yellow'} />
+                        </div>
+                        {holder ? (
+                          <div className="text-xs space-y-0.5">
+                            <p className="font-bold text-gray-900">{holder.full_name}</p>
+                            <p className="text-gray-500 font-mono">@{holder.username}</p>
+                            <p className="text-gray-600">{holder.email}</p>
+                          </div>
+                        ) : pendingInvite ? (
+                          <div className="text-xs space-y-0.5 text-blue-800">
+                            <p className="font-semibold">Pending: {pendingInvite.full_name}</p>
+                            <p>{pendingInvite.email}</p>
+                            <p className="text-[11px] text-blue-600">Expires {formatDate(pendingInvite.expires_at)}</p>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-gray-500 italic">No active official assigned.</p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-gray-200 flex gap-2">
+                        {holder ? (
+                          <button
+                            type="button"
+                            onClick={() => openInviteModal('replace', slot.role, slot.label)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg"
+                          >
+                            <RefreshCw size={13} />
+                            <span>Replace Official</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openInviteModal('invite', slot.role, slot.label)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-brand-primary hover:bg-brand-primary/95 text-white text-xs font-bold rounded-lg"
+                          >
+                            <MailPlus size={13} />
+                            <span>{pendingInvite ? 'Re-send Invitation' : 'Send Invitation'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <h3 className="text-sm font-bold text-gray-800 mb-2">Invitation Audit History</h3>
+              {invitations.length === 0 ? (
+                <p className="text-xs text-gray-500 italic py-4">No administrative invitations sent yet.</p>
+              ) : (
+                <div className="overflow-x-auto border border-gray-200 rounded-xl">
+                  <table className="min-w-full divide-y divide-gray-200 text-xs">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left font-bold text-gray-600 uppercase">Position</th>
+                        <th className="px-4 py-2.5 text-left font-bold text-gray-600 uppercase">Invitee</th>
+                        <th className="px-4 py-2.5 text-left font-bold text-gray-600 uppercase">Status</th>
+                        <th className="px-4 py-2.5 text-left font-bold text-gray-600 uppercase">Expires</th>
+                        <th className="px-4 py-2.5 text-right font-bold text-gray-600 uppercase">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 bg-white">
+                      {invitations.map((inv) => (
+                        <tr key={inv.id}>
+                          <td className="px-4 py-2.5 font-semibold text-gray-800">{formatRoleLabel(inv.role)}</td>
+                          <td className="px-4 py-2.5">
+                            <p className="font-semibold text-gray-900">{inv.full_name || '—'}</p>
+                            <p className="text-[11px] text-gray-500">{inv.email}</p>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <Badge
+                              text={inv.status.toUpperCase()}
+                              variant={
+                                inv.status.toLowerCase() === 'accepted'
+                                  ? 'green'
+                                  : inv.status.toLowerCase() === 'pending'
+                                  ? 'blue'
+                                  : inv.status.toLowerCase() === 'expired'
+                                  ? 'yellow'
+                                  : 'red'
+                              }
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 text-gray-500">{formatDate(inv.expires_at)}</td>
+                          <td className="px-4 py-2.5 text-right">
+                            {inv.status.toLowerCase() === 'pending' ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeInvitation(inv.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 rounded text-[11px] font-bold"
+                              >
+                                <Ban size={12} />
+                                <span>Revoke</span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-gray-400">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -693,6 +921,77 @@ export const Accounts: React.FC = () => {
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Creator Admin Invitation / Replacement Modal */}
+      <Modal
+        isOpen={inviteModal !== null}
+        onClose={() => setInviteModal(null)}
+        title={inviteModal ? `${inviteModal.mode === 'replace' ? 'Replace' : 'Invite'} ${inviteModal.roleLabel}` : 'Send Admin Invitation'}
+        size="md"
+      >
+        <form onSubmit={handleInviteSubmit} className="space-y-4">
+          {inviteModal?.mode === 'replace' && (
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+              Replacing an official will deactivate the current {inviteModal.roleLabel} account and invalidate its active sessions.
+            </div>
+          )}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
+              Official Full Name
+            </label>
+            <input
+              type="text"
+              required
+              value={inviteFullName}
+              onChange={(e) => setInviteFullName(e.target.value)}
+              placeholder="Enter official's full name"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
+              Official Email Address
+            </label>
+            <input
+              type="email"
+              required
+              value={inviteEmail}
+              onChange={(e) => setInviteEmail(e.target.value)}
+              placeholder="official@gmail.com"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1">
+              Invitation Expiration (Hours)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={168}
+              value={inviteExpiresHours}
+              onChange={(e) => setInviteExpiresHours(Number(e.target.value) || 24)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setInviteModal(null)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={inviteSubmitting}
+              className="px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 disabled:opacity-50"
+            >
+              {inviteSubmitting ? 'Sending...' : 'Send Invitation Email'}
+            </button>
+          </div>
+        </form>
       </Modal>
 
       {/* Valid ID Document Viewer Modal */}

@@ -5,10 +5,6 @@ const DEFAULT_REQUIRED_DOCUMENTS = [
   'Program of Works / Cost Estimate'
 ];
 
-/**
- * Normalizes required_documents into an array of { label: string, checked: boolean }.
- * When forceUnchecked is true (e.g. on project creation), all items start unchecked.
- */
 function parseChecklist(raw, forceUnchecked = false) {
   let list = [];
   if (Array.isArray(raw)) {
@@ -53,15 +49,16 @@ function parseChecklist(raw, forceUnchecked = false) {
   return normalized;
 }
 
-function getProjectDocSummary(budgetItem) {
+async function getProjectDocSummary(budgetItem) {
   const checklist = parseChecklist(budgetItem.required_documents, false);
-  const attachedDocs = db.prepare(`
-    SELECT d.*, u.full_name AS uploaded_by_name
-    FROM documents d
-    LEFT JOIN users u ON d.uploaded_by = u.id
-    WHERE d.budget_item_id = ? AND COALESCE(d.is_archived, 0) = 0
-    ORDER BY d.created_at DESC
-  `).all(budgetItem.id);
+  const attachedDocs = await db.all(
+    `SELECT d.*, u.full_name AS uploaded_by_name
+     FROM documents d
+     LEFT JOIN users u ON d.uploaded_by = u.id
+     WHERE d.budget_item_id = $1 AND COALESCE(d.is_archived, FALSE) = FALSE
+     ORDER BY d.created_at DESC`,
+    [budgetItem.id]
+  );
 
   if (checklist.length === 0) {
     return {
@@ -76,7 +73,6 @@ function getProjectDocSummary(budgetItem) {
     };
   }
 
-  // Checklist item can only be checked when a physical supporting document file is attached
   const hydratedChecklist = checklist.map(item => {
     const targetLower = item.label.toLowerCase();
     const attached = attachedDocs.find(
@@ -106,23 +102,27 @@ function getProjectDocSummary(budgetItem) {
   };
 }
 
-function syncBudgetItemDocumentStatus(budgetItemId) {
+async function syncBudgetItemDocumentStatus(budgetItemId) {
   if (!budgetItemId) return null;
-  const item = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(budgetItemId);
+  const item = await db.get('SELECT * FROM budget_items WHERE id = $1', [budgetItemId]);
   if (!item) return null;
 
-  const summary = getProjectDocSummary(item);
+  const summary = await getProjectDocSummary(item);
   let nextStatus = item.status;
 
   if (summary.checklist.length > 0) {
     if (summary.documents_complete && item.status === 'pending_documents') {
       nextStatus = 'planned';
-      db.prepare('UPDATE budget_items SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(nextStatus, item.id);
+      await db.run(
+        'UPDATE budget_items SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+        [nextStatus, item.id]
+      );
     } else if (!summary.documents_complete && item.status === 'planned') {
       nextStatus = 'pending_documents';
-      db.prepare('UPDATE budget_items SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(nextStatus, item.id);
+      await db.run(
+        'UPDATE budget_items SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+        [nextStatus, item.id]
+      );
     }
   }
 

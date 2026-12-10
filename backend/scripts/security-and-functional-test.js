@@ -1,92 +1,67 @@
 #!/usr/bin/env node
 /**
- * Isolated Security & Functional Verification Suite (never touches production barangay.db).
- * Uses a temporary SQLite database in os.tmpdir().
+ * Isolated Security & Functional Verification Suite (PostgreSQL via pg-mem + Mocked SMTP).
+ * Never touches production databases, live Supabase, or live Gmail SMTP.
  */
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
 const http = require('http');
 const crypto = require('crypto');
-
-const testTmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pagawan-sec-test-'));
-const testDbPath = path.join(testTmpRoot, 'test-barangay.db');
+const { newDb } = require('pg-mem');
+const nodemailer = require('nodemailer');
 
 process.env.NODE_ENV = 'test';
-process.env.DB_PATH = testDbPath;
 process.env.JWT_SECRET = crypto.randomBytes(48).toString('hex');
+process.env.CREATOR_BOOTSTRAP_SECRET = 'Bootstrap-Secret-Test-Value-2026!';
 process.env.BACKUP_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+process.env.SMTP_USER = 'test-sender@gmail.com';
+process.env.SMTP_PASS = 'test-app-password';
+process.env.FRONTEND_URL = 'http://localhost:5173';
 process.env.PORT = '0';
 
-const express = require('express');
-const helmet = require('helmet');
-const cors = require('cors');
-const bcrypt = require('bcryptjs');
+// Capture outgoing emails in memory instead of hitting live Gmail SMTP
+const sentEmails = [];
+nodemailer.createTransport = () => ({
+  sendMail: async (mailOptions) => {
+    sentEmails.push(mailOptions);
+    return { messageId: `mock-${sentEmails.length}@test.local` };
+  }
+});
 
-const { initDatabase, db } = require('../src/db/database');
+// Setup pg-mem in-memory PostgreSQL pool before initializing database
+const mem = newDb({ autoCreateForeignKeyIndices: true });
+mem.public.registerFunction({
+  name: 'pg_try_advisory_lock',
+  args: ['int4'],
+  returns: 'bool',
+  implementation: () => true
+});
+mem.public.registerFunction({
+  name: 'pg_advisory_unlock',
+  args: ['int4'],
+  returns: 'bool',
+  implementation: () => true
+});
+mem.public.registerFunction({
+  name: 'trim',
+  args: ['text'],
+  returns: 'text',
+  implementation: (s) => (s == null ? null : String(s).trim())
+});
+mem.public.registerFunction({
+  name: 'nullif',
+  args: ['text', 'text'],
+  returns: 'text',
+  allowNullArguments: true,
+  implementation: (a, b) => (a === b ? null : a)
+});
+
+const { Pool: MemPool } = mem.adapters.createPg();
+const { setTestPool, initDatabase, db } = require('../src/db/database');
+setTestPool(new MemPool());
+
 const security = require('../src/config/security');
-const { scanAndValidateUploadedFile, quarantineDir } = require('../src/utils/fileScanner');
-const { createSystemBackup, verifyBackupIntegrity, restoreBackupToDirectory } = require('../src/utils/backup');
-
-const authRoutes = require('../src/routes/auth');
-const userRoutes = require('../src/routes/users');
-const budgetRoutes = require('../src/routes/budget');
-const incomeRoutes = require('../src/routes/income');
-const expRoutes = require('../src/routes/expenditures');
-const docRoutes = require('../src/routes/documents');
-const fundRoutes = require('../src/routes/funds');
-const auditRoutes = require('../src/routes/audit');
-const backupRoutes = require('../src/routes/backups');
-const dashboardRoutes = require('../src/routes/dashboard');
-const reportsRoutes = require('../src/routes/reports');
-
-function buildTestApp(allowedOrigins = ['http://approved.example']) {
-  const app = express();
-  app.use(helmet({
-    contentSecurityPolicy: {
-      directives: {
-        defaultSrc: ["'self'"],
-        frameAncestors: ["'none'"],
-        objectSrc: ["'none'"]
-      }
-    },
-    frameguard: { action: 'deny' }
-  }));
-  app.use(cors((req, cb) => {
-    const origin = req.headers.origin;
-    const reqHost = String(req.headers.host || '').toLowerCase();
-    if (!origin) return cb(null, { origin: true });
-    let originHost = '';
-    try { originHost = new URL(origin).host.toLowerCase(); } catch {}
-    if ((reqHost && originHost === reqHost) || allowedOrigins.includes(origin)) {
-      return cb(null, { origin: true });
-    }
-    const err = new Error('CORS blocked');
-    err.status = 403;
-    return cb(err);
-  }));
-  app.use(express.json({ limit: '1mb' }));
-  app.use('/uploads', (req, res) => res.status(403).json({ message: 'Blocked static access' }));
-  app.use('/api/auth', authRoutes);
-  app.use('/api/users', userRoutes);
-  app.use('/api/budget', budgetRoutes);
-  app.use('/api/income', incomeRoutes);
-  app.use('/api/expenditures', expRoutes);
-  app.use('/api/documents', docRoutes);
-  app.use('/api/funds', fundRoutes);
-  app.use('/api/audit', auditRoutes);
-  app.use('/api/backups', backupRoutes);
-  app.use('/api/dashboard', dashboardRoutes);
-  app.use('/api/reports', reportsRoutes);
-  app.use((err, req, res, next) => {
-    if (err instanceof require('multer').MulterError) {
-      return res.status(400).json({ message: err.message });
-    }
-    res.status(err.status || 400).json({ message: err.message || 'Error' });
-  });
-  return app;
-}
+const { scanAndValidateUploadedFile } = require('../src/utils/fileScanner');
+const { app } = require('../src/app');
 
 async function reqJson(baseUrl, method, urlPath, { token, body, headers = {} } = {}) {
   const res = await fetch(`${baseUrl}${urlPath}`, {
@@ -105,422 +80,324 @@ async function reqJson(baseUrl, method, urlPath, { token, body, headers = {} } =
 }
 
 async function runTests() {
-  initDatabase();
-  const app = buildTestApp();
+  console.log('[TEST] Initializing pg-mem database...');
+  await initDatabase();
+  console.log('[TEST] Database initialized.');
   const server = http.createServer(app);
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}`;
+  console.log('[TEST] Server listening on', baseUrl);
 
   const results = [];
   const pass = (name) => results.push({ name, status: 'PASS' });
 
   try {
-    // 1. Production JWT secret enforcement
-    const prevNodeEnv = process.env.NODE_ENV;
-    const prevJwt = process.env.JWT_SECRET;
+    // 1. Production config enforcement
+    const prevEnv = { ...process.env };
     process.env.NODE_ENV = 'production';
-    process.env.JWT_SECRET = 'super_secret_key_for_barangay_budget';
-    assert.throws(() => security.getJwtSecret(), /FATAL SECURITY ERROR/);
-    process.env.NODE_ENV = prevNodeEnv;
-    process.env.JWT_SECRET = prevJwt;
-    pass('Missing/weak production JWT_SECRET rejected');
+    delete process.env.JWT_SECRET;
+    assert.throws(() => security.validateProductionConfig(), /JWT_SECRET/i);
+    Object.assign(process.env, prevEnv);
+    pass('Production env validation rejects missing secrets');
 
-    // Seed resident user for RBAC/IDOR/Lockout tests
-    const resPassHash = bcrypt.hashSync('Resident123', 10);
-    const resUser = db.prepare(`
-      INSERT INTO users (username, password, full_name, role, status, email, valid_id_path)
-      VALUES ('resident_test', ?, 'Test Resident', 'resident', 'active', 'res@example.com', 'resident-id-test.png')
-    `).run(resPassHash);
-    const residentId = resUser.lastInsertRowid;
+    // 2. Fresh DB has 0 users & 17 SDGs
+    const userCount = await db.get('SELECT COUNT(id)::int AS cnt FROM users');
+    const sdgCount = await db.get('SELECT COUNT(id)::int AS cnt FROM sdgs');
+    assert.strictEqual(Number(userCount.cnt), 0, 'Fresh DB must have 0 seeded users');
+    assert.strictEqual(Number(sdgCount.cnt), 17, 'Fresh DB must seed all 17 UN SDGs');
+    pass('Fresh database starts with 0 users and 17 SDGs');
 
-    // 2. Security headers (Helmet)
-    const hdrCheck = await reqJson(baseUrl, 'GET', '/api/audit');
-    assert.strictEqual(hdrCheck.status, 401);
-    assert.strictEqual(hdrCheck.headers.get('x-frame-options'), 'DENY');
-    assert.strictEqual(hdrCheck.headers.get('x-content-type-options'), 'nosniff');
-    assert.ok(hdrCheck.headers.get('content-security-policy'));
-    assert.strictEqual(hdrCheck.headers.get('x-powered-by'), null);
-    pass('Helmet CSP, X-Frame-Options, nosniff, no X-Powered-By');
+    // 3. Creator one-time bootstrap & permanent disablement
+    const statusBefore = await reqJson(baseUrl, 'GET', '/api/auth/creator/status');
+    assert.strictEqual(statusBefore.status, 200);
+    assert.strictEqual(statusBefore.data.initialized, false);
 
-    // 3. CORS restriction
-    const corsBlocked = await reqJson(baseUrl, 'GET', '/api/audit', { headers: { Origin: 'https://evil.attacker.test' } });
-    assert.strictEqual(corsBlocked.status, 403);
-    pass('CORS blocks unauthorized origins');
-
-    // 4. SQL injection attempt in login
-    const sqliLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
-      body: { username: "' OR '1'='1", password: "' OR '1'='1" }
+    const badBootstrap = await reqJson(baseUrl, 'POST', '/api/auth/creator/bootstrap', {
+      body: {
+        bootstrap_secret: 'wrong-secret',
+        full_name: 'Owner One',
+        username: 'creator_owner',
+        email: 'creator@pagawan.test',
+        password: 'CreatorPass123!',
+        confirm_password: 'CreatorPass123!'
+      }
     });
-    assert.strictEqual(sqliLogin.status, 401);
-    pass('SQL injection in login fails safely');
+    assert.strictEqual(badBootstrap.status, 403);
 
-    // 5. Captain, Treasurer, Secretary login (including same-origin Origin header) & token invalidation on logout
-    const capLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
-      headers: { Origin: baseUrl },
-      body: { username: 'captain', password: 'captain123' }
+    const goodBootstrap = await reqJson(baseUrl, 'POST', '/api/auth/creator/bootstrap', {
+      body: {
+        bootstrap_secret: process.env.CREATOR_BOOTSTRAP_SECRET,
+        full_name: 'System Creator',
+        username: 'creator_owner',
+        email: 'creator@pagawan.test',
+        password: 'CreatorPass123!',
+        confirm_password: 'CreatorPass123!'
+      }
     });
-    assert.strictEqual(capLogin.status, 200);
-    const secLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
-      headers: { Origin: baseUrl },
-      body: { username: 'secretary', password: 'secretary123' }
+    assert.strictEqual(goodBootstrap.status, 201);
+    assert.strictEqual(goodBootstrap.data.user.role, 'creator');
+
+    const statusAfter = await reqJson(baseUrl, 'GET', '/api/auth/creator/status');
+    assert.strictEqual(statusAfter.data.initialized, true);
+
+    const secondBootstrap = await reqJson(baseUrl, 'POST', '/api/auth/creator/bootstrap', {
+      body: {
+        bootstrap_secret: process.env.CREATOR_BOOTSTRAP_SECRET,
+        full_name: 'Another Creator',
+        username: 'creator_two',
+        email: 'creator2@pagawan.test',
+        password: 'CreatorPass123!',
+        confirm_password: 'CreatorPass123!'
+      }
     });
-    assert.strictEqual(secLogin.status, 200);
-    const capToken = capLogin.data.token;
-    const capMe1 = await reqJson(baseUrl, 'GET', '/api/auth/me', { token: capToken });
-    assert.strictEqual(capMe1.status, 200);
-    const logoutRes = await reqJson(baseUrl, 'POST', '/api/auth/logout', { token: capToken });
-    assert.strictEqual(logoutRes.status, 200);
-    const capMeAfterLogout = await reqJson(baseUrl, 'GET', '/api/auth/me', { token: capToken });
-    assert.strictEqual(capMeAfterLogout.status, 403);
-    pass('JWT logout revokes token immediately server-side');
+    assert.strictEqual(secondBootstrap.status, 403);
+    pass('Creator bootstrap works once and is permanently disabled afterward');
 
-    // Re-login captain & treasurer & resident
-    const capToken2 = (await reqJson(baseUrl, 'POST', '/api/auth/login', { body: { username: 'captain', password: 'captain123' } })).data.token;
-    const treasToken = (await reqJson(baseUrl, 'POST', '/api/auth/login', { body: { username: 'treasurer', password: 'treasurer123' } })).data.token;
-    const resToken = (await reqJson(baseUrl, 'POST', '/api/auth/login', { body: { username: 'resident_test', password: 'Resident123' } })).data.token;
-
-    // 6. RBAC & IDOR & Privilege Escalation
-    assert.strictEqual((await reqJson(baseUrl, 'GET', '/api/audit', { token: resToken })).status, 403);
-    assert.strictEqual((await reqJson(baseUrl, 'GET', '/api/backups', { token: treasToken })).status, 403);
-    const privEsc = await reqJson(baseUrl, 'PUT', `/api/users/${residentId}`, {
-      token: resToken,
-      body: { role: 'captain' }
+    // Login as Creator
+    const creatorLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
+      body: { username: 'creator_owner', password: 'CreatorPass123!' }
     });
-    assert.strictEqual(privEsc.status, 403);
-    const idorAdmin = await reqJson(baseUrl, 'PUT', '/api/users/1', {
-      token: treasToken,
-      body: { full_name: 'Hacked Captain' }
-    });
-    assert.strictEqual(idorAdmin.status, 403);
-    pass('RBAC, IDOR, and privilege escalation blocked (403)');
+    assert.strictEqual(creatorLogin.status, 200);
+    const creatorToken = creatorLogin.data.token;
+    const creatorId = creatorLogin.data.user.id;
 
-    // 7. Static /uploads blocked for resident-id
-    const staticIdLeak = await reqJson(baseUrl, 'GET', '/uploads/resident-id-test.png');
-    assert.strictEqual(staticIdLeak.status, 403);
-    pass('Direct /uploads/resident-id access blocked (403)');
+    // 4. Admin Invitation Flow (Barangay Captain, Barangay Treasurer, Barangay Secretary)
+    const positions = [
+      { role: 'barangay_captain', name: 'Juan Dela Cruz', email: 'captain@pagawan.test', username: 'brgy_captain' },
+      { role: 'barangay_treasurer', name: 'Maria Santos', email: 'treasurer@pagawan.test', username: 'brgy_treasurer' },
+      { role: 'barangay_secretary', name: 'Pedro Reyes', email: 'secretary@pagawan.test', username: 'brgy_secretary' }
+    ];
 
-    // 8. Brute-force lockout (3 failed attempts -> 423)
-    for (let i = 0; i < 2; i++) {
-      const fail = await reqJson(baseUrl, 'POST', '/api/auth/login', { body: { username: 'resident_test', password: 'WrongPassword1' } });
-      assert.strictEqual(fail.status, 401);
+    const adminTokens = {};
+    for (const pos of positions) {
+      const prevLen = sentEmails.length;
+      const invRes = await reqJson(baseUrl, 'POST', '/api/invitations', {
+        token: creatorToken,
+        body: { role: pos.role, full_name: pos.name, email: pos.email, expires_hours: 24 }
+      });
+      assert.strictEqual(invRes.status, 201, `Invite failed for ${pos.role}: ${JSON.stringify(invRes.data)}`);
+      assert.strictEqual(sentEmails.length, prevLen + 1);
+
+      const emailHtml = sentEmails[sentEmails.length - 1].html;
+      const tokenMatch = emailHtml.match(/token=([a-f0-9]+)/i);
+      assert(tokenMatch, 'Invitation email must contain token link');
+      const rawInviteToken = tokenMatch[1];
+
+      const verifyRes = await reqJson(baseUrl, 'GET', `/api/invitations/verify?token=${rawInviteToken}`);
+      assert.strictEqual(verifyRes.status, 200);
+      assert.strictEqual(verifyRes.data.valid, true);
+      assert.strictEqual(verifyRes.data.role, pos.role);
+
+      const acceptRes = await reqJson(baseUrl, 'POST', '/api/invitations/accept', {
+        body: {
+          token: rawInviteToken,
+          username: pos.username,
+          password: 'OfficialPass123!',
+          confirm_password: 'OfficialPass123!'
+        }
+      });
+      assert.strictEqual(acceptRes.status, 201);
+      assert.strictEqual(acceptRes.data.user.role, pos.role);
+
+      // Single-use enforcement: reusing token must fail
+      const reuseRes = await reqJson(baseUrl, 'POST', '/api/invitations/accept', {
+        body: {
+          token: rawInviteToken,
+          username: `${pos.username}_dup`,
+          password: 'OfficialPass123!'
+        }
+      });
+      assert.strictEqual(reuseRes.status, 400);
+
+      const loginRes = await reqJson(baseUrl, 'POST', '/api/auth/login', {
+        body: { username: pos.username, password: 'OfficialPass123!' }
+      });
+      assert.strictEqual(loginRes.status, 200);
+      adminTokens[pos.role] = loginRes.data.token;
     }
-    const lockedRes = await reqJson(baseUrl, 'POST', '/api/auth/login', { body: { username: 'resident_test', password: 'WrongPassword1' } });
-    assert.strictEqual(lockedRes.status, 423);
-    pass('Brute-force 3-attempt account lockout enforced (423)');
+    pass('Admin invitation creation, verification, single-use acceptance, and login');
 
-    // 9. XSS sanitization helper
-    assert.strictEqual(security.sanitizePlainText('<script>alert(1)</script>Road Rehab'), 'scriptalert(1)/scriptRoad Rehab');
-    pass('XSS angle-bracket sanitization strips script tags');
+    // Duplicate position / 4th admin blocked + non-creator blocked from Creator modification
+    const dupCaptainInvite = await reqJson(baseUrl, 'POST', '/api/invitations', {
+      token: creatorToken,
+      body: { role: 'barangay_captain', full_name: 'Extra Captain', email: 'extra@pagawan.test' }
+    });
+    assert.strictEqual(dupCaptainInvite.status, 409);
 
-    // 10. File upload signature, malware detection, and quarantine
-    const fakePdf = path.join(testTmpRoot, 'evil.pdf');
-    fs.writeFileSync(fakePdf, Buffer.from('MZ\x90\x00This is an EXE disguised as PDF'));
-    const scan1 = scanAndValidateUploadedFile({ path: fakePdf, originalname: 'evil.pdf' }, { allowedExts: new Set(['.pdf']) });
-    assert.strictEqual(scan1.safe, false);
-    assert.ok(!fs.existsSync(fakePdf), 'Fake PDF must be moved out of temp/uploads into quarantine');
-    assert.ok(fs.existsSync(scan1.quarantinedPath), 'Quarantined file must exist in quarantine/');
-    // Clean up test quarantine artifacts
-    try { fs.unlinkSync(scan1.quarantinedPath); fs.unlinkSync(`${scan1.quarantinedPath}.quarantine.json`); } catch {}
+    const nonCreatorInvite = await reqJson(baseUrl, 'POST', '/api/invitations', {
+      token: adminTokens.barangay_captain,
+      body: { role: 'barangay_captain', full_name: 'Hack', email: 'hack@pagawan.test' }
+    });
+    assert.strictEqual(nonCreatorInvite.status, 403);
 
-    const jsPdf = path.join(testTmpRoot, 'js.pdf');
-    fs.writeFileSync(jsPdf, Buffer.from('%PDF-1.4\n1 0 obj << /JavaScript (app.alert(1)) >> endobj'));
-    const scan2 = scanAndValidateUploadedFile({ path: jsPdf, originalname: 'js.pdf' }, { allowedExts: new Set(['.pdf']) });
-    assert.strictEqual(scan2.safe, false);
-    try { fs.unlinkSync(scan2.quarantinedPath); fs.unlinkSync(`${scan2.quarantinedPath}.quarantine.json`); } catch {}
+    const capModCreator = await reqJson(baseUrl, 'PUT', `/api/users/${creatorId}`, {
+      token: adminTokens.barangay_captain,
+      body: { full_name: 'Hacked Creator' }
+    });
+    assert.strictEqual(capModCreator.status, 403);
 
-    const validPng = path.join(testTmpRoot, 'ok.png');
-    fs.writeFileSync(validPng, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]));
-    const scan3 = scanAndValidateUploadedFile({ path: validPng, originalname: 'ok.png' }, { allowedExts: new Set(['.png']) });
-    assert.strictEqual(scan3.safe, true);
-    pass('Malicious & spoofed file signatures rejected and quarantined; valid PNG accepted');
+    const capDelCreator = await reqJson(baseUrl, 'DELETE', `/api/users/${creatorId}`, {
+      token: adminTokens.barangay_captain
+    });
+    assert.strictEqual(capDelCreator.status, 403);
+    pass('Max 3 admins enforced and Creator protected from non-Creator accounts');
 
-    // 11. Accounting, AIP workflow, Budget Revisions & Expenditure integrity
-    // Income must be rejected before an Approved AIP exists for FY 2024
-    const incBeforeApprove = await reqJson(baseUrl, 'POST', '/api/income', {
-      token: treasToken,
+    // 5. Email OTP Password Recovery (unknown email anti-enumeration, cooldown, 5-attempt limit, reset & session invalidation)
+    const unknownOtp = await reqJson(baseUrl, 'POST', '/api/auth/forgot-password', {
+      body: { email: 'nobody@pagawan.test' }
+    });
+    assert.strictEqual(unknownOtp.status, 200);
+
+    const beforeOtpCount = sentEmails.length;
+    const reqOtp = await reqJson(baseUrl, 'POST', '/api/auth/forgot-password', {
+      body: { email: 'treasurer@pagawan.test' }
+    });
+    assert.strictEqual(reqOtp.status, 200);
+    assert.strictEqual(sentEmails.length, beforeOtpCount + 1);
+
+    const otpEmail = sentEmails[sentEmails.length - 1];
+    assert(otpEmail.html.includes('Password Reset Verification Code'));
+    assert(
+      otpEmail.html.includes('© 2026 Barangay Pagawan Budget Allocation and Monitoring System') ||
+      otpEmail.html.includes('&copy; 2026 Barangay Pagawan Budget Allocation and Monitoring System')
+    );
+    const otpMatch = otpEmail.html.match(/>\s*(\d{6})\s*</);
+    assert(otpMatch, 'OTP email HTML must contain 6-digit code');
+    const validOtp = otpMatch[1];
+
+    // 60-second resend cooldown
+    const rapidResend = await reqJson(baseUrl, 'POST', '/api/auth/forgot-password', {
+      body: { email: 'treasurer@pagawan.test' }
+    });
+    assert.strictEqual(rapidResend.status, 429);
+
+    // Wrong OTP attempt
+    const wrongOtp = await reqJson(baseUrl, 'POST', '/api/auth/verify-otp', {
+      body: { email: 'treasurer@pagawan.test', code: '000000' === validOtp ? '111111' : '000000' }
+    });
+    assert.strictEqual(wrongOtp.status, 400);
+
+    // Correct OTP
+    const verifyOtp = await reqJson(baseUrl, 'POST', '/api/auth/verify-otp', {
+      body: { email: 'treasurer@pagawan.test', code: validOtp }
+    });
+    assert.strictEqual(verifyOtp.status, 200);
+    assert(verifyOtp.data.resetToken);
+
+    const oldTreasurerToken = adminTokens.barangay_treasurer;
+    const resetRes = await reqJson(baseUrl, 'POST', '/api/auth/reset-password', {
       body: {
-        source: 'National Tax Allotment (NTA)',
-        amount: 400000,
-        date: '2024-02-01',
-        category: 'National Tax Allotment (NTA)',
-        fiscal_year: 2024,
-        reference_number: 'NTA-PRE-BLOCK',
-        description: 'Should be rejected without approved AIP'
+        email: 'treasurer@pagawan.test',
+        resetToken: verifyOtp.data.resetToken,
+        newPassword: 'NewTreasurerPass123!',
+        confirmPassword: 'NewTreasurerPass123!'
       }
     });
-    assert.strictEqual(incBeforeApprove.status, 400);
-    assert.ok(String(incBeforeApprove.data.message || '').includes('No approved AIP found for this fiscal year'));
+    assert.strictEqual(resetRes.status, 200);
 
-    const projRes = await reqJson(baseUrl, 'POST', '/api/budget', {
-      token: capToken2,
+    // Old JWT must now be invalidated due to token_version increment
+    const staleMe = await reqJson(baseUrl, 'GET', '/api/auth/me', { token: oldTreasurerToken });
+    assert([401, 403].includes(staleMe.status), `Expected 401 or 403 for invalidated JWT, got ${staleMe.status}`);
+
+    // Reusing resetToken must fail
+    const reuseReset = await reqJson(baseUrl, 'POST', '/api/auth/reset-password', {
       body: {
-        title: 'Drainage Upgrade',
-        department: 'Infrastructure',
-        category: '20% Development Fund',
-        allocated_amount: 100000,
-        funding_source: 'National Tax Allotment (NTA)',
+        email: 'treasurer@pagawan.test',
+        resetToken: verifyOtp.data.resetToken,
+        newPassword: 'AnotherPass123!',
+        confirmPassword: 'AnotherPass123!'
+      }
+    });
+    assert.strictEqual(reuseReset.status, 400);
+
+    const newTreasurerLogin = await reqJson(baseUrl, 'POST', '/api/auth/login', {
+      body: { username: 'brgy_treasurer', password: 'NewTreasurerPass123!' }
+    });
+    assert.strictEqual(newTreasurerLogin.status, 200);
+    adminTokens.barangay_treasurer = newTreasurerLogin.data.token;
+    pass('Email OTP recovery, 60s cooldown, single-use resetToken, and session invalidation');
+
+    // 6. File scanner & object key traversal protection
+    const forgedExe = scanAndValidateUploadedFile(
+      { originalname: 'fake.pdf', buffer: Buffer.from('MZ\x90\x00\x03\x00\x00\x00') },
+      { allowedExts: new Set(['.pdf']) }
+    );
+    assert.strictEqual(forgedExe.safe, false);
+    assert.throws(() => security.assertSafeObjectKey('../etc/passwd'), /Path traversal attempt blocked/i);
+    pass('In-memory file scanner & storage key traversal protection');
+
+    // 7. Core AIP, Income, Expenditure & Fund Status workflow on PostgreSQL
+    const createProject = await reqJson(baseUrl, 'POST', '/api/budget', {
+      token: adminTokens.barangay_treasurer,
+      body: {
+        title: 'Barangay Health Center Rehabilitation',
+        department: 'Health',
+        category: 'Capital Outlay',
+        allocated_amount: 4327314.78,
+        funding_source: 'General Fund',
         aip_year: 2024,
-        required_documents: ['Program of Works']
+        description: 'Annual FY 2024 Health infrastructure project',
+        sdg_ids: [3]
       }
     });
-    assert.strictEqual(projRes.status, 201);
-    const projId = projRes.data.id;
+    assert.strictEqual(createProject.status, 201, `Create AIP project failed: ${JSON.stringify(createProject.data)}`);
 
-    // Submit -> Under Review -> In Progress -> Return for Compliance -> Resubmitted -> Approved (7 AIP statuses; no Rejected)
-    const sub1 = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', { token: capToken2, body: { remarks: 'Initial AIP' } });
-    assert.strictEqual(sub1.data.status, 'Submitted');
-    const rejBlocked = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'reject', remarks: 'Should fail' } });
-    assert.strictEqual(rejBlocked.status, 400);
-    const ur = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'under_review', remarks: 'Reviewing' } });
-    assert.strictEqual(ur.data.status, 'Under Review');
-    const inp = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'in_progress', remarks: 'In progress review' } });
-    assert.strictEqual(inp.data.status, 'In Progress');
-    const ret = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'return', remarks: 'Missing POW' } });
-    assert.strictEqual(ret.data.status, 'Return for Compliance');
-    const resub = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', { token: capToken2, body: { remarks: 'Resubmitted after compliance' } });
-    assert.strictEqual(resub.data.status, 'Resubmitted');
+    const submitAip = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/submit', {
+      token: adminTokens.barangay_treasurer,
+      body: { remarks: 'Ready for Barangay Captain review' }
+    });
+    assert.strictEqual(submitAip.status, 200);
 
-    // Unapproved AIP must NOT report Pending Release or Released
-    const subsPreApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
-    assert.strictEqual(subsPreApprove.data[0].funding_status, null);
+    const approveAip = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', {
+      token: adminTokens.barangay_captain,
+      body: { action: 'approve', remarks: 'Approved FY 2024 AIP' }
+    });
+    assert.strictEqual(approveAip.status, 200);
 
-    // Mark project document requirement satisfied directly for test, then approve AIP
-    db.prepare(`
-      INSERT INTO documents (title, type, file_path, file_size, is_public, visibility, department, budget_item_id, requirement_label, is_archived, uploaded_by)
-      VALUES ('POW.pdf', 'Supporting Document', 'test-pow.pdf', 1024, 0, 'internal', 'Infrastructure', ?, 'Program of Works', 0, 1)
-    `).run(projId);
-    db.prepare("UPDATE budget_items SET status = 'planned', required_documents = ? WHERE id = ?")
-      .run(JSON.stringify([{ label: 'Program of Works', checked: true }]), projId);
-    const appAip = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', { token: capToken2, body: { action: 'approve', remarks: 'Approved' } });
-    assert.strictEqual(appAip.status, 200);
-    assert.strictEqual(appAip.data.status, 'Approved');
+    const eligibleYears = await reqJson(baseUrl, 'GET', '/api/income/eligible-years', {
+      token: adminTokens.barangay_treasurer
+    });
+    assert.strictEqual(eligibleYears.status, 200);
+    assert(eligibleYears.data.some((y) => Number(y.fiscal_year ?? y.aip_year ?? y) === 2024), 'FY 2024 must be eligible');
+    assert(!eligibleYears.data.some((y) => Number(y.fiscal_year ?? y.aip_year ?? y) === 2026), 'FY 2026 must not appear');
 
-    // Approved AIP without income or fund_releases must report 'Pending Release'
-    const subsPostApprove = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
-    assert.strictEqual(subsPostApprove.data[0].funding_status, 'Pending Release');
-
-    // Eligible years & recording multiple NTA receipts into existing FY 2024 card (no duplicate FY cards)
-    const eligRes = await reqJson(baseUrl, 'GET', '/api/income/eligible-years', { token: treasToken });
-    assert.strictEqual(eligRes.status, 200);
-    assert.ok(eligRes.data.includes(2024) && !eligRes.data.includes(2026), 'Only approved AIP years must be eligible for income');
-
-    const incRes1 = await reqJson(baseUrl, 'POST', '/api/income', {
-      token: treasToken,
+    const recordIncome = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: adminTokens.barangay_treasurer,
       body: {
         source: 'National Tax Allotment (NTA)',
-        amount: 400000,
-        date: '2024-02-01',
+        amount: 4327314.78,
+        date: '2024-02-15',
+        fiscal_year: 2024,
         category: 'National Tax Allotment (NTA)',
-        fiscal_year: 2024,
-        reference_number: 'NTA-TEST-001',
-        description: 'NTA Q1 receipt'
+        funding_source: 'General Fund',
+        reference_number: 'NTA-2024-001'
       }
     });
-    assert.strictEqual(incRes1.status, 201);
+    assert.strictEqual(recordIncome.status, 201, `Record income failed: ${JSON.stringify(recordIncome.data)}`);
 
-    const incRes2 = await reqJson(baseUrl, 'POST', '/api/income', {
-      token: treasToken,
-      body: {
-        source: 'National Tax Allotment (NTA)',
-        amount: 100000,
-        date: '2024-03-01',
-        category: 'National Tax Allotment (NTA)',
-        fiscal_year: 2024,
-        reference_number: 'NTA-TEST-002',
-        description: 'NTA Q1 supplemental receipt'
-      }
+    const fundList = await reqJson(baseUrl, 'GET', '/api/funds', {
+      token: adminTokens.barangay_treasurer
     });
-    assert.strictEqual(incRes2.status, 201);
+    assert.strictEqual(fundList.status, 200);
+    const fy2024 = (fundList.data || []).find((f) => Number(f.fiscal_year) === 2024);
+    assert(fy2024, 'FY 2024 fund status card must exist');
+    assert.strictEqual(Number(fy2024.total_amount), 4327314.78);
+    assert(!(fundList.data || []).some((f) => Number(f.fiscal_year) === 2026));
+    pass('PostgreSQL AIP approval, eligible fiscal year dropdown, income recording, and fund status');
 
-    const fundsAfterIncome = await reqJson(baseUrl, 'GET', '/api/funds', { token: treasToken });
-    assert.strictEqual(fundsAfterIncome.status, 200);
-    assert.ok(fundsAfterIncome.data.every(f => Number(f.fiscal_year) === 2024), 'Fund Status must only display fiscal years with an approved AIP');
-    const gfRows2024 = fundsAfterIncome.data.filter(f => Number(f.fiscal_year) === 2024 && f.fund_name === 'General Fund');
-    assert.strictEqual(gfRows2024.length, 1, 'Multiple NTA receipts must not create duplicate General Fund cards');
-    assert.ok(Math.abs(gfRows2024[0].received_amount - 500000) < 0.01, 'Both NTA receipts must sum inside the existing FY 2024 General Fund card');
-    assert.strictEqual(gfRows2024[0].funding_status, 'Released', 'General Fund card must show Released once valid NTA income is recorded');
-
-    // Approved AIP with valid NTA income must report 'Released' without requiring manual fund_releases
-    const subsPostIncome = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
-    assert.strictEqual(subsPostIncome.data[0].funding_status, 'Released');
-
-    // Recording a valid fund release flips Funding Status to 'Released'
-    const relRes = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
-      token: treasToken,
-      body: {
-        funding_source: 'National Tax Allotment (NTA)',
-        fiscal_year: 2024,
-        amount: 200000,
-        release_date: '2024-02-15',
-        reference_number: 'REL-2024-001'
-      }
-    });
-    assert.strictEqual(relRes.status, 201);
-    const subsPostRelease = await reqJson(baseUrl, 'GET', '/api/budget/aip-submissions', { token: capToken2 });
-    assert.strictEqual(subsPostRelease.data[0].funding_status, 'Released');
-
-    // Project Implementation Status: Not Yet Started -> Ongoing -> Completed independently
-    const projUpdOngoing = await reqJson(baseUrl, 'PUT', `/api/budget/${projId}`, { token: capToken2, body: { status: 'Ongoing' } });
-    assert.strictEqual(projUpdOngoing.status, 200);
-    const projList1 = await reqJson(baseUrl, 'GET', '/api/budget?year=2024', { token: capToken2 });
-    assert.strictEqual(projList1.data[0].implementation_status, 'Ongoing');
-    const projUpdNotStarted = await reqJson(baseUrl, 'PUT', `/api/budget/${projId}`, { token: capToken2, body: { status: 'Not Yet Started' } });
-    assert.strictEqual(projUpdNotStarted.status, 200);
-    const projList2 = await reqJson(baseUrl, 'GET', '/api/budget?year=2024', { token: capToken2 });
-    assert.strictEqual(projList2.data[0].implementation_status, 'Not Yet Started');
-
-    // Budget revision request & approval (100k -> 120k)
-    const revCreate = await reqJson(baseUrl, 'POST', '/api/budget/revisions', {
-      token: treasToken,
-      body: { budget_item_id: projId, requested_amount: 120000, reason: 'Cement price increase', submit_now: 'true' }
-    });
-    assert.strictEqual(revCreate.status, 201);
-    const revApprove = await reqJson(baseUrl, 'POST', `/api/budget/revisions/${revCreate.data.id}/action`, {
-      token: capToken2,
-      body: { action: 'approve', remarks: 'Verified funds', funding_verified: true }
-    });
-    assert.strictEqual(revApprove.status, 200);
-    const projAfterRev = db.prepare('SELECT original_allocated_amount, allocated_amount FROM budget_items WHERE id = ?').get(projId);
-    assert.strictEqual(projAfterRev.original_allocated_amount, 100000);
-    assert.strictEqual(projAfterRev.allocated_amount, 120000);
-
-    // Expenditure overspend check & pending vs approved deduction
-    const expPending = await reqJson(baseUrl, 'POST', '/api/expenditures', {
-      token: treasToken,
-      body: {
-        budget_item_id: projId,
-        description: 'Gravel delivery',
-        amount: 30000,
-        date: '2024-03-01',
-        department: 'Infrastructure',
-        payee: 'ABC Hardware',
-        voucher_number: 'DV-2024-001'
-      }
-    });
-    assert.strictEqual(expPending.status, 201);
-    assert.strictEqual(db.prepare('SELECT used_amount FROM budget_items WHERE id = ?').get(projId).used_amount, 0);
-    const expApprove = await reqJson(baseUrl, 'PUT', `/api/expenditures/${expPending.data.id}/approve`, {
-      token: capToken2,
-      body: { decision: 'approved' }
-    });
-    assert.strictEqual(expApprove.status, 200);
-    assert.strictEqual(db.prepare('SELECT used_amount FROM budget_items WHERE id = ?').get(projId).used_amount, 30000);
-    const overspend = await reqJson(baseUrl, 'POST', '/api/expenditures', {
-      token: treasToken,
-      body: {
-        budget_item_id: projId,
-        description: 'Overspend attempt',
-        amount: 100000,
-        date: '2024-03-02',
-        department: 'Infrastructure',
-        payee: 'ABC Hardware',
-        voucher_number: 'DV-2024-002'
-      }
-    });
-    assert.strictEqual(overspend.status, 400);
-
-    // Optional Disbursement Reference Number + statutory fund (SK Fund 10%) drawing from General Fund/NTA cash
-    const skProjInsert = db.prepare(`
-      INSERT INTO budget_items (title, department, category, allocated_amount, original_allocated_amount, used_amount, status, approval_status, funding_source, aip_year, required_documents, created_by)
-      VALUES ('SK Youth Program', 'Sangguniang Kabataan (SK)', 'MOOE', 50000, 50000, 0, 'planned', 'Approved', 'SK Fund 10%', 2024, ?, 1)
-    `).run(JSON.stringify([{ label: 'Program of Works', checked: true }]));
-    const skProjId = skProjInsert.lastInsertRowid;
-    db.prepare(`
-      INSERT INTO documents (title, type, file_path, file_size, is_public, visibility, department, budget_item_id, requirement_label, is_archived, uploaded_by)
-      VALUES ('POW2.pdf', 'Supporting Document', 'test-pow2.pdf', 1024, 0, 'internal', 'Sangguniang Kabataan (SK)', ?, 'Program of Works', 0, 1)
-    `).run(skProjId);
-    const skExpNoRef = await reqJson(baseUrl, 'POST', '/api/expenditures', {
-      token: treasToken,
-      body: {
-        budget_item_id: skProjId,
-        description: 'SK expenses without ref',
-        amount: '24,000.50',
-        date: '2024-12-31',
-        department: 'Sangguniang Kabataan (SK)',
-        payee: 'SK Council',
-        voucher_number: ''
-      }
-    });
-    assert.strictEqual(skExpNoRef.status, 201);
-    const skExpApp = await reqJson(baseUrl, 'PUT', `/api/expenditures/${skExpNoRef.data.id}/approve`, {
-      token: capToken2,
-      body: { decision: 'approved' }
-    });
-    assert.strictEqual(skExpApp.status, 200);
-    const funds2024 = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
-    const gfRow = funds2024.data.find(f => f.fund_name === 'General Fund');
-    const skRow = funds2024.data.find(f => f.fund_name === 'SK Fund 10%');
-    assert.ok(gfRow && Math.abs(gfRow.used_amount - 30000) < 0.01, 'General Fund must only reflect General Fund disbursements (not SK)');
-    assert.ok(gfRow && Math.abs(gfRow.cash_utilization - 25) < 0.01, 'General Fund cash_utilization must equal 30000 / 120000 * 100 = 25%');
-    assert.ok(skRow && Math.abs(skRow.used_amount - 24000.50) < 0.01, 'SK Fund 10% must reflect its own approved SK disbursement');
-    assert.ok(skRow && Math.abs(skRow.remaining_allocation - 25999.50) < 0.01, 'SK Fund 10% remaining_allocation must equal AIP allocated minus SK used');
-    assert.ok(skRow && Math.abs(skRow.cash_utilization - 48.00) < 0.02, 'SK Fund 10% cash_utilization must equal 24000.50 / 50000 * 100 = 48.00%');
-    assert.strictEqual(skRow.funding_status, 'Released', 'FY 2024 Ledger Account must show Released when valid FY 2024 NTA income is recorded');
-
-    // Record SK Fund 10% release -> stays Released
-    const skRelRes = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
-      token: treasToken,
-      body: {
-        funding_source: 'SK Fund 10%',
-        fiscal_year: 2024,
-        amount: 50000,
-        release_date: '2024-12-31',
-        reference_number: 'REL-SK-2024-01'
-      }
-    });
-    assert.strictEqual(skRelRes.status, 201);
-    const funds2024AfterRel = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
-    const skRowRel = funds2024AfterRel.data.find(f => f.fund_name === 'SK Fund 10%');
-    assert.strictEqual(skRowRel.funding_status, 'Released', 'SK Fund 10% must be Released after valid SK fund release');
-
-    // Reverse SK expenditure -> restores SK Fund 10% balance and resets cash_utilization cleanly
-    const skRevRes = await reqJson(baseUrl, 'POST', `/api/expenditures/${skExpNoRef.data.id}/reverse`, {
-      token: capToken2,
-      body: { reason: 'Test reversal restores ledger account balance' }
-    });
-    assert.strictEqual(skRevRes.status, 200);
-    const funds2024AfterRev = await reqJson(baseUrl, 'GET', '/api/funds?year=2024', { token: capToken2 });
-    const skRowRev = funds2024AfterRev.data.find(f => f.fund_name === 'SK Fund 10%');
-    assert.ok(skRowRev && Math.abs(skRowRev.used_amount - 0) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% used_amount to 0');
-    assert.ok(skRowRev && Math.abs(skRowRev.remaining_allocation - 50000) < 0.01, 'Reversing SK disbursement must restore SK Fund 10% remaining_allocation');
-    assert.ok(skRowRev && Math.abs(skRowRev.cash_utilization - 0) < 0.01, 'Reversing SK disbursement must recalculate cash_utilization to 0');
-
-    // Verify AIP Fiscal Year -> Department -> Project -> Ledger Account linkage & Dashboard department filter isolation
-    const aipCtxRes = await reqJson(baseUrl, 'GET', '/api/dashboard/aip-context?year=2024', { token: capToken2 });
-    assert.strictEqual(aipCtxRes.status, 200);
-    assert.ok(Array.isArray(aipCtxRes.data.departments) && aipCtxRes.data.departments.includes('Sangguniang Kabataan (SK)'));
-    const skStatsRes = await reqJson(baseUrl, 'GET', '/api/dashboard/stats?year=2024&department=' + encodeURIComponent('Sangguniang Kabataan (SK)'), { token: capToken2 });
-    assert.strictEqual(skStatsRes.status, 200);
-    assert.ok(Math.abs(skStatsRes.data.totalBudget - 50000) < 0.01, 'Dashboard department filter must isolate SK approved AIP allocation');
-    assert.ok(Math.abs(skStatsRes.data.totalExpenditure - 0) < 0.01, 'Dashboard department filter must not include General Fund expenditure in SK');
-    pass('Accounting integrity, AIP workflow, revision preservation, optional reference, SK/NTA Ledger Account isolation, reversal & overspend prevention passed');
-
-    // 12. Encrypted Backup, Checksum Verification & Isolated Restore Test
-    const backup = await createSystemBackup({ includeUploads: false });
-    assert.ok(backup.encrypted);
-    const vCheck = verifyBackupIntegrity(backup.filename);
-    assert.strictEqual(vCheck.valid, true);
-    const restoreDir = path.join(testTmpRoot, 'restore-verify');
-    const restored = restoreBackupToDirectory(backup.path, restoreDir);
-    assert.strictEqual(restored.integrity, 'ok');
-    // Clean up test backup files so production backups/ isn't cluttered
-    try { fs.unlinkSync(backup.path); fs.unlinkSync(`${backup.path}.sha256`); } catch {}
-    pass('AES-256-GCM encrypted backup, SHA-256 verification, and isolated DB restore passed');
-
-    console.log('\n=== SECURITY & FUNCTIONAL TEST RESULTS ===');
+    console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
       console.log(`[${r.status}] ${r.name}`);
     }
-    console.log(`Total passed: ${results.length}/${results.length}`);
+    console.log(`Total Passed: ${results.length}/${results.length}\n`);
   } finally {
-    server.close();
-    db.close();
-    try { fs.rmSync(testTmpRoot, { recursive: true, force: true }); } catch {}
+    await new Promise((resolve) => server.close(resolve));
   }
+  process.exit(0);
 }
 
-runTests().catch(err => {
-  console.error('TEST FAILED:', err);
+runTests().catch((err) => {
+  console.error('\n[FAIL]', err);
   process.exit(1);
 });

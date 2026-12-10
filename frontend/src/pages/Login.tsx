@@ -39,7 +39,9 @@ export const Login: React.FC = () => {
   const [resetEmail, setResetEmail] = useState('');
   const [recoveryInfo, setRecoveryInfo] = useState<RecoveryInfo | null>(null);
   const [otpCode, setOtpCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [creatorInitialized, setCreatorInitialized] = useState<boolean>(true);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
@@ -47,6 +49,12 @@ export const Login: React.FC = () => {
   const [resetLoading, setResetLoading] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetStatusMsg, setResetStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.get('/auth/creator/status')
+      .then((res) => setCreatorInitialized(Boolean(res.data?.initialized)))
+      .catch(() => setCreatorInitialized(true));
+  }, []);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -71,6 +79,7 @@ export const Login: React.FC = () => {
     setResetStatusMsg(null);
     setResetEmail('');
     setOtpCode('');
+    setResetToken('');
     setNewPassword('');
     setConfirmNewPassword('');
     setShowNewPassword(false);
@@ -132,12 +141,12 @@ export const Login: React.FC = () => {
     setResetError(null);
     setResetStatusMsg(null);
     try {
-      const res = await api.post('/auth/forgot-password/request', { email: cleanedEmail });
+      const res = await api.post('/auth/forgot-password', { email: cleanedEmail });
       setResetStatusMsg(res.data.message);
       setResendCooldown(res.data.cooldownSeconds || 60);
       setResetStep('verify');
     } catch (err: any) {
-      const retryAfter = err.response?.data?.retryAfter;
+      const retryAfter = err.response?.data?.retryAfterSeconds || err.response?.data?.retryAfter;
       if (retryAfter) {
         setResendCooldown(retryAfter);
       }
@@ -158,10 +167,11 @@ export const Login: React.FC = () => {
     setResetLoading(true);
     setResetError(null);
     try {
-      const res = await api.post('/auth/forgot-password/verify-otp', {
+      const res = await api.post('/auth/verify-otp', {
         email: resetEmail.trim(),
         code: cleanedOtp
       });
+      setResetToken(res.data.resetToken || '');
       setResetStatusMsg(res.data.message);
       setResetStep('reset');
     } catch (err: any) {
@@ -185,10 +195,11 @@ export const Login: React.FC = () => {
     setResetLoading(true);
     setResetError(null);
     try {
-      const res = await api.post('/auth/forgot-password/reset', {
+      const res = await api.post('/auth/reset-password', {
         email: resetEmail.trim(),
-        code: otpCode.trim(),
-        new_password: newPassword
+        resetToken,
+        newPassword,
+        confirmPassword: confirmNewPassword
       });
       setIsResetModalOpen(false);
       setLockedUsername(null);
@@ -339,13 +350,21 @@ export const Login: React.FC = () => {
         </form>
 
         {/* Links */}
-        <div className="mt-8 text-center">
+        <div className="mt-8 text-center space-y-2">
           <p className="text-xs text-gray-500 font-medium">
             New resident of Pagawan?{' '}
             <Link to="/register" className="text-brand-primary font-bold hover:underline">
               Register as Resident
             </Link>
           </p>
+          {!creatorInitialized && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 font-medium">
+              System awaiting first-time setup.{' '}
+              <Link to="/creator-setup" className="font-bold underline hover:text-amber-900">
+                Initialize Creator Account
+              </Link>
+            </p>
+          )}
         </div>
       </div>
 

@@ -1,43 +1,56 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
-const path = require('path');
-const fs = require('fs');
-const { db, logAudit, createNotification } = require('../db/database');
+const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const {
+  ROLES,
+  ADMIN_ROLES,
+  getRoleLabel,
   parsePositiveInt,
   validatePasswordStrength,
-  sanitizePlainText,
-  assertSafeUploadPath
+  sanitizePlainText
 } = require('../config/security');
 const { inferMimeType } = require('../utils/attachments');
+const { downloadPrivateObjectBuffer, deletePrivateObject, DEFAULT_BUCKET } = require('../utils/storage');
 
-// GET /api/users - List all users, filter by role/status
-router.get('/', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
+
+// GET /api/users - List users (Creator sees all except sensitive hashes; Admins see Residents + own/official directory)
+router.get('/', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
   const { role, status, search } = req.query;
-  
+
   try {
-    let query = 'SELECT id, username, full_name, role, status, address, contact, email, is_locked, failed_login_attempts, valid_id_path, created_at FROM users WHERE 1=1';
+    let query = `
+      SELECT id, username, full_name, role, status, address, contact, email,
+             is_locked, failed_login_attempts, valid_id_path, created_at
+      FROM users
+      WHERE 1=1
+    `;
     const params = [];
 
+    if (req.user.role !== ROLES.CREATOR) {
+      query += ' AND role != $1';
+      params.push(ROLES.CREATOR);
+    }
     if (role) {
-      query += ' AND role = ?';
-      params.push(role);
+      params.push(String(role));
+      query += ` AND role = $${params.length}`;
     }
     if (status) {
-      query += ' AND status = ?';
-      params.push(status);
+      params.push(String(status));
+      query += ` AND status = $${params.length}`;
     }
     if (search) {
-      query += ' AND (full_name LIKE ? OR username LIKE ? OR email LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      params.push(`%${search}%`);
+      const p = `$${params.length}`;
+      query += ` AND (full_name ILIKE ${p} OR username ILIKE ${p} OR COALESCE(email, '') ILIKE ${p})`;
     }
 
     query += ' ORDER BY created_at DESC';
-    const users = db.prepare(query).all(...params);
-    res.json(users);
+    const users = await db.all(query, params);
+    res.json(users.map(u => ({ ...u, role_label: getRoleLabel(u.role) })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving users.' });
@@ -45,34 +58,49 @@ router.get('/', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary
 });
 
 // GET /api/users/:id
-router.get('/:id', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+router.get('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
+
   try {
-    const user = db.prepare('SELECT id, username, full_name, role, status, address, contact, email, is_locked, failed_login_attempts, valid_id_path, created_at FROM users WHERE id = ?').get(req.params.id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found.' });
+    const user = await db.get(
+      `SELECT id, username, full_name, role, status, address, contact, email,
+              is_locked, failed_login_attempts, valid_id_path, created_at
+       FROM users WHERE id = $1`,
+      [targetId]
+    );
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+    if (user.role === ROLES.CREATOR && req.user.role !== ROLES.CREATOR) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, 'Blocked access to Creator account details', req.ip);
+      return res.status(403).json({ message: 'Forbidden. Only the Creator can access the Creator account.' });
     }
-    res.json(user);
+    res.json({ ...user, role_label: getRoleLabel(user.role) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving user details.' });
   }
 });
 
-// PUT /api/users/:id/approve - Approve user registration
-router.put('/:id/approve', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+// PUT /api/users/:id/approve - Approve pending Resident registration
+router.put('/:id/approve', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
+
   try {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found.' });
+    const user = await db.get('SELECT * FROM users WHERE id = $1', [targetId]);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    if (user.role !== ROLES.RESIDENT) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Attempted to approve non-resident role "${user.role}"`, req.ip);
+      return res.status(403).json({ message: 'Administrative accounts can only be activated through Creator-issued invitations.' });
     }
 
-    db.prepare("UPDATE users SET status = 'active' WHERE id = ?").run(req.params.id);
-    
-    // Log Audit
-    logAudit(req.user.id, 'USER_APPROVE', 'users', req.params.id, `Approved user account: ${user.username}`, req.ip);
-
-    // Notify Resident
-    createNotification(req.params.id, 'Your resident portal account has been approved. You can now access public budget and documents.', 'approval');
+    await db.run("UPDATE users SET status = 'active' WHERE id = $1", [targetId]);
+    await logAudit(req.user.id, 'USER_APPROVE', 'users', targetId, `Approved resident account: ${user.username}`, req.ip);
+    await db.run(
+      `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'approval')`,
+      [targetId, 'Your resident portal account has been approved. You can now access public budget and documents.']
+    );
 
     res.json({ message: `Account for ${user.full_name} has been approved.` });
   } catch (err) {
@@ -81,36 +109,32 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain', 'treasurer',
   }
 });
 
-// PUT /api/users/:id/reject - Reject user registration
-router.put('/:id/reject', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+// PUT /api/users/:id/reject - Reject pending Resident registration
+router.put('/:id/reject', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
+
   try {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found.' });
+    const user = await db.get('SELECT * FROM users WHERE id = $1', [targetId]);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    if (user.role !== ROLES.RESIDENT) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Attempted to reject non-resident account "${user.username}"`, req.ip);
+      return res.status(403).json({ message: 'Cannot reject Creator or administrative accounts.' });
     }
 
-    if (user.role !== 'resident') {
-      return res.status(400).json({ message: 'Cannot reject administrator accounts.' });
-    }
-
-    // Delete uploaded valid ID file
     if (user.valid_id_path) {
-      const idPath = path.join(__dirname, '../../uploads', user.valid_id_path);
-      if (fs.existsSync(idPath)) {
-        try { fs.unlinkSync(idPath); } catch (e) { console.error('Failed to unlink ID file:', e); }
-      }
+      await deletePrivateObject(user.valid_id_path, DEFAULT_BUCKET);
     }
 
-    db.transaction(() => {
-      db.prepare('DELETE FROM notifications WHERE user_id = ?').run(req.params.id);
-      db.prepare('UPDATE audit_log SET user_id = NULL WHERE user_id = ?').run(req.params.id);
-      db.prepare('DELETE FROM password_reset_codes WHERE user_id = ?').run(req.params.id);
-      db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id);
-    })();
+    await db.withTransaction(async (tx) => {
+      await tx.run('DELETE FROM notifications WHERE user_id = $1', [targetId]);
+      await tx.run('UPDATE audit_log SET user_id = NULL WHERE user_id = $1', [targetId]);
+      await tx.run('DELETE FROM password_reset_codes WHERE user_id = $1', [targetId]);
+      await tx.run('DELETE FROM users WHERE id = $1', [targetId]);
+    });
 
-    // Log Audit
-    logAudit(req.user.id, 'USER_REJECT', 'users', req.params.id, `Rejected registration of resident: ${user.username} (${user.full_name})`, req.ip);
-
+    await logAudit(req.user.id, 'USER_REJECT', 'users', targetId, `Rejected registration of resident: ${user.username} (${user.full_name})`, req.ip);
     res.json({ message: `Registration for ${user.full_name} has been rejected.` });
   } catch (err) {
     console.error(err);
@@ -118,31 +142,47 @@ router.put('/:id/reject', authenticateToken, roleCheck(['captain', 'treasurer', 
   }
 });
 
-// PUT /api/users/:id/suspend - Suspend user account
-router.put('/:id/suspend', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
-  try {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found.' });
-    }
+// PUT /api/users/:id/suspend - Suspend or reactivate Resident account
+router.put('/:id/suspend', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
-    if (user.role !== 'resident') {
-      return res.status(400).json({ message: 'Cannot suspend administrator accounts.' });
+  try {
+    const user = await db.get('SELECT * FROM users WHERE id = $1', [targetId]);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    if (user.role === ROLES.CREATOR) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, 'Blocked attempt to suspend Creator account', req.ip);
+      return res.status(403).json({ message: 'Forbidden. The Creator account cannot be suspended.' });
+    }
+    if (ADMIN_ROLES.includes(user.role)) {
+      return res.status(403).json({ message: 'Administrative accounts must be managed via Creator Replacement.' });
     }
 
     const newStatus = user.status === 'suspended' ? 'active' : 'suspended';
     if (newStatus === 'suspended') {
-      db.prepare('UPDATE users SET status = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?').run(newStatus, req.params.id);
+      await db.run(
+        'UPDATE users SET status = $1, token_version = COALESCE(token_version, 0) + 1 WHERE id = $2',
+        [newStatus, targetId]
+      );
     } else {
-      db.prepare('UPDATE users SET status = ? WHERE id = ?').run(newStatus, req.params.id);
+      await db.run('UPDATE users SET status = $1 WHERE id = $2', [newStatus, targetId]);
     }
 
-    // Log Audit
-    logAudit(req.user.id, `USER_${newStatus.toUpperCase()}`, 'users', req.params.id, `${newStatus.charAt(0).toUpperCase() + newStatus.slice(1)} user account: ${user.username}`, req.ip);
+    await logAudit(
+      req.user.id,
+      `USER_${newStatus.toUpperCase()}`,
+      'users',
+      targetId,
+      `${newStatus.charAt(0).toUpperCase() + newStatus.slice(1)} user account: ${user.username}`,
+      req.ip
+    );
 
-    // Notify resident if unsuspended (though they can't access notifications if suspended!)
     if (newStatus === 'active') {
-      createNotification(req.params.id, 'Your account has been unsuspended. You now have access again.', 'info');
+      await db.run(
+        `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'info')`,
+        [targetId, 'Your account has been unsuspended. You now have access again.']
+      );
     }
 
     res.json({ message: `User status changed to ${newStatus}.` });
@@ -152,36 +192,36 @@ router.put('/:id/suspend', authenticateToken, roleCheck(['captain', 'treasurer',
   }
 });
 
-// DELETE /api/users/:id - Delete user account
-router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+// DELETE /api/users/:id - Delete Resident account only
+router.delete('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
+
   try {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.params.id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found.' });
+    const user = await db.get('SELECT * FROM users WHERE id = $1', [targetId]);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    if (user.role === ROLES.CREATOR) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, 'Blocked attempt to delete Creator account', req.ip);
+      return res.status(403).json({ message: 'Forbidden. The Creator account cannot be deleted.' });
+    }
+    if (user.role !== ROLES.RESIDENT) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Blocked attempt to delete admin account "${user.username}"`, req.ip);
+      return res.status(403).json({ message: 'Cannot delete administrative accounts. Use Creator Replacement if needed.' });
     }
 
-    if (user.role !== 'resident') {
-      return res.status(400).json({ message: 'Cannot delete administrator accounts.' });
-    }
-
-    // If there's an uploaded valid ID, delete it
     if (user.valid_id_path) {
-      const idPath = path.join(__dirname, '../../uploads', user.valid_id_path);
-      if (fs.existsSync(idPath)) {
-        fs.unlinkSync(idPath);
-      }
+      await deletePrivateObject(user.valid_id_path, DEFAULT_BUCKET);
     }
 
-    db.transaction(() => {
-      db.prepare('DELETE FROM notifications WHERE user_id = ?').run(req.params.id);
-      db.prepare('UPDATE audit_log SET user_id = NULL WHERE user_id = ?').run(req.params.id);
-      db.prepare('DELETE FROM password_reset_codes WHERE user_id = ?').run(req.params.id);
-      db.prepare('DELETE FROM users WHERE id = ?').run(req.params.id);
-    })();
+    await db.withTransaction(async (tx) => {
+      await tx.run('DELETE FROM notifications WHERE user_id = $1', [targetId]);
+      await tx.run('UPDATE audit_log SET user_id = NULL WHERE user_id = $1', [targetId]);
+      await tx.run('DELETE FROM password_reset_codes WHERE user_id = $1', [targetId]);
+      await tx.run('DELETE FROM users WHERE id = $1', [targetId]);
+    });
 
-    // Log Audit
-    logAudit(req.user.id, 'USER_DELETE', 'users', req.params.id, `Deleted user account: ${user.username} (${user.role})`, req.ip);
-
+    await logAudit(req.user.id, 'USER_DELETE', 'users', targetId, `Deleted resident account: ${user.username}`, req.ip);
     res.json({ message: `Account for ${user.full_name} has been deleted.` });
   } catch (err) {
     console.error(err);
@@ -189,95 +229,96 @@ router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer', 'sec
   }
 });
 
-// GET /api/users/:id/valid-id - authenticated admin-only access to resident valid ID document
-router.get('/:id/valid-id', authenticateToken, roleCheck(['captain', 'treasurer', 'secretary']), (req, res) => {
+// GET /api/users/:id/valid-id - authenticated admin/Creator access to private resident Valid ID in Supabase Storage
+router.get('/:id/valid-id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
-  if (!targetId) {
-    return res.status(400).json({ message: 'Invalid user ID.' });
-  }
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
+
   try {
-    const user = db.prepare('SELECT id, username, valid_id_path FROM users WHERE id = ?').get(targetId);
+    const user = await db.get('SELECT id, username, valid_id_path FROM users WHERE id = $1', [targetId]);
     if (!user || !user.valid_id_path) {
       return res.status(404).json({ message: 'Valid ID document not found.' });
     }
-    const uploadsDir = path.join(__dirname, '../../uploads');
-    const safePath = assertSafeUploadPath(uploadsDir, user.valid_id_path);
-    if (!fs.existsSync(safePath)) {
-      return res.status(404).json({ message: 'Valid ID file not found on server.' });
-    }
-    logAudit(req.user.id, 'VALID_ID_VIEW', 'users', targetId, `Viewed resident Valid ID for ${user.username}`, req.ip);
-    res.setHeader('Content-Type', inferMimeType(safePath));
+
+    const buf = await downloadPrivateObjectBuffer(user.valid_id_path, DEFAULT_BUCKET);
+    await logAudit(req.user.id, 'VALID_ID_VIEW', 'users', targetId, `Viewed resident Valid ID for ${user.username}`, req.ip);
+
+    res.setHeader('Content-Type', inferMimeType(user.valid_id_path));
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(safePath);
+    res.send(buf);
   } catch (err) {
     console.error(err);
-    res.status(403).json({ message: 'Invalid file access request.' });
+    res.status(err.statusCode || 403).json({ message: err.message || 'Invalid file access request.' });
   }
 });
 
-// PUT /api/users/:id - Edit user profile (Self or Captain admin; never allows role/status escalation)
-router.put('/:id', authenticateToken, (req, res) => {
+// PUT /api/users/:id - Edit user profile (Self or Creator; never allows role/status escalation or modifying Creator by others)
+router.put('/:id', authenticateToken, async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
-  if (!targetId) {
-    return res.status(400).json({ message: 'Invalid user ID.' });
-  }
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
   const isSelf = req.user.id === targetId;
-  const isAdmin = ['captain', 'treasurer', 'secretary'].includes(req.user.role);
+  const isStaff = STAFF_ROLES.includes(req.user.role);
 
-  if (!isSelf && !isAdmin) {
-    logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted to modify user #${targetId}`, req.ip);
+  if (!isSelf && !isStaff) {
+    await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted to modify user #${targetId}`, req.ip);
     return res.status(403).json({ message: 'Permission denied.' });
   }
 
   const { full_name, address, contact, email, password, role, status } = req.body;
 
   if (role !== undefined || status !== undefined) {
-    logAudit(req.user.id, 'PRIVILEGE_ESCALATION_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted role/status modification via profile endpoint`, req.ip);
+    await logAudit(req.user.id, 'PRIVILEGE_ESCALATION_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted role/status modification via profile endpoint`, req.ip);
     return res.status(403).json({ message: 'Forbidden. Role and account status cannot be modified via profile updates.' });
   }
 
   try {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found.' });
+    const user = await db.get('SELECT * FROM users WHERE id = $1', [targetId]);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    if (!isSelf && user.role === ROLES.CREATOR) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Blocked "${req.user.username}" from modifying Creator account`, req.ip);
+      return res.status(403).json({ message: 'Forbidden. Other accounts cannot modify the Creator account.' });
     }
 
-    // Prevent non-captain admins from modifying another administrator's credentials or profile (IDOR guard)
-    if (!isSelf && user.role !== 'resident' && req.user.role !== 'captain') {
-      logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'users', targetId, `Role "${req.user.role}" attempted to modify admin account ${user.username}`, req.ip);
-      return res.status(403).json({ message: 'Only the Barangay Captain can edit other administrator accounts.' });
+    if (!isSelf && user.role !== ROLES.RESIDENT && req.user.role !== ROLES.CREATOR) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Role "${req.user.role}" attempted to modify admin account ${user.username}`, req.ip);
+      return res.status(403).json({ message: 'Only the System Creator can manage administrative accounts.' });
     }
 
-    let updateQuery = 'UPDATE users SET full_name = ?, address = ?, contact = ?, email = ?';
-    const params = [
-      full_name ? sanitizePlainText(full_name, 120) : user.full_name,
-      address !== undefined ? sanitizePlainText(address, 255) : user.address,
-      contact !== undefined ? sanitizePlainText(contact, 40) : user.contact,
-      email !== undefined ? (email ? String(email).trim() : null) : user.email
-    ];
+    const nextName = full_name ? sanitizePlainText(full_name, 120) : user.full_name;
+    const nextAddress = address !== undefined ? sanitizePlainText(address, 255) : user.address;
+    const nextContact = contact !== undefined ? sanitizePlainText(contact, 40) : user.contact;
+    const nextEmail = email !== undefined ? (email ? sanitizePlainText(email, 160).toLowerCase() : null) : user.email;
 
     let passwordChanged = false;
     if (password && String(password).trim() !== '') {
       const pwError = validatePasswordStrength(password);
-      if (pwError) {
-        return res.status(400).json({ message: pwError });
-      }
-      updateQuery += ', password = ?, failed_login_attempts = 0, is_locked = 0, token_version = COALESCE(token_version, 0) + 1';
-      params.push(bcrypt.hashSync(password, 12));
+      if (pwError) return res.status(400).json({ message: pwError });
+
+      const hashed = await bcrypt.hash(String(password), 12);
+      await db.run(
+        `UPDATE users
+         SET full_name = $1, address = $2, contact = $3, email = $4,
+             password = $5, failed_login_attempts = 0, is_locked = FALSE,
+             token_version = COALESCE(token_version, 0) + 1
+         WHERE id = $6`,
+        [nextName, nextAddress, nextContact, nextEmail, hashed, targetId]
+      );
       passwordChanged = true;
+    } else {
+      await db.run(
+        'UPDATE users SET full_name = $1, address = $2, contact = $3, email = $4 WHERE id = $5',
+        [nextName, nextAddress, nextContact, nextEmail, targetId]
+      );
     }
 
-    updateQuery += ' WHERE id = ?';
-    params.push(targetId);
-
-    db.prepare(updateQuery).run(...params);
-
-    // Audit log
-    logAudit(
+    await logAudit(
       req.user.id,
-      passwordChanged ? 'PASSWORD_CHANGE' : 'USER_UPDATE',
+      user.role === ROLES.CREATOR
+        ? 'CREATOR_SECURITY_UPDATED'
+        : (passwordChanged ? 'PASSWORD_CHANGE' : 'USER_UPDATE'),
       'users',
       targetId,
       `${passwordChanged ? 'Changed password and updated' : 'Updated'} details of user: ${user.username}`,

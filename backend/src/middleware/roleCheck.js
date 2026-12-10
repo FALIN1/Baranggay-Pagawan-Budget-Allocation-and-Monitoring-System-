@@ -1,13 +1,13 @@
 const { logAudit } = require('../db/database');
 
 function roleCheck(allowedRoles = []) {
-  return (req, res, next) => {
+  return async (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ message: 'Unauthorized. Authentication required.' });
     }
 
     if (!allowedRoles.includes(req.user.role)) {
-      logAudit(
+      await logAudit(
         req.user.id,
         'UNAUTHORIZED_ACCESS_ATTEMPT',
         'security',

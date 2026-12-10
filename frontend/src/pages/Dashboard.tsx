@@ -230,7 +230,7 @@ export const Dashboard: React.FC = () => {
       <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
         <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Quick Actions</h3>
         <div className="flex flex-wrap gap-3">
-          {['captain', 'treasurer'].includes(user?.role || '') && (
+          {['barangay_captain', 'barangay_treasurer'].includes(user?.role || '') && (
             <>
               <button 
                 onClick={() => handleQuickAction('/admin/budget')}
@@ -255,7 +255,7 @@ export const Dashboard: React.FC = () => {
               </button>
             </>
           )}
-          {user?.role === 'captain' && (
+          {user?.role === 'barangay_captain' && (
             <>
               <button 
                 onClick={() => handleQuickAction('/admin/expenditures?status=pending')}
@@ -273,7 +273,7 @@ export const Dashboard: React.FC = () => {
               </button>
             </>
           )}
-          {['captain', 'secretary'].includes(user?.role || '') && (
+          {['barangay_captain', 'barangay_secretary'].includes(user?.role || '') && (
             <>
               <button 
                 onClick={() => handleQuickAction('/admin/documents')}

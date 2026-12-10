@@ -3,6 +3,8 @@ import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Login from './pages/Login';
 import Register from './pages/Register';
+import CreatorSetup from './pages/CreatorSetup';
+import AcceptInvitation from './pages/AcceptInvitation';
 import Dashboard from './pages/Dashboard';
 import Budget from './pages/Budget';
 import Income from './pages/Income';
@@ -125,6 +127,8 @@ export const App: React.FC = () => {
           {/* Public Authentication Screens */}
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
+          <Route path="/creator-setup" element={<CreatorSetup />} />
+          <Route path="/accept-invitation" element={<AcceptInvitation />} />
 
           {/* Citizen Resident Portal */}
           <Route element={<CitizenRoute />}>
@@ -142,13 +146,13 @@ export const App: React.FC = () => {
             <Route path="/admin/documents" element={<Documents />} />
             <Route path="/admin/reports" element={<Reports />} />
 
-            {/* Admin account management (Captain, Treasurer, Secretary) */}
-            <Route element={<RoleGate allowedRoles={['captain', 'treasurer', 'secretary']} />}>
+            {/* Admin account management (Creator, Barangay Captain, Barangay Treasurer, Barangay Secretary) */}
+            <Route element={<RoleGate allowedRoles={['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary']} />}>
               <Route path="/admin/accounts" element={<Accounts />} />
             </Route>
 
-            {/* Captain only audit logs */}
-            <Route element={<RoleGate allowedRoles={['captain']} />}>
+            {/* Creator & Barangay Captain audit logs */}
+            <Route element={<RoleGate allowedRoles={['creator', 'barangay_captain']} />}>
               <Route path="/admin/audit" element={<AuditLog />} />
             </Route>
           </Route>

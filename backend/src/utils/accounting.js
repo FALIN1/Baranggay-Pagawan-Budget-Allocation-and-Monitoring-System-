@@ -12,9 +12,6 @@ function parseMoneyAmount(val) {
   return Number.isFinite(num) ? round2(num) : NaN;
 }
 
-/**
- * Resolves the target fund account name for an income category or explicit funding source.
- */
 function resolveFundingSource(category, explicitFundingSource) {
   if (explicitFundingSource && String(explicitFundingSource).trim()) {
     return String(explicitFundingSource).trim();
@@ -29,55 +26,6 @@ function resolveFundingSource(category, explicitFundingSource) {
   if (lower.includes('bdrrmf') || lower.includes('calamity')) return 'BDRRMF 5%';
   if (lower.includes('sk')) return 'SK Fund 10%';
   return 'General Fund';
-}
-
-/**
- * Finds a matching fund_status row for a given funding source and fiscal year.
- */
-function findFundRow(fundingSource, fiscalYear) {
-  const yr = parseInt(fiscalYear, 10);
-  const src = String(fundingSource || '').trim();
-  if (!yr || !src) return null;
-
-  let fund = db.prepare(`
-    SELECT * FROM fund_status
-    WHERE fiscal_year = ?
-      AND (LOWER(fund_name) = LOWER(?) OR LOWER(funding_type) = LOWER(?))
-    LIMIT 1
-  `).get(yr, src, src);
-
-  if (!fund && ['ira', 'nta', 'national tax allotment (nta)'].includes(src.toLowerCase())) {
-    fund = db.prepare(`
-      SELECT * FROM fund_status
-      WHERE fiscal_year = ?
-        AND (LOWER(fund_name) IN ('general fund', 'ira') OR LOWER(funding_type) IN ('general fund', 'ira'))
-      LIMIT 1
-    `).get(yr);
-  }
-
-  return fund || null;
-}
-
-/**
- * Ensures a zero-cash fund_status bucket exists for an AIP funding source (never adds fake cash!).
- */
-function ensureZeroCashFundBucket(fundingSource, fiscalYear, userId) {
-  const yr = parseInt(fiscalYear, 10);
-  const src = String(fundingSource || 'General Fund').trim() || 'General Fund';
-  let fund = findFundRow(src, yr);
-  if (fund) return { fund, created: false };
-
-  const res = db.prepare(`
-    INSERT INTO fund_status (
-      fund_name, total_amount, available_amount, used_amount,
-      released_amount, received_amount, opening_balance,
-      funding_type, fiscal_year, updated_by
-    )
-    VALUES (?, 0, 0, 0, 0, 0, 0, ?, ?, ?)
-  `).run(src, src, yr, userId || null);
-
-  fund = db.prepare('SELECT * FROM fund_status WHERE id = ?').get(res.lastInsertRowid);
-  return { fund, created: true };
 }
 
 function getFundAliases(fund) {
@@ -95,29 +43,76 @@ function getFundAliases(fund) {
   return Array.from(aliases);
 }
 
-function getFundOwnCash(fund) {
-  const aliasList = getFundAliases(fund);
-  const placeholders = aliasList.map(() => '?').join(',');
-  const receivedRow = db.prepare(`
-    SELECT COALESCE(SUM(amount), 0) AS total
-    FROM income_records
-    WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-      AND COALESCE(is_reversed, 0) = 0
-      AND LOWER(COALESCE(NULLIF(TRIM(funding_source), ''), category)) IN (${placeholders})
-  `).get(fund.fiscal_year, ...aliasList);
+async function findFundRow(fundingSource, fiscalYear, executor = db) {
+  const yr = parseInt(fiscalYear, 10);
+  const src = String(fundingSource || '').trim();
+  if (!yr || !src) return null;
 
-  const releasedRow = db.prepare(`
-    SELECT COALESCE(SUM(amount), 0) AS total
-    FROM fund_releases
-    WHERE (fund_id = ? OR (fiscal_year = ? AND LOWER(funding_source) IN (${placeholders})))
-  `).get(fund.id, fund.fiscal_year, ...aliasList);
+  let fund = await executor.get(
+    `SELECT * FROM fund_status
+     WHERE fiscal_year = $1
+       AND (LOWER(fund_name) = LOWER($2) OR LOWER(funding_type) = LOWER($2))
+     ORDER BY id ASC LIMIT 1`,
+    [yr, src]
+  );
+
+  if (!fund) {
+    const resolved = resolveFundingSource(src);
+    fund = await executor.get(
+      `SELECT * FROM fund_status
+       WHERE fiscal_year = $1
+         AND (LOWER(fund_name) = LOWER($2) OR LOWER(funding_type) = LOWER($2))
+       ORDER BY id ASC LIMIT 1`,
+      [yr, resolved]
+    );
+  }
+  return fund || null;
+}
+
+async function ensureZeroCashFundBucket(fundingSource, fiscalYear, userId = null, executor = db) {
+  const yr = parseInt(fiscalYear, 10);
+  const src = resolveFundingSource(fundingSource, fundingSource);
+  let fund = await findFundRow(src, yr, executor);
+  if (fund) return { fund, created: false };
+
+  const res = await executor.run(
+    `INSERT INTO fund_status (
+      fund_name, total_amount, available_amount, used_amount,
+      opening_balance, released_amount, received_amount,
+      funding_type, fiscal_year, updated_by
+    )
+    VALUES ($1, 0, 0, 0, 0, 0, 0, $2, $3, $4)
+    RETURNING *`,
+    [src, src, yr, userId || null]
+  );
+
+  fund = res.rows[0];
+  return { fund, created: true };
+}
+
+async function getFundOwnCash(fund, executor = db) {
+  const aliasList = getFundAliases(fund);
+  const receivedRow = await executor.get(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+     FROM income_records
+     WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+       AND COALESCE(is_reversed, FALSE) = FALSE
+       AND LOWER(COALESCE(NULLIF(TRIM(funding_source), ''), category)) = ANY($2::text[])`,
+    [fund.fiscal_year, aliasList]
+  );
+
+  const releasedRow = await executor.get(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+     FROM fund_releases
+     WHERE (fund_id = $1 OR (fiscal_year = $2 AND LOWER(funding_source) = ANY($3::text[])))`,
+    [fund.id, fund.fiscal_year, aliasList]
+  );
 
   const opening = round2(fund.opening_balance || 0);
-  const received = round2(receivedRow.total);
-  const released = round2(releasedRow.total);
+  const received = round2(receivedRow?.total || 0);
+  const released = round2(releasedRow?.total || 0);
   return {
     aliasList,
-    placeholders,
     opening,
     received,
     released,
@@ -125,43 +120,40 @@ function getFundOwnCash(fund) {
   };
 }
 
-/**
- * Recomputes a fund_status ledger row deterministically from underlying posted transactions.
- * Each Ledger Account tracks strictly its own income, fund releases, and approved expenditures
- * for its fiscal year — never deducting from unrelated Ledger Accounts.
- */
-function syncFundLedger(fundId, userId = null) {
-  const fund = db.prepare('SELECT * FROM fund_status WHERE id = ?').get(fundId);
+async function syncFundLedger(fundId, userId = null, executor = db) {
+  const fund = await executor.get('SELECT * FROM fund_status WHERE id = $1', [fundId]);
   if (!fund) return null;
 
-  const { aliasList, placeholders, opening, received, released, totalCash } = getFundOwnCash(fund);
+  const { aliasList, opening, received, released, totalCash } = await getFundOwnCash(fund, executor);
 
-  const expRow = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN e.status = 'approved' THEN e.amount ELSE 0 END), 0) AS approved_used,
-      COALESCE(SUM(CASE WHEN e.status = 'pending' THEN e.amount ELSE 0 END), 0) AS pending_obligated
-    FROM expenditure_records e
-    LEFT JOIN budget_items b ON e.budget_item_id = b.id
-    WHERE COALESCE(e.is_reversed, 0) = 0
-      AND COALESCE(e.aip_year, b.aip_year, CAST(strftime('%Y', e.date) AS INTEGER)) = ?
-      AND LOWER(COALESCE(NULLIF(TRIM(e.funding_source), ''), b.funding_source, 'General Fund')) IN (${placeholders})
-  `).get(fund.fiscal_year, ...aliasList);
+  const expRow = await executor.get(
+    `SELECT
+       COALESCE(SUM(CASE WHEN e.status = 'approved' THEN e.amount ELSE 0 END), 0) AS approved_used,
+       COALESCE(SUM(CASE WHEN e.status = 'pending' THEN e.amount ELSE 0 END), 0) AS pending_obligated
+     FROM expenditure_records e
+     LEFT JOIN budget_items b ON e.budget_item_id = b.id
+     WHERE COALESCE(e.is_reversed, FALSE) = FALSE
+       AND COALESCE(e.aip_year, b.aip_year, EXTRACT(YEAR FROM e.date)::int) = $1
+       AND LOWER(COALESCE(NULLIF(TRIM(e.funding_source), ''), b.funding_source, 'General Fund')) = ANY($2::text[])`,
+    [fund.fiscal_year, aliasList]
+  );
 
-  const used = round2(expRow.approved_used);
-  const pendingObligated = round2(expRow.pending_obligated);
+  const used = round2(expRow?.approved_used || 0);
+  const pendingObligated = round2(expRow?.pending_obligated || 0);
   const available = round2(totalCash - used);
 
-  db.prepare(`
-    UPDATE fund_status
-    SET received_amount = ?,
-        released_amount = ?,
-        total_amount = ?,
-        used_amount = ?,
-        available_amount = ?,
-        updated_by = COALESCE(?, updated_by),
-        updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-  `).run(received, released, totalCash, used, available, userId, fund.id);
+  await executor.run(
+    `UPDATE fund_status
+     SET received_amount = $1,
+         released_amount = $2,
+         total_amount = $3,
+         used_amount = $4,
+         available_amount = $5,
+         updated_by = COALESCE($6, updated_by),
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $7`,
+    [received, released, totalCash, used, available, userId, fund.id]
+  );
 
   return {
     ...fund,
@@ -176,30 +168,95 @@ function syncFundLedger(fundId, userId = null) {
   };
 }
 
-/**
- * Recomputes budget_items.used_amount deterministically from approved non-reversed expenditures.
- */
-function syncBudgetItemUtilization(budgetItemId) {
+async function syncBudgetItemUtilization(budgetItemId, executor = db) {
   if (!budgetItemId) return null;
-  const row = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) AS approved_used,
-      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS pending_amount
-    FROM expenditure_records
-    WHERE budget_item_id = ? AND COALESCE(is_reversed, 0) = 0
-  `).get(budgetItemId);
+  const row = await executor.get(
+    `SELECT
+       COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) AS approved_used,
+       COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS pending_amount
+     FROM expenditure_records
+     WHERE budget_item_id = $1 AND COALESCE(is_reversed, FALSE) = FALSE`,
+    [budgetItemId]
+  );
 
-  const used = round2(row.approved_used);
-  db.prepare('UPDATE budget_items SET used_amount = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-    .run(used, budgetItemId);
+  const used = round2(row?.approved_used || 0);
+  await executor.run(
+    'UPDATE budget_items SET used_amount = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+    [used, budgetItemId]
+  );
 
-  return { used_amount: used, pending_amount: round2(row.pending_amount) };
+  return { used_amount: used, pending_amount: round2(row?.pending_amount || 0) };
 }
 
-/**
- * Single source of truth for Dashboard & Financial Reports calculations.
- */
-function getFiscalYearFinancialSummary(year, quarter = null, department = null) {
+async function computeAipFundingStatus(fiscalYear, aipApprovalStatus, fundingSource = null, executor = db) {
+  if (aipApprovalStatus !== 'Approved') return null;
+  const yr = parseInt(fiscalYear, 10);
+  if (!yr) return 'Pending Release';
+
+  if (fundingSource && String(fundingSource).trim()) {
+    const src = String(fundingSource).trim();
+    const relRow = await executor.get(
+      `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
+       FROM fund_releases
+       WHERE fiscal_year = $1 AND LOWER(TRIM(funding_source)) = LOWER($2) AND amount > 0`,
+      [yr, src]
+    );
+    if (relRow && Number(relRow.cnt) > 0 && Number(relRow.total) > 0) {
+      return 'Released';
+    }
+
+    const incRow = await executor.get(
+      `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
+       FROM income_records
+       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+         AND COALESCE(is_reversed, FALSE) = FALSE
+         AND amount > 0
+         AND (
+           LOWER(TRIM(COALESCE(funding_source, ''))) = LOWER($2)
+           OR LOWER(TRIM(COALESCE(category, ''))) = LOWER($2)
+         )`,
+      [yr, src]
+    );
+    if (incRow && Number(incRow.cnt) > 0 && Number(incRow.total) > 0) {
+      return 'Released';
+    }
+
+    const ntaRow = await executor.get(
+      `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
+       FROM income_records
+       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+         AND COALESCE(is_reversed, FALSE) = FALSE
+         AND amount > 0
+         AND (
+           LOWER(TRIM(COALESCE(category, ''))) LIKE '%national tax allotment%'
+           OR LOWER(TRIM(COALESCE(category, ''))) = 'nta'
+           OR LOWER(TRIM(COALESCE(funding_source, ''))) = 'general fund'
+         )`,
+      [yr]
+    );
+    return (ntaRow && Number(ntaRow.cnt) > 0 && Number(ntaRow.total) > 0) ? 'Released' : 'Pending Release';
+  }
+
+  const yrRelRow = await executor.get(
+    'SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total FROM fund_releases WHERE fiscal_year = $1 AND amount > 0',
+    [yr]
+  );
+  if (yrRelRow && Number(yrRelRow.cnt) > 0 && Number(yrRelRow.total) > 0) {
+    return 'Released';
+  }
+
+  const yrIncRow = await executor.get(
+    `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
+     FROM income_records
+     WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+       AND COALESCE(is_reversed, FALSE) = FALSE
+       AND amount > 0`,
+    [yr]
+  );
+  return (yrIncRow && Number(yrIncRow.cnt) > 0 && Number(yrIncRow.total) > 0) ? 'Released' : 'Pending Release';
+}
+
+async function getFiscalYearFinancialSummary(year, quarter = null, department = null) {
   const yr = parseInt(year, 10) || new Date().getFullYear();
   const qtr = quarter ? parseInt(quarter, 10) : null;
   const dept = department && String(department).trim() ? String(department).trim() : null;
@@ -213,100 +270,110 @@ function getFiscalYearFinancialSummary(year, quarter = null, department = null) 
   const budgetParams = [yr];
 
   if (qtr && qtr >= 1 && qtr <= 4) {
-    const qMap = { 1: ['01', '03'], 2: ['04', '06'], 3: ['07', '09'], 4: ['10', '12'] };
+    const qMap = { 1: [1, 3], 2: [4, 6], 3: [7, 9], 4: [10, 12] };
     const [startM, endM] = qMap[qtr];
-    monthFilterIncome = " AND strftime('%m', date) BETWEEN ? AND ?";
-    monthFilterExp = " AND strftime('%m', date) BETWEEN ? AND ?";
-    monthFilterRelease = " AND strftime('%m', release_date) BETWEEN ? AND ?";
     incomeParams.push(startM, endM);
+    monthFilterIncome = ` AND EXTRACT(MONTH FROM date)::int BETWEEN $${incomeParams.length - 1} AND $${incomeParams.length}`;
     expParams.push(startM, endM);
+    monthFilterExp = ` AND EXTRACT(MONTH FROM date)::int BETWEEN $${expParams.length - 1} AND $${expParams.length}`;
     releaseParams.push(startM, endM);
+    monthFilterRelease = ` AND EXTRACT(MONTH FROM release_date)::int BETWEEN $${releaseParams.length - 1} AND $${releaseParams.length}`;
   }
 
-  let deptFilter = '';
+  let deptFilterIncome = '';
+  let deptFilterExp = '';
+  let deptFilterBudget = '';
   if (dept) {
-    deptFilter = ' AND LOWER(TRIM(department)) = LOWER(TRIM(?))';
     incomeParams.push(dept);
+    deptFilterIncome = ` AND LOWER(TRIM(COALESCE(department, ''))) = LOWER(TRIM($${incomeParams.length}))`;
     expParams.push(dept);
+    deptFilterExp = ` AND LOWER(TRIM(COALESCE(department, ''))) = LOWER(TRIM($${expParams.length}))`;
     budgetParams.push(dept);
+    deptFilterBudget = ` AND LOWER(TRIM(COALESCE(department, ''))) = LOWER(TRIM($${budgetParams.length}))`;
   }
 
-  const incomeSum = db.prepare(`
-    SELECT COALESCE(SUM(amount), 0) AS total
-    FROM income_records
-    WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-      AND COALESCE(is_reversed, 0) = 0
-      ${monthFilterIncome}
-      ${deptFilter}
-  `).get(...incomeParams);
+  const incomeSum = await db.get(
+    `SELECT COALESCE(SUM(amount), 0) AS total
+     FROM income_records
+     WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+       AND COALESCE(is_reversed, FALSE) = FALSE
+       ${monthFilterIncome}
+       ${deptFilterIncome}`,
+    incomeParams
+  );
 
   const releaseSum = dept
     ? { total: 0 }
-    : db.prepare(`
-        SELECT COALESCE(SUM(amount), 0) AS total
-        FROM fund_releases
-        WHERE fiscal_year = ? ${monthFilterRelease}
-      `).get(...releaseParams);
+    : await db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM fund_releases
+         WHERE fiscal_year = $1 ${monthFilterRelease}`,
+        releaseParams
+      );
 
-  const budgetAgg = db.prepare(`
-    SELECT
-      COALESCE(SUM(allocated_amount), 0) AS total_proposed,
-      COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS total_approved,
-      COALESCE(SUM(COALESCE(original_allocated_amount, allocated_amount)), 0) AS total_original,
-      COALESCE(SUM(used_amount), 0) AS project_used,
-      COUNT(id) AS total_projects,
-      COUNT(CASE WHEN approval_status = 'Approved' THEN 1 END) AS approved_projects,
-      COUNT(CASE WHEN status = 'ongoing' THEN 1 END) AS active_projects
-    FROM budget_items
-    WHERE aip_year = ? AND status != 'cancelled' ${deptFilter}
-  `).get(...budgetParams);
+  const budgetAgg = await db.get(
+    `SELECT
+       COALESCE(SUM(allocated_amount), 0) AS total_proposed,
+       COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS total_approved,
+       COALESCE(SUM(COALESCE(original_allocated_amount, allocated_amount)), 0) AS total_original,
+       COALESCE(SUM(used_amount), 0) AS project_used,
+       COUNT(id)::int AS total_projects,
+       COUNT(CASE WHEN approval_status = 'Approved' THEN 1 END)::int AS approved_projects,
+       COUNT(CASE WHEN status = 'ongoing' THEN 1 END)::int AS active_projects
+     FROM budget_items
+     WHERE aip_year = $1 AND status != 'cancelled' ${deptFilterBudget}`,
+    budgetParams
+  );
 
-  const expAgg = db.prepare(`
-    SELECT
-      COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) AS total_approved_exp,
-      COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS total_pending_exp,
-      COUNT(CASE WHEN status = 'pending' THEN 1 END) AS pending_vouchers_count
-    FROM expenditure_records
-    WHERE COALESCE(aip_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-      AND COALESCE(is_reversed, 0) = 0
-      ${monthFilterExp}
-      ${deptFilter}
-  `).get(...expParams);
+  const expAgg = await db.get(
+    `SELECT
+       COALESCE(SUM(CASE WHEN status = 'approved' THEN amount ELSE 0 END), 0) AS total_approved_exp,
+       COALESCE(SUM(CASE WHEN status = 'pending' THEN amount ELSE 0 END), 0) AS total_pending_exp,
+       COUNT(CASE WHEN status = 'pending' THEN 1 END)::int AS pending_vouchers_count
+     FROM expenditure_records
+     WHERE COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
+       AND COALESCE(is_reversed, FALSE) = FALSE
+       ${monthFilterExp}
+       ${deptFilterExp}`,
+    expParams
+  );
 
   const fundAgg = dept
     ? { total_opening: 0, total_fund_cash: 0, total_available: 0 }
-    : db.prepare(`
-        SELECT
-          COALESCE(SUM(opening_balance), 0) AS total_opening,
-          COALESCE(SUM(total_amount), 0) AS total_fund_cash,
-          COALESCE(SUM(available_amount), 0) AS total_available
-        FROM fund_status
-        WHERE fiscal_year = ?
-      `).get(yr);
+    : await db.get(
+        `SELECT
+           COALESCE(SUM(opening_balance), 0) AS total_opening,
+           COALESCE(SUM(total_amount), 0) AS total_fund_cash,
+           COALESCE(SUM(available_amount), 0) AS total_available
+         FROM fund_status
+         WHERE fiscal_year = $1`,
+        [yr]
+      );
 
-  const revAgg = db.prepare(`
-    SELECT
-      COUNT(CASE WHEN status IN ('Submitted', 'Under Review', 'Returned for Correction') THEN 1 END) AS pending_revisions_count,
-      COUNT(CASE WHEN status = 'Approved' THEN 1 END) AS approved_revisions_count,
-      COALESCE(SUM(CASE WHEN status = 'Approved' THEN difference_amount ELSE 0 END), 0) AS approved_revisions_delta
-    FROM aip_budget_revisions
-    WHERE aip_year = ?
-  `).get(yr);
+  const revAgg = await db.get(
+    `SELECT
+       COUNT(CASE WHEN status IN ('Submitted', 'Under Review', 'Returned for Correction') THEN 1 END)::int AS pending_revisions_count,
+       COUNT(CASE WHEN status = 'Approved' THEN 1 END)::int AS approved_revisions_count,
+       COALESCE(SUM(CASE WHEN status = 'Approved' THEN difference_amount ELSE 0 END), 0) AS approved_revisions_delta
+     FROM aip_budget_revisions
+     WHERE aip_year = $1`,
+    [yr]
+  );
 
-  const aipSub = db.prepare('SELECT * FROM aip_submissions WHERE aip_year = ?').get(yr);
+  const aipSub = await db.get('SELECT * FROM aip_submissions WHERE aip_year = $1', [yr]);
 
-  const actualIncomeReceived = round2(incomeSum.total);
-  const totalReleasedFunds = round2(releaseSum.total);
-  const openingBalances = round2(fundAgg.total_opening);
-  const totalActualExpenditures = round2(expAgg.total_approved_exp);
-  const pendingExpenditures = round2(expAgg.total_pending_exp);
-  const approvedAipAllocation = round2(budgetAgg.total_approved);
-  const totalProposedBudget = round2(budgetAgg.total_proposed);
-  const originalAipAllocation = round2(budgetAgg.total_original);
+  const actualIncomeReceived = round2(incomeSum?.total || 0);
+  const totalReleasedFunds = round2(releaseSum?.total || 0);
+  const openingBalances = round2(fundAgg?.total_opening || 0);
+  const totalActualExpenditures = round2(expAgg?.total_approved_exp || 0);
+  const pendingExpenditures = round2(expAgg?.total_pending_exp || 0);
+  const approvedAipAllocation = round2(budgetAgg?.total_approved || 0);
+  const totalProposedBudget = round2(budgetAgg?.total_proposed || 0);
+  const originalAipAllocation = round2(budgetAgg?.total_original || 0);
   const actualAvailableFundBalance = round2(openingBalances + actualIncomeReceived + totalReleasedFunds - totalActualExpenditures);
-  const remainingProjectAllocation = round2(approvedAipAllocation - round2(budgetAgg.project_used));
-  const resolvedAipStatus = aipSub?.status || (budgetAgg.total_projects > 0 ? 'Draft' : 'Not Created');
-  const aipFundingStatus = computeAipFundingStatus(yr, resolvedAipStatus);
+  const remainingProjectAllocation = round2(approvedAipAllocation - round2(budgetAgg?.project_used || 0));
+  const resolvedAipStatus = aipSub?.status || (Number(budgetAgg?.total_projects || 0) > 0 ? 'Draft' : 'Not Created');
+  const aipFundingStatus = await computeAipFundingStatus(yr, resolvedAipStatus);
 
   return {
     year: yr,
@@ -319,84 +386,54 @@ function getFiscalYearFinancialSummary(year, quarter = null, department = null) 
     originalAipAllocation,
     totalActualExpenditures,
     pendingExpenditures,
-    pendingVouchersCount: Number(expAgg.pending_vouchers_count || 0),
+    pendingVouchersCount: Number(expAgg?.pending_vouchers_count || 0),
     remainingProjectAllocation,
     actualAvailableFundBalance,
     unobligatedFundBalance: round2(actualAvailableFundBalance - pendingExpenditures),
-    totalProjects: Number(budgetAgg.total_projects || 0),
-    approvedProjects: Number(budgetAgg.approved_projects || 0),
-    activeProjects: Number(budgetAgg.active_projects || 0),
-    pendingRevisionsCount: Number(revAgg.pending_revisions_count || 0),
-    approvedRevisionsCount: Number(revAgg.approved_revisions_count || 0),
-    approvedRevisionsDelta: round2(revAgg.approved_revisions_delta),
+    totalProjects: Number(budgetAgg?.total_projects || 0),
+    approvedProjects: Number(budgetAgg?.approved_projects || 0),
+    activeProjects: Number(budgetAgg?.active_projects || 0),
+    pendingRevisionsCount: Number(revAgg?.pending_revisions_count || 0),
+    approvedRevisionsCount: Number(revAgg?.approved_revisions_count || 0),
+    approvedRevisionsDelta: round2(revAgg?.approved_revisions_delta || 0),
     aipStatus: resolvedAipStatus,
     aipFundingStatus
   };
 }
 
-/**
- * Computes AIP Funding Status strictly separately from AIP Approval Status and Expenditures.
- * Returns 'Released' if Approved and at least one valid fund_releases record exists,
- * 'Pending Release' if Approved without a fund release record, or null if not yet Approved.
- */
-function computeAipFundingStatus(fiscalYear, aipApprovalStatus, fundingSource = null) {
-  if (aipApprovalStatus !== 'Approved') return null;
-  const yr = parseInt(fiscalYear, 10);
-  if (!yr) return 'Pending Release';
-  if (fundingSource && String(fundingSource).trim()) {
-    const src = String(fundingSource).trim();
-    const relRow = db.prepare(`
-      SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
-      FROM fund_releases
-      WHERE fiscal_year = ? AND LOWER(TRIM(funding_source)) = LOWER(?) AND amount > 0
-    `).get(yr, src);
-    if (relRow && Number(relRow.cnt) > 0 && Number(relRow.total) > 0) {
-      return 'Released';
-    }
-
-    const incRow = db.prepare(`
-      SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
-      FROM income_records
-      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-        AND COALESCE(is_reversed, 0) = 0
-        AND amount > 0
-        AND (
-          LOWER(TRIM(COALESCE(funding_source, ''))) = LOWER(?)
-          OR LOWER(TRIM(COALESCE(category, ''))) = LOWER(?)
-        )
-    `).get(yr, src, src);
-    if (incRow && Number(incRow.cnt) > 0 && Number(incRow.total) > 0) {
-      return 'Released';
-    }
-
-    // Fiscal-year-wide NTA receipts serve as documented funding for that fiscal year's AIP Ledger Accounts
-    const ntaRow = db.prepare(`
-      SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
-      FROM income_records
-      WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-        AND COALESCE(is_reversed, 0) = 0
-        AND amount > 0
-        AND (
-          LOWER(TRIM(COALESCE(category, ''))) LIKE '%national tax allotment%'
-          OR LOWER(TRIM(COALESCE(category, ''))) = 'nta'
-          OR LOWER(TRIM(COALESCE(funding_source, ''))) = 'general fund'
-        )
-    `).get(yr);
-    return (ntaRow && Number(ntaRow.cnt) > 0 && Number(ntaRow.total) > 0) ? 'Released' : 'Pending Release';
+async function hasApprovedAipForYear(year, executor = db) {
+  const yr = parseInt(year, 10);
+  if (!yr || Number.isNaN(yr)) return false;
+  const sub = await executor.get('SELECT status FROM aip_submissions WHERE aip_year = $1', [yr]);
+  if (sub) {
+    return String(sub.status || '').trim().toLowerCase() === 'approved';
   }
+  const approvedItem = await executor.get(
+    `SELECT 1 FROM budget_items
+     WHERE aip_year = $1 AND status != 'cancelled' AND LOWER(TRIM(COALESCE(approval_status, ''))) = 'approved'
+     LIMIT 1`,
+    [yr]
+  );
+  return Boolean(approvedItem);
+}
 
-  const yrRelRow = db.prepare('SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total FROM fund_releases WHERE fiscal_year = ? AND amount > 0').get(yr);
-  if (yrRelRow && Number(yrRelRow.cnt) > 0 && Number(yrRelRow.total) > 0) {
-    return 'Released';
-  }
-  const yrIncRow = db.prepare(`
-    SELECT COUNT(id) AS cnt, COALESCE(SUM(amount), 0) AS total
-    FROM income_records
-    WHERE COALESCE(fiscal_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-      AND COALESCE(is_reversed, 0) = 0
-      AND amount > 0
-  `).get(yr);
-  return (yrIncRow && Number(yrIncRow.cnt) > 0 && Number(yrIncRow.total) > 0) ? 'Released' : 'Pending Release';
+async function getApprovedAipYears(executor = db) {
+  const rows = await executor.all(
+    `SELECT DISTINCT yr FROM (
+       SELECT aip_year AS yr FROM aip_submissions WHERE LOWER(TRIM(COALESCE(status, ''))) = 'approved'
+       UNION
+       SELECT b.aip_year AS yr
+       FROM budget_items b
+       LEFT JOIN aip_submissions s ON s.aip_year = b.aip_year
+       WHERE b.aip_year IS NOT NULL
+         AND b.status != 'cancelled'
+         AND LOWER(TRIM(COALESCE(b.approval_status, ''))) = 'approved'
+         AND s.id IS NULL
+     ) t
+     WHERE yr IS NOT NULL
+     ORDER BY yr DESC`
+  );
+  return Array.from(new Set(rows.map(r => Number(r.yr)).filter(n => Number.isFinite(n) && n > 0))).sort((a, b) => b - a);
 }
 
 function formatImplementationStatus(dbStatus) {
@@ -413,40 +450,6 @@ function normalizeProjectDbStatus(inputStatus) {
   if (lower === 'completed') return 'completed';
   if (lower === 'pending_documents' || lower === 'cancelled') return lower;
   return s;
-}
-
-function hasApprovedAipForYear(year) {
-  const yr = parseInt(year, 10);
-  if (!yr || Number.isNaN(yr)) return false;
-  const sub = db.prepare('SELECT status FROM aip_submissions WHERE CAST(aip_year AS INTEGER) = ?').get(yr);
-  if (sub) {
-    return String(sub.status || '').trim().toLowerCase() === 'approved';
-  }
-  const approvedItem = db.prepare(`
-    SELECT 1 FROM budget_items
-    WHERE CAST(aip_year AS INTEGER) = ? AND status != 'cancelled' AND LOWER(TRIM(COALESCE(approval_status, ''))) = 'approved'
-    LIMIT 1
-  `).get(yr);
-  return Boolean(approvedItem);
-}
-
-function getApprovedAipYears() {
-  const rows = db.prepare(`
-    SELECT DISTINCT CAST(yr AS INTEGER) AS yr FROM (
-      SELECT aip_year AS yr FROM aip_submissions WHERE LOWER(TRIM(COALESCE(status, ''))) = 'approved'
-      UNION
-      SELECT b.aip_year AS yr
-      FROM budget_items b
-      LEFT JOIN aip_submissions s ON CAST(s.aip_year AS INTEGER) = CAST(b.aip_year AS INTEGER)
-      WHERE b.aip_year IS NOT NULL
-        AND b.status != 'cancelled'
-        AND LOWER(TRIM(COALESCE(b.approval_status, ''))) = 'approved'
-        AND s.id IS NULL
-    )
-    WHERE yr IS NOT NULL
-    ORDER BY yr DESC
-  `).all();
-  return Array.from(new Set(rows.map(r => Number(r.yr)).filter(n => Number.isFinite(n) && n > 0))).sort((a, b) => b - a);
 }
 
 module.exports = {

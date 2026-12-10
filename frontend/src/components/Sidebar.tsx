@@ -27,19 +27,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
 
   if (!user) return null;
 
-  const isAdmin = ['captain', 'treasurer', 'secretary'].includes(user.role);
+  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user.role);
+  void isAdmin;
 
   // Define navigation items based on roles
   const navItems = [
-    { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/budget', label: 'Budget Management', icon: Wallet, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/income', label: 'Income Records', icon: TrendingUp, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/expenditures', label: 'Expenditures', icon: TrendingDown, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/funds', label: 'Fund Status', icon: DollarSign, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/documents', label: 'Documents', icon: FolderOpen, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/reports', label: 'Reports', icon: ClipboardList, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/accounts', label: 'Account Management', icon: Users, roles: ['captain', 'treasurer', 'secretary'] },
-    { to: '/admin/audit', label: 'Audit Log', icon: ShieldAlert, roles: ['captain'] },
+    { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/budget', label: 'Budget Management', icon: Wallet, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/income', label: 'Income Records', icon: TrendingUp, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/expenditures', label: 'Expenditures', icon: TrendingDown, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/funds', label: 'Fund Status', icon: DollarSign, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/documents', label: 'Documents', icon: FolderOpen, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/reports', label: 'Reports', icon: ClipboardList, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/accounts', label: 'Account Management', icon: Users, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/audit', label: 'Audit Log', icon: ShieldAlert, roles: ['creator', 'barangay_captain'] },
   ];
 
   const allowedNavItems = navItems.filter(item => item.roles.includes(user.role));

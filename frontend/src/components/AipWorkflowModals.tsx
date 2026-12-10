@@ -50,8 +50,8 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const isCaptain = userRole === 'captain';
-  const canSubmit = ['captain', 'treasurer'].includes(userRole);
+  const isCaptain = userRole === 'barangay_captain';
+  const canSubmit = ['barangay_captain', 'barangay_treasurer'].includes(userRole);
 
   const fetchSubmissions = async () => {
     setLoading(true);
@@ -193,7 +193,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
                       </p>
                     ) : active.submitted_at ? (
                       <p className="text-[11px] text-blue-700 font-semibold mt-1">
-                        Submitted {formatDate(active.submitted_at)} by {active.submitted_by_name || 'Treasurer'}
+                        Submitted {formatDate(active.submitted_at)} by {active.submitted_by_name || 'Barangay Treasurer'}
                       </p>
                     ) : (
                       <p className="text-[11px] text-gray-500 mt-1">Not yet submitted</p>
@@ -362,8 +362,8 @@ export const BudgetRevisionsModal: React.FC<BudgetRevisionsModalProps> = ({
   const [actionRemarks, setActionRemarks] = useState<Record<number, string>>({});
   const [expandedRev, setExpandedRev] = useState<number | null>(null);
 
-  const isCaptain = userRole === 'captain';
-  const canRequest = ['captain', 'treasurer'].includes(userRole);
+  const isCaptain = userRole === 'barangay_captain';
+  const canRequest = ['barangay_captain', 'barangay_treasurer'].includes(userRole);
 
   const fetchRevisions = async () => {
     setLoading(true);
@@ -612,7 +612,7 @@ export const BudgetRevisionsModal: React.FC<BudgetRevisionsModalProps> = ({
                         {rev.project_title} <span className="text-xs text-gray-500">(FY {rev.aip_year} • {rev.funding_source})</span>
                       </p>
                       <p className="text-[11px] text-gray-500">
-                        Requested by {rev.requested_by_name || 'Treasurer'} on {formatDate(rev.requested_at)}
+                        Requested by {rev.requested_by_name || 'Barangay Treasurer'} on {formatDate(rev.requested_at)}
                       </p>
                     </div>
                     <Badge text={rev.status} variant={getAipStatusVariant(rev.status)} />

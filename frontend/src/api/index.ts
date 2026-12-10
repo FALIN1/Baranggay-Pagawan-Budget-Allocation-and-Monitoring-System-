@@ -32,8 +32,14 @@ api.interceptors.response.use(
       if (msg.includes('expired') || msg.includes('token') || msg.includes('Authentication')) {
         localStorage.removeItem('token');
         localStorage.removeItem('user');
-        // Redirect to login if not already there
-        if (!window.location.pathname.includes('/login') && !window.location.pathname.includes('/register')) {
+        // Redirect to login if not already on a public auth route
+        const path = window.location.pathname;
+        if (
+          !path.includes('/login') &&
+          !path.includes('/register') &&
+          !path.includes('/creator-setup') &&
+          !path.includes('/accept-invitation')
+        ) {
           window.location.href = '/login';
         }
       }

@@ -141,8 +141,8 @@ export const Budget: React.FC = () => {
   const [revisionModalProjectId, setRevisionModalProjectId] = useState<number | null>(null);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
 
-  const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
-  const canManageProjectDocs = ['captain', 'treasurer', 'secretary'].includes(user?.role || '');
+  const isAdmin = ['barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+  const canManageProjectDocs = ['barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
 
   const { register, handleSubmit, setValue, formState: { errors } } = useForm({
     defaultValues: {

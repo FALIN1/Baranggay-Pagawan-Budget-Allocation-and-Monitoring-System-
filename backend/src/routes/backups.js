@@ -3,35 +3,27 @@ const router = express.Router();
 const { logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const {
-  createSystemBackup,
-  listBackups,
-  verifyBackupIntegrity
-} = require('../utils/backup');
+const { ROLES } = require('../config/security');
+const { createSystemBackup, downloadBackupBuffer } = require('../utils/backup');
 
-// GET /api/backups - list available backups (Captain only)
-router.get('/', authenticateToken, roleCheck(['captain']), (req, res) => {
-  try {
-    res.json({
-      encryptionConfigured: Boolean(process.env.BACKUP_ENCRYPTION_KEY),
-      backups: listBackups()
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: 'Error listing system backups.' });
-  }
+// GET /api/backups
+router.get('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), (req, res) => {
+  res.json({
+    encryptionConfigured: Boolean(process.env.BACKUP_ENCRYPTION_KEY),
+    storageMode: 'supabase-private-storage'
+  });
 });
 
-// POST /api/backups - create a new online database + uploads backup (Captain only)
-router.post('/', authenticateToken, roleCheck(['captain']), async (req, res) => {
+// POST /api/backups - create encrypted PostgreSQL snapshot in private storage
+router.post('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
   try {
-    const result = await createSystemBackup({ includeUploads: true });
-    logAudit(
+    const result = await createSystemBackup();
+    await logAudit(
       req.user.id,
       'BACKUP_CREATED',
       'system',
       null,
-      `Created system backup ${result.filename} (${result.size} bytes, encrypted=${result.encrypted})`,
+      `Created encrypted system backup ${result.filename} (${result.size} bytes, encrypted=${result.encrypted})`,
       req.ip
     );
     res.status(201).json({
@@ -44,17 +36,18 @@ router.post('/', authenticateToken, roleCheck(['captain']), async (req, res) => 
   }
 });
 
-// POST /api/backups/verify - verify SHA-256 checksum of a backup (Captain only)
-router.post('/verify', authenticateToken, roleCheck(['captain']), (req, res) => {
-  const { filename } = req.body || {};
-  if (!filename) {
-    return res.status(400).json({ message: 'Backup filename is required.' });
+// GET /api/backups/:filename/download
+router.get('/:filename/download', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
+  try {
+    const buf = await downloadBackupBuffer(req.params.filename);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${req.params.filename}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(buf);
+  } catch (err) {
+    console.error(err);
+    res.status(err.statusCode || 404).json({ message: err.message || 'Backup not found.' });
   }
-  const result = verifyBackupIntegrity(filename);
-  if (!result.valid) {
-    return res.status(400).json(result);
-  }
-  res.json(result);
 });
 
 module.exports = router;

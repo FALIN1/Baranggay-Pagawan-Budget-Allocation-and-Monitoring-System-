@@ -79,9 +79,9 @@ export const Expenditures: React.FC = () => {
   const [modalFileCategory, setModalFileCategory] = useState(EXP_DOC_CATEGORIES[0]);
   const [submitting, setSubmitting] = useState(false);
 
-  const isTreasurer = user?.role === 'treasurer';
-  const isCaptain = user?.role === 'captain';
-  const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
+  const isTreasurer = user?.role === 'barangay_treasurer';
+  const isCaptain = user?.role === 'barangay_captain';
+  const isAdmin = ['barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
 
   const { register, handleSubmit, reset, watch, setValue, formState: { errors } } = useForm({
     defaultValues: {

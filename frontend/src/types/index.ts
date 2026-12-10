@@ -1,14 +1,38 @@
+export type UserRole =
+  | 'creator'
+  | 'barangay_captain'
+  | 'barangay_treasurer'
+  | 'barangay_secretary'
+  | 'resident';
+
 export interface User {
   id: number;
   username: string;
   full_name: string;
-  role: 'captain' | 'treasurer' | 'secretary' | 'resident';
+  role: UserRole;
   status: 'pending' | 'active' | 'suspended';
   address?: string;
   contact?: string;
   email?: string;
   is_locked?: boolean | number;
   valid_id_path?: string;
+  created_at: string;
+}
+
+export interface AdminInvitation {
+  id: number;
+  role: 'barangay_captain' | 'barangay_treasurer' | 'barangay_secretary';
+  email: string;
+  full_name?: string | null;
+  status: 'Pending' | 'Accepted' | 'Expired' | 'Revoked' | 'pending' | 'accepted' | 'expired' | 'revoked';
+  invited_by: number;
+  invited_by_name?: string;
+  accepted_user_id?: number | null;
+  accepted_user_name?: string | null;
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
   created_at: string;
 }
 

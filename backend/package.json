@@ -5,12 +5,12 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "test": "node scripts/security-and-functional-test.js"
   },
   "dependencies": {
-    "barangay-pagawan-budget-system": "file:..",
+    "@supabase/supabase-js": "^2.99.1",
     "bcryptjs": "^2.4.3",
-    "better-sqlite3": "^12.10.0",
     "cors": "^2.8.6",
     "dotenv": "^16.4.5",
     "express": "^4.22.3",
@@ -19,6 +19,10 @@
     "jsonwebtoken": "^9.0.3",
     "multer": "^2.1.1",
     "nodemailer": "^10.6.2",
+    "pg": "^8.20.0",
     "yazl": "^3.3.1"
+  },
+  "devDependencies": {
+    "pg-mem": "^3.0.5"
   }
 }

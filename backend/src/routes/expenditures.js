@@ -1,12 +1,12 @@
 const express = require('express');
 const router = express.Router();
-const { db, logAudit, createNotification, notifyAdmins } = require('../db/database');
+const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
+const { ROLES } = require('../config/security');
 const {
   supportingUpload,
   SUPPORTING_ALLOWED_EXTS,
-  cleanupUploadedFiles,
   scanFilesOrReject,
   saveTransactionAttachments,
   loadAttachmentsMap
@@ -19,6 +19,9 @@ const {
   syncBudgetItemUtilization,
   getFiscalYearFinancialSummary
 } = require('../utils/accounting');
+
+const FINANCE_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER];
+const APPROVE_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN];
 
 function parseValidDate(dateStr) {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) return null;
@@ -47,8 +50,8 @@ function isProjectEligibleForExpenditure(budgetItem) {
   return { ok: true };
 }
 
-// GET /api/expenditures - list expenditures with filters and private attachments
-router.get('/', authenticateToken, (req, res) => {
+// GET /api/expenditures
+router.get('/', authenticateToken, async (req, res) => {
   const { department, status, year, category, funding_source, startDate, endDate, budget_item_id, search, include_reversed } = req.query;
 
   try {
@@ -56,7 +59,7 @@ router.get('/', authenticateToken, (req, res) => {
       SELECT e.*,
              b.title AS budget_item_title,
              COALESCE(e.funding_source, b.funding_source) AS funding_source,
-             COALESCE(e.aip_year, b.aip_year, CAST(strftime('%Y', e.date) AS INTEGER)) AS aip_year,
+             COALESCE(e.aip_year, b.aip_year, EXTRACT(YEAR FROM e.date)::int) AS aip_year,
              COALESCE(e.expense_category, b.category) AS expense_category,
              u1.full_name AS recorded_by_name,
              u2.full_name AS approved_by_name,
@@ -71,57 +74,56 @@ router.get('/', authenticateToken, (req, res) => {
     const params = [];
 
     if (String(include_reversed) !== '1' && String(include_reversed) !== 'true') {
-      query += ' AND COALESCE(e.is_reversed, 0) = 0';
+      query += ' AND COALESCE(e.is_reversed, FALSE) = FALSE';
     }
     if (department) {
-      query += ' AND e.department = ?';
       params.push(department);
+      query += ` AND e.department = $${params.length}`;
     }
     if (status) {
-      query += ' AND e.status = ?';
       params.push(status);
+      query += ` AND e.status = $${params.length}`;
     }
     if (year) {
-      query += " AND COALESCE(e.aip_year, b.aip_year, CAST(strftime('%Y', e.date) AS INTEGER)) = ?";
       params.push(parseInt(year, 10));
+      query += ` AND COALESCE(e.aip_year, b.aip_year, EXTRACT(YEAR FROM e.date)::int) = $${params.length}`;
     }
     if (category) {
-      query += ' AND COALESCE(e.expense_category, b.category) = ?';
       params.push(category);
+      query += ` AND COALESCE(e.expense_category, b.category) = $${params.length}`;
     }
     if (funding_source) {
-      query += ' AND LOWER(COALESCE(e.funding_source, b.funding_source)) = LOWER(?)';
       params.push(String(funding_source).trim());
+      query += ` AND LOWER(COALESCE(e.funding_source, b.funding_source)) = LOWER($${params.length})`;
     }
     if (startDate) {
-      query += ' AND e.date >= ?';
       params.push(startDate);
+      query += ` AND e.date >= $${params.length}`;
     }
     if (endDate) {
-      query += ' AND e.date <= ?';
       params.push(endDate);
+      query += ` AND e.date <= $${params.length}`;
     }
     if (budget_item_id) {
-      query += ' AND e.budget_item_id = ?';
       params.push(parseInt(budget_item_id, 10));
+      query += ` AND e.budget_item_id = $${params.length}`;
     }
     if (search) {
-      query += ' AND (e.description LIKE ? OR e.payee LIKE ? OR e.voucher_number LIKE ? OR b.title LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      params.push(`%${search}%`);
+      const p = `$${params.length}`;
+      query += ` AND (e.description ILIKE ${p} OR COALESCE(e.payee, '') ILIKE ${p} OR COALESCE(e.voucher_number, '') ILIKE ${p} OR COALESCE(b.title, '') ILIKE ${p})`;
     }
 
     query += ' ORDER BY e.date DESC, e.id DESC';
-    const records = db.prepare(query).all(...params);
+    const records = await db.all(query, params);
 
-    const isResident = req.user.role === 'resident';
-    const attMap = isResident ? new Map() : loadAttachmentsMap('expenditure_record_id', records.map(r => r.id), false);
+    const isResident = req.user.role === ROLES.RESIDENT;
+    const attMap = isResident ? new Map() : await loadAttachmentsMap('expenditure_record_id', records.map(r => r.id), false);
 
-    const hydrated = records.map(r => ({
+    res.json(records.map(r => ({
       ...r,
       attachments: attMap.get(r.id) || []
-    }));
-
-    res.json(hydrated);
+    })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving expenditures.' });
@@ -129,20 +131,20 @@ router.get('/', authenticateToken, (req, res) => {
 });
 
 // GET /api/expenditures/summary
-router.get('/summary', authenticateToken, (req, res) => {
+router.get('/summary', authenticateToken, async (req, res) => {
   const year = parseInt(req.query.year, 10) || new Date().getFullYear();
   try {
-    const summary = db.prepare(`
-      SELECT
-        status,
-        COALESCE(SUM(amount), 0) AS total_amount,
-        COUNT(id) AS count
-      FROM expenditure_records
-      WHERE COALESCE(aip_year, CAST(strftime('%Y', date) AS INTEGER)) = ?
-        AND COALESCE(is_reversed, 0) = 0
-      GROUP BY status
-    `).all(year);
-
+    const summary = await db.all(
+      `SELECT
+         status,
+         COALESCE(SUM(amount), 0) AS total_amount,
+         COUNT(id)::int AS count
+       FROM expenditure_records
+       WHERE COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
+         AND COALESCE(is_reversed, FALSE) = FALSE
+       GROUP BY status`,
+      [year]
+    );
     res.json(summary);
   } catch (err) {
     console.error(err);
@@ -150,32 +152,31 @@ router.get('/summary', authenticateToken, (req, res) => {
   }
 });
 
-// GET /api/expenditures/:id - view single expenditure detail with active & archived attachments
-router.get('/:id', authenticateToken, (req, res) => {
+// GET /api/expenditures/:id
+router.get('/:id', authenticateToken, async (req, res) => {
   try {
-    const record = db.prepare(`
-      SELECT e.*,
-             b.title AS budget_item_title,
-             COALESCE(e.funding_source, b.funding_source) AS funding_source,
-             COALESCE(e.aip_year, b.aip_year, CAST(strftime('%Y', e.date) AS INTEGER)) AS aip_year,
-             COALESCE(e.expense_category, b.category) AS expense_category,
-             u1.full_name AS recorded_by_name,
-             u2.full_name AS approved_by_name,
-             u3.full_name AS reversed_by_name
-      FROM expenditure_records e
-      LEFT JOIN budget_items b ON e.budget_item_id = b.id
-      LEFT JOIN users u1 ON e.recorded_by = u1.id
-      LEFT JOIN users u2 ON e.approved_by = u2.id
-      LEFT JOIN users u3 ON e.reversed_by = u3.id
-      WHERE e.id = ?
-    `).get(req.params.id);
+    const record = await db.get(
+      `SELECT e.*,
+              b.title AS budget_item_title,
+              COALESCE(e.funding_source, b.funding_source) AS funding_source,
+              COALESCE(e.aip_year, b.aip_year, EXTRACT(YEAR FROM e.date)::int) AS aip_year,
+              COALESCE(e.expense_category, b.category) AS expense_category,
+              u1.full_name AS recorded_by_name,
+              u2.full_name AS approved_by_name,
+              u3.full_name AS reversed_by_name
+       FROM expenditure_records e
+       LEFT JOIN budget_items b ON e.budget_item_id = b.id
+       LEFT JOIN users u1 ON e.recorded_by = u1.id
+       LEFT JOIN users u2 ON e.approved_by = u2.id
+       LEFT JOIN users u3 ON e.reversed_by = u3.id
+       WHERE e.id = $1`,
+      [req.params.id]
+    );
 
-    if (!record) {
-      return res.status(404).json({ message: 'Expenditure record not found.' });
-    }
+    if (!record) return res.status(404).json({ message: 'Expenditure record not found.' });
 
-    const isResident = req.user.role === 'resident';
-    const allAtts = isResident ? [] : (loadAttachmentsMap('expenditure_record_id', [record.id], true).get(record.id) || []);
+    const isResident = req.user.role === ROLES.RESIDENT;
+    const allAtts = isResident ? [] : ((await loadAttachmentsMap('expenditure_record_id', [record.id], true)).get(record.id) || []);
 
     res.json({
       ...record,
@@ -188,15 +189,15 @@ router.get('/:id', authenticateToken, (req, res) => {
   }
 });
 
-// POST /api/expenditures - record expenditure (treasurer or captain) with optional supporting documents
+// POST /api/expenditures
 router.post(
   '/',
   authenticateToken,
-  roleCheck(['captain', 'treasurer']),
+  roleCheck(FINANCE_ROLES),
   supportingUpload.array('files', 10),
-  (req, res) => {
+  async (req, res) => {
     const files = req.files || [];
-    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    const scanCheck = await scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
     if (!scanCheck.ok) {
       return res.status(400).json({ message: `Supporting attachment rejected: ${scanCheck.reason}` });
     }
@@ -222,38 +223,34 @@ router.post(
     const parsedBudgetId = budget_item_id ? parseInt(budget_item_id, 10) : null;
 
     if (!parsedBudgetId || !cleanDesc || !cleanDate || !cleanPayee) {
-      cleanupUploadedFiles(files);
       return res.status(400).json({
         message: 'Linked AIP project, description, valid date, and payee are required.'
       });
     }
     if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
-      cleanupUploadedFiles(files);
       return res.status(400).json({ message: 'Expenditure amount must be greater than ₱0.00.' });
     }
 
     try {
-      // Prevent duplicate disbursement reference numbers when provided
       if (cleanVoucher) {
-        const dupVoucher = db.prepare(`
-          SELECT id, description, status FROM expenditure_records
-          WHERE LOWER(TRIM(voucher_number)) = LOWER(?)
-            AND status != 'rejected'
-            AND COALESCE(is_reversed, 0) = 0
-          LIMIT 1
-        `).get(cleanVoucher);
+        const dupVoucher = await db.get(
+          `SELECT id, description, status FROM expenditure_records
+           WHERE LOWER(TRIM(voucher_number)) = LOWER($1)
+             AND status != 'rejected'
+             AND COALESCE(is_reversed, FALSE) = FALSE
+           LIMIT 1`,
+          [cleanVoucher]
+        );
         if (dupVoucher) {
-          cleanupUploadedFiles(files);
           return res.status(400).json({
             message: `Duplicate disbursement reference number "${cleanVoucher}" already exists (${dupVoucher.status}).`
           });
         }
       }
 
-      const budgetItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(parsedBudgetId);
+      const budgetItem = await db.get('SELECT * FROM budget_items WHERE id = $1', [parsedBudgetId]);
       const eligibility = isProjectEligibleForExpenditure(budgetItem);
       if (!eligibility.ok) {
-        cleanupUploadedFiles(files);
         return res.status(400).json({ message: eligibility.message });
       }
 
@@ -262,74 +259,84 @@ router.post(
       const resolvedCategory = (expense_category && String(expense_category).trim()) || budgetItem.category;
       const resolvedDept = (department && String(department).trim()) || budgetItem.department;
 
-      // Check remaining project allocation (deducting approved used_amount AND already pending vouchers)
-      const pendingProjRow = db.prepare(`
-        SELECT COALESCE(SUM(amount), 0) AS total
-        FROM expenditure_records
-        WHERE budget_item_id = ? AND status = 'pending' AND COALESCE(is_reversed, 0) = 0
-      `).get(parsedBudgetId);
-      const remainingProjectAlloc = round2(budgetItem.allocated_amount - budgetItem.used_amount - pendingProjRow.total);
+      const pendingProjRow = await db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS total
+         FROM expenditure_records
+         WHERE budget_item_id = $1 AND status = 'pending' AND COALESCE(is_reversed, FALSE) = FALSE`,
+        [parsedBudgetId]
+      );
+      const remainingProjectAlloc = round2(budgetItem.allocated_amount - budgetItem.used_amount - (pendingProjRow?.total || 0));
 
       if (parsedAmt > remainingProjectAlloc) {
-        cleanupUploadedFiles(files);
         return res.status(400).json({
           message: `Insufficient remaining allocation for "${budgetItem.title}". Available project allocation (after approved & pending disbursements) is ₱${Math.max(0, remainingProjectAlloc).toLocaleString()}, but requested disbursement is ₱${parsedAmt.toLocaleString()}.`
         });
       }
 
-      // Ensure fund bucket exists; pending disbursement requests do not deduct cash until Barangay Captain approval
-      const { fund } = ensureZeroCashFundBucket(resolvedFundSource, resolvedYear, req.user.id);
-      const syncedFund = syncFundLedger(fund.id);
+      const { fund } = await ensureZeroCashFundBucket(resolvedFundSource, resolvedYear, req.user.id);
+      const syncedFund = await syncFundLedger(fund.id);
       const effectiveFundCash = round2(syncedFund.available_amount - syncedFund.pending_obligated);
-      const fySummary = getFiscalYearFinancialSummary(resolvedYear);
+      const fySummary = await getFiscalYearFinancialSummary(resolvedYear);
       const overallFyCash = round2(fySummary.unobligatedFundBalance);
       const cashReadyForApproval = parsedAmt <= effectiveFundCash || parsedAmt <= overallFyCash;
 
-      const { newExpId, attachments } = db.transaction(() => {
-        const result = db.prepare(`
-          INSERT INTO expenditure_records (
-            budget_item_id, description, amount, date, department, payee, voucher_number,
-            aip_year, expense_category, funding_source, status, recorded_by
-          )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-        `).run(
-          parsedBudgetId,
-          cleanDesc,
-          parsedAmt,
-          cleanDate,
-          resolvedDept,
-          cleanPayee,
-          cleanVoucher,
-          resolvedYear,
-          resolvedCategory,
-          resolvedFundSource,
-          req.user.id
+      const { newExpId, attachments } = await db.withTransaction(async (tx) => {
+        const result = await tx.run(
+          `INSERT INTO expenditure_records (
+             budget_item_id, description, amount, date, department, payee, voucher_number,
+             aip_year, expense_category, funding_source, status, recorded_by
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', $11)
+           RETURNING id`,
+          [
+            parsedBudgetId,
+            cleanDesc,
+            parsedAmt,
+            cleanDate,
+            resolvedDept,
+            cleanPayee,
+            cleanVoucher,
+            resolvedYear,
+            resolvedCategory,
+            resolvedFundSource,
+            req.user.id
+          ]
         );
 
-        const expId = result.lastInsertRowid;
-        const savedAtts = saveTransactionAttachments(files, {
-          userId: req.user.id,
-          department: resolvedDept,
-          type: 'Expenditure Supporting Document',
-          attachmentCategory: attachment_category || 'Disbursement Voucher (DV)',
-          expenditureRecordId: expId
-        });
+        const expId = result.id;
+        const savedAtts = await saveTransactionAttachments(
+          files,
+          {
+            userId: req.user.id,
+            department: resolvedDept,
+            type: 'Expenditure Supporting Document',
+            attachmentCategory: attachment_category || 'Disbursement Voucher (DV)',
+            expenditureRecordId: expId
+          },
+          tx
+        );
 
         return { newExpId: expId, attachments: savedAtts };
-      })();
+      });
 
-      notifyAdmins(
-        `New disbursement request #${cleanVoucher} (₱${parsedAmt.toLocaleString()}) for ${resolvedDept} awaits Barangay Captain approval.`,
-        'approval',
-        ['captain']
+      // Notify Barangay Captain
+      const captains = await db.all(
+        "SELECT id FROM users WHERE role = ANY($1::text[]) AND status = 'active'",
+        [[ROLES.CAPTAIN, ROLES.CREATOR]]
       );
+      for (const cap of captains) {
+        await db.run(
+          `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'approval')`,
+          [cap.id, `New disbursement request${cleanVoucher ? ` #${cleanVoucher}` : ''} (₱${parsedAmt.toLocaleString()}) for ${resolvedDept} awaits Barangay Captain approval.`]
+        );
+      }
 
-      logAudit(
+      await logAudit(
         req.user.id,
         'EXPENDITURE_CREATE',
         'expenditure_records',
         newExpId,
-        `Recorded pending disbursement #${cleanVoucher} for "${budgetItem.title}" (FY ${resolvedYear}, ${resolvedFundSource}): ₱${parsedAmt.toLocaleString()}${attachments.length ? ` with ${attachments.length} attachment(s)` : ''}`,
+        `Recorded pending disbursement${cleanVoucher ? ` #${cleanVoucher}` : ''} for "${budgetItem.title}" (FY ${resolvedYear}, ${resolvedFundSource}): ₱${parsedAmt.toLocaleString()}`,
         req.ip
       );
 
@@ -342,14 +349,13 @@ router.post(
       });
     } catch (err) {
       console.error(err);
-      cleanupUploadedFiles(files);
       res.status(500).json({ message: 'Error recording expenditure.' });
     }
   }
 );
 
-// PUT /api/expenditures/:id/approve - Barangay Captain approves or rejects pending expenditure
-router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res) => {
+// PUT /api/expenditures/:id/approve
+router.put('/:id/approve', authenticateToken, roleCheck(APPROVE_ROLES), async (req, res) => {
   const { decision, rejection_reason } = req.body || {};
 
   if (!['approved', 'rejected'].includes(decision)) {
@@ -357,105 +363,89 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res)
   }
 
   try {
-    const expenditure = db.prepare('SELECT * FROM expenditure_records WHERE id = ?').get(req.params.id);
-    if (!expenditure) {
-      return res.status(404).json({ message: 'Expenditure record not found.' });
-    }
-    if (expenditure.is_reversed) {
-      return res.status(400).json({ message: 'Cannot process a reversed expenditure.' });
-    }
-    if (expenditure.status !== 'pending') {
-      return res.status(400).json({ message: `This expenditure has already been ${expenditure.status}.` });
-    }
+    const expenditure = await db.get('SELECT * FROM expenditure_records WHERE id = $1', [req.params.id]);
+    if (!expenditure) return res.status(404).json({ message: 'Expenditure record not found.' });
+    if (expenditure.is_reversed) return res.status(400).json({ message: 'Cannot process a reversed expenditure.' });
+    if (expenditure.status !== 'pending') return res.status(400).json({ message: `This expenditure has already been ${expenditure.status}.` });
 
     if (decision === 'rejected') {
       const reasonText = rejection_reason ? String(rejection_reason).trim() : 'Rejected by reviewing official';
-      db.prepare(`
-        UPDATE expenditure_records
-        SET status = 'rejected',
-            approved_by = ?,
-            rejected_at = CURRENT_TIMESTAMP,
-            rejection_reason = ?,
-            updated_by = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(req.user.id, reasonText, req.user.id, expenditure.id);
-
-      logAudit(
-        req.user.id,
-        'EXPENDITURE_REJECT',
-        'expenditure_records',
-        expenditure.id,
-        `Rejected disbursement #${expenditure.voucher_number}: ${expenditure.description}. Reason: ${reasonText}`,
-        req.ip
+      await db.run(
+        `UPDATE expenditure_records
+         SET status = 'rejected',
+             approved_by = $1,
+             rejection_reason = $2,
+             updated_by = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $4`,
+        [req.user.id, reasonText, req.user.id, expenditure.id]
       );
 
-      createNotification(
-        expenditure.recorded_by,
-        `Your disbursement request #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}) was rejected. Reason: ${reasonText}`,
-        'warning'
-      );
+      await logAudit(req.user.id, 'EXPENDITURE_REJECT', 'expenditure_records', expenditure.id, `Rejected disbursement #${expenditure.voucher_number || expenditure.id}: ${expenditure.description}. Reason: ${reasonText}`, req.ip);
+      if (expenditure.recorded_by) {
+        await db.run(
+          `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'warning')`,
+          [expenditure.recorded_by, `Your disbursement request (₱${expenditure.amount.toLocaleString()}) was rejected. Reason: ${reasonText}`]
+        );
+      }
 
       return res.json({ message: 'Expenditure has been rejected without deducting any balances.' });
     }
 
-    // decision === 'approved'
-    const budgetItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(expenditure.budget_item_id);
+    const budgetItem = await db.get('SELECT * FROM budget_items WHERE id = $1', [expenditure.budget_item_id]);
     const eligibility = isProjectEligibleForExpenditure(budgetItem);
-    if (!eligibility.ok) {
-      return res.status(400).json({ message: eligibility.message });
-    }
+    if (!eligibility.ok) return res.status(400).json({ message: eligibility.message });
 
     const expYear = expenditure.aip_year || budgetItem.aip_year;
     const expFundSource = expenditure.funding_source || budgetItem.funding_source;
-
-    const fund = findFundRow(expFundSource, expYear);
+    const fund = await findFundRow(expFundSource, expYear);
     if (!fund) {
       return res.status(400).json({ message: `Funding source "${expFundSource}" (FY ${expYear}) not found.` });
     }
 
-    const resultSummary = db.transaction(() => {
-      // Re-verify exact remaining project budget & fund available cash inside transaction lock
-      const freshItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(budgetItem.id);
+    const resultSummary = await db.withTransaction(async (tx) => {
+      const freshItem = await tx.get('SELECT * FROM budget_items WHERE id = $1', [budgetItem.id]);
       const remainingBudget = round2(freshItem.allocated_amount - freshItem.used_amount);
       if (expenditure.amount > remainingBudget) {
         throw Object.assign(new Error(`Cannot approve. Remaining allocation on "${freshItem.title}" is ₱${remainingBudget.toLocaleString()}.`), { statusCode: 400 });
       }
 
-      const freshFund = syncFundLedger(fund.id);
-      const fySummary = getFiscalYearFinancialSummary(expYear);
+      const freshFund = await syncFundLedger(fund.id, null, tx);
+      const fySummary = await getFiscalYearFinancialSummary(expYear);
       if (expenditure.amount > freshFund.available_amount && expenditure.amount > fySummary.actualAvailableFundBalance) {
         throw Object.assign(new Error(`Cannot approve. Available balance in "${fund.fund_name}" is ₱${Math.max(0, freshFund.available_amount).toLocaleString()} and overall FY ${expYear} available cash is ₱${Math.max(0, fySummary.actualAvailableFundBalance).toLocaleString()}.`), { statusCode: 400 });
       }
 
-      db.prepare(`
-        UPDATE expenditure_records
-        SET status = 'approved',
-            approved_by = ?,
-            approved_at = CURRENT_TIMESTAMP,
-            updated_by = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ? AND status = 'pending'
-      `).run(req.user.id, req.user.id, expenditure.id);
+      await tx.run(
+        `UPDATE expenditure_records
+         SET status = 'approved',
+             approved_by = $1,
+             approved_at = CURRENT_TIMESTAMP,
+             updated_by = $2,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $3 AND status = 'pending'`,
+        [req.user.id, req.user.id, expenditure.id]
+      );
 
-      const util = syncBudgetItemUtilization(budgetItem.id);
-      const updatedFund = syncFundLedger(fund.id, req.user.id);
-      const gf = findFundRow('General Fund', expYear);
+      const util = await syncBudgetItemUtilization(budgetItem.id, tx);
+      const updatedFund = await syncFundLedger(fund.id, req.user.id, tx);
+      const gf = await findFundRow('General Fund', expYear, tx);
       if (gf && gf.id !== fund.id) {
-        syncFundLedger(gf.id, req.user.id);
+        await syncFundLedger(gf.id, req.user.id, tx);
       }
       return { util, updatedFund };
-    })();
+    });
 
-    logAudit(req.user.id, 'EXPENDITURE_APPROVE', 'expenditure_records', expenditure.id, `Approved disbursement #${expenditure.voucher_number}: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`, req.ip);
-    logAudit(req.user.id, 'BUDGET_UTILIZE', 'budget_items', budgetItem.id, `Used ₱${expenditure.amount.toLocaleString()} from "${budgetItem.title}"`, req.ip);
-    logAudit(req.user.id, 'FUND_DECREASE', 'fund_status', fund.id, `Deducted ₱${expenditure.amount.toLocaleString()} from "${fund.fund_name}" (Available: ₱${resultSummary.updatedFund.available_amount.toLocaleString()})`, req.ip);
+    await logAudit(req.user.id, 'EXPENDITURE_APPROVE', 'expenditure_records', expenditure.id, `Approved disbursement: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`, req.ip);
+    await logAudit(req.user.id, 'BUDGET_UTILIZE', 'budget_items', budgetItem.id, `Used ₱${expenditure.amount.toLocaleString()} from "${budgetItem.title}"`, req.ip);
+    await logAudit(req.user.id, 'FUND_DECREASE', 'fund_status', fund.id, `Deducted ₱${expenditure.amount.toLocaleString()} from "${fund.fund_name}" (Available: ₱${resultSummary.updatedFund.available_amount.toLocaleString()})`, req.ip);
 
-    createNotification(
-      expenditure.recorded_by,
-      `Your disbursement request #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}) was approved and posted.`,
-      'success'
-    );
+    if (expenditure.recorded_by) {
+      await db.run(
+        `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'success')`,
+        [expenditure.recorded_by, `Your disbursement request (₱${expenditure.amount.toLocaleString()}) was approved and posted.`]
+      );
+    }
 
     res.json({
       message: 'Expenditure approved and balances deducted.',
@@ -463,190 +453,152 @@ router.put('/:id/approve', authenticateToken, roleCheck(['captain']), (req, res)
       fund: resultSummary.updatedFund
     });
   } catch (err) {
-    if (err.statusCode) {
-      return res.status(err.statusCode).json({ message: err.message });
-    }
+    if (err.statusCode) return res.status(err.statusCode).json({ message: err.message });
     console.error(err);
     res.status(500).json({ message: 'Error processing expenditure approval.' });
   }
 });
 
-// PUT /api/expenditures/:id - edit eligible (pending) expenditure record & optionally attach more files
+// PUT /api/expenditures/:id
 router.put(
   '/:id',
   authenticateToken,
-  roleCheck(['captain', 'treasurer']),
+  roleCheck(FINANCE_ROLES),
   supportingUpload.array('files', 10),
-  (req, res) => {
+  async (req, res) => {
     const files = req.files || [];
-    const scanCheck = scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
+    const scanCheck = await scanFilesOrReject(files, { allowedExts: SUPPORTING_ALLOWED_EXTS, userId: req.user.id, ip: req.ip });
     if (!scanCheck.ok) {
       return res.status(400).json({ message: `Supporting attachment rejected: ${scanCheck.reason}` });
     }
-    const {
-      description,
-      payee,
-      voucher_number,
-      amount,
-      date,
-      expense_category,
-      attachment_category
-    } = req.body;
+    const { description, payee, voucher_number, amount, date, expense_category, attachment_category } = req.body;
 
     try {
-      const expenditure = db.prepare('SELECT * FROM expenditure_records WHERE id = ?').get(req.params.id);
-      if (!expenditure) {
-        cleanupUploadedFiles(files);
-        return res.status(404).json({ message: 'Expenditure record not found.' });
-      }
+      const expenditure = await db.get('SELECT * FROM expenditure_records WHERE id = $1', [req.params.id]);
+      if (!expenditure) return res.status(404).json({ message: 'Expenditure record not found.' });
       if (expenditure.status === 'approved' || expenditure.is_reversed) {
-        cleanupUploadedFiles(files);
-        return res.status(400).json({
-          message: 'Approved or reversed expenditures cannot be edited. Use a documented reversal if an approved transaction must be corrected.'
-        });
+        return res.status(400).json({ message: 'Approved or reversed expenditures cannot be edited. Use a documented reversal instead.' });
       }
 
       const nextDesc = description !== undefined ? String(description).trim() : expenditure.description;
       const nextPayee = payee !== undefined ? String(payee).trim() : expenditure.payee;
       const nextVoucher = voucher_number !== undefined ? String(voucher_number).trim() : expenditure.voucher_number;
-      const nextDate = date !== undefined ? parseValidDate(date) : expenditure.date;
+      const nextDate = date !== undefined ? parseValidDate(date) : String(expenditure.date).slice(0, 10);
       const nextAmt = amount !== undefined ? round2(parseFloat(String(amount).replace(/,/g, ''))) : round2(expenditure.amount);
       const nextCategory = expense_category !== undefined ? String(expense_category).trim() : expenditure.expense_category;
 
       if (!nextDesc || !nextPayee || !nextDate) {
-        cleanupUploadedFiles(files);
         return res.status(400).json({ message: 'Description, payee, and valid date are required.' });
       }
       if (!Number.isFinite(nextAmt) || nextAmt <= 0) {
-        cleanupUploadedFiles(files);
         return res.status(400).json({ message: 'Amount must be greater than ₱0.00.' });
       }
 
       if (nextVoucher) {
-        const dupVoucher = db.prepare(`
-          SELECT id FROM expenditure_records
-          WHERE id != ? AND LOWER(TRIM(voucher_number)) = LOWER(?) AND status != 'rejected' AND COALESCE(is_reversed, 0) = 0
-          LIMIT 1
-        `).get(expenditure.id, nextVoucher);
+        const dupVoucher = await db.get(
+          `SELECT id FROM expenditure_records
+           WHERE id != $1 AND LOWER(TRIM(voucher_number)) = LOWER($2) AND status != 'rejected' AND COALESCE(is_reversed, FALSE) = FALSE
+           LIMIT 1`,
+          [expenditure.id, nextVoucher]
+        );
         if (dupVoucher) {
-          cleanupUploadedFiles(files);
           return res.status(400).json({ message: `Disbursement Reference Number "${nextVoucher}" is already used by another active record.` });
         }
       }
 
       if (expenditure.budget_item_id) {
-        const budgetItem = db.prepare('SELECT * FROM budget_items WHERE id = ?').get(expenditure.budget_item_id);
-        const otherPending = db.prepare(`
-          SELECT COALESCE(SUM(amount), 0) AS total
-          FROM expenditure_records
-          WHERE budget_item_id = ? AND id != ? AND status = 'pending' AND COALESCE(is_reversed, 0) = 0
-        `).get(expenditure.budget_item_id, expenditure.id).total;
-        const maxAllowed = round2(budgetItem.allocated_amount - budgetItem.used_amount - otherPending);
+        const budgetItem = await db.get('SELECT * FROM budget_items WHERE id = $1', [expenditure.budget_item_id]);
+        const otherPendingRow = await db.get(
+          `SELECT COALESCE(SUM(amount), 0) AS total
+           FROM expenditure_records
+           WHERE budget_item_id = $1 AND id != $2 AND status = 'pending' AND COALESCE(is_reversed, FALSE) = FALSE`,
+          [expenditure.budget_item_id, expenditure.id]
+        );
+        const maxAllowed = round2(budgetItem.allocated_amount - budgetItem.used_amount - (otherPendingRow?.total || 0));
         if (nextAmt > maxAllowed) {
-          cleanupUploadedFiles(files);
           return res.status(400).json({
             message: `Updated amount ₱${nextAmt.toLocaleString()} exceeds remaining project allocation (₱${Math.max(0, maxAllowed).toLocaleString()}).`
           });
         }
       }
 
-      const addedAtts = db.transaction(() => {
-        db.prepare(`
-          UPDATE expenditure_records
-          SET description = ?, payee = ?, voucher_number = ?, amount = ?, date = ?,
-              expense_category = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP
-          WHERE id = ?
-        `).run(nextDesc, nextPayee, nextVoucher, nextAmt, nextDate, nextCategory, req.user.id, expenditure.id);
+      const addedAtts = await db.withTransaction(async (tx) => {
+        await tx.run(
+          `UPDATE expenditure_records
+           SET description = $1, payee = $2, voucher_number = $3, amount = $4, date = $5,
+               expense_category = $6, updated_by = $7, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $8`,
+          [nextDesc, nextPayee, nextVoucher, nextAmt, nextDate, nextCategory, req.user.id, expenditure.id]
+        );
 
-        return saveTransactionAttachments(files, {
-          userId: req.user.id,
-          department: expenditure.department,
-          type: 'Expenditure Supporting Document',
-          attachmentCategory: attachment_category || 'Supporting Document',
-          expenditureRecordId: expenditure.id
-        });
-      })();
-
-      logAudit(
-        req.user.id,
-        'EXPENDITURE_UPDATE',
-        'expenditure_records',
-        expenditure.id,
-        `Updated expenditure #${expenditure.id}: [Previous: #${expenditure.voucher_number}, ₱${expenditure.amount}, ${expenditure.payee}] -> [New: #${nextVoucher}, ₱${nextAmt}, ${nextPayee}]${addedAtts.length ? ` (+${addedAtts.length} attachment)` : ''}`,
-        req.ip
-      );
-
-      res.json({
-        message: 'Expenditure updated successfully.',
-        added_attachments: addedAtts
+        return saveTransactionAttachments(
+          files,
+          {
+            userId: req.user.id,
+            department: expenditure.department,
+            type: 'Expenditure Supporting Document',
+            attachmentCategory: attachment_category || 'Supporting Document',
+            expenditureRecordId: expenditure.id
+          },
+          tx
+        );
       });
+
+      await logAudit(req.user.id, 'EXPENDITURE_UPDATE', 'expenditure_records', expenditure.id, `Updated expenditure #${expenditure.id}`, req.ip);
+      res.json({ message: 'Expenditure updated successfully.', added_attachments: addedAtts });
     } catch (err) {
       console.error(err);
-      cleanupUploadedFiles(files);
       res.status(500).json({ message: 'Error updating expenditure.' });
     }
   }
 );
 
-// POST /api/expenditures/:id/reverse - documented reversal of an approved expenditure (Captain only)
-router.post('/:id/reverse', authenticateToken, roleCheck(['captain']), (req, res) => {
+// POST /api/expenditures/:id/reverse
+router.post('/:id/reverse', authenticateToken, roleCheck(APPROVE_ROLES), async (req, res) => {
   const { reason } = req.body || {};
   if (!reason || !String(reason).trim()) {
     return res.status(400).json({ message: 'A documented explanation/reason is required to reverse an approved expenditure.' });
   }
 
   try {
-    const expenditure = db.prepare('SELECT * FROM expenditure_records WHERE id = ?').get(req.params.id);
-    if (!expenditure) {
-      return res.status(404).json({ message: 'Expenditure record not found.' });
-    }
-    if (expenditure.is_reversed) {
-      return res.status(400).json({ message: 'This expenditure has already been reversed.' });
-    }
-    if (expenditure.status !== 'approved') {
-      return res.status(400).json({ message: 'Only approved expenditures require a financial reversal.' });
-    }
+    const expenditure = await db.get('SELECT * FROM expenditure_records WHERE id = $1', [req.params.id]);
+    if (!expenditure) return res.status(404).json({ message: 'Expenditure record not found.' });
+    if (expenditure.is_reversed) return res.status(400).json({ message: 'This expenditure has already been reversed.' });
+    if (expenditure.status !== 'approved') return res.status(400).json({ message: 'Only approved expenditures require a financial reversal.' });
 
     const budgetItem = expenditure.budget_item_id
-      ? db.prepare('SELECT * FROM budget_items WHERE id = ?').get(expenditure.budget_item_id)
+      ? await db.get('SELECT * FROM budget_items WHERE id = $1', [expenditure.budget_item_id])
       : null;
     const expYear = expenditure.aip_year || budgetItem?.aip_year;
     const expFundSource = expenditure.funding_source || budgetItem?.funding_source;
-    const fund = expFundSource && expYear ? findFundRow(expFundSource, expYear) : null;
+    const fund = expFundSource && expYear ? await findFundRow(expFundSource, expYear) : null;
 
-    db.transaction(() => {
-      db.prepare(`
-        UPDATE expenditure_records
-        SET is_reversed = 1,
-            reversed_at = CURRENT_TIMESTAMP,
-            reversed_by = ?,
-            reversal_reason = ?,
-            updated_by = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `).run(req.user.id, String(reason).trim(), req.user.id, expenditure.id);
+    await db.withTransaction(async (tx) => {
+      await tx.run(
+        `UPDATE expenditure_records
+         SET is_reversed = TRUE,
+             reversed_at = CURRENT_TIMESTAMP,
+             reversed_by = $1,
+             reversal_reason = $2,
+             updated_by = $3,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $4`,
+        [req.user.id, String(reason).trim(), req.user.id, expenditure.id]
+      );
 
       if (expenditure.budget_item_id) {
-        syncBudgetItemUtilization(expenditure.budget_item_id);
+        await syncBudgetItemUtilization(expenditure.budget_item_id, tx);
       }
       if (fund) {
-        syncFundLedger(fund.id, req.user.id);
-        const gf = findFundRow('General Fund', expYear);
+        await syncFundLedger(fund.id, req.user.id, tx);
+        const gf = await findFundRow('General Fund', expYear, tx);
         if (gf && gf.id !== fund.id) {
-          syncFundLedger(gf.id, req.user.id);
+          await syncFundLedger(gf.id, req.user.id, tx);
         }
       }
-    })();
+    });
 
-    logAudit(
-      req.user.id,
-      'EXPENDITURE_REVERSE',
-      'expenditure_records',
-      expenditure.id,
-      `Reversed approved disbursement #${expenditure.voucher_number} (₱${expenditure.amount.toLocaleString()}). Reason: ${String(reason).trim()}`,
-      req.ip
-    );
-
+    await logAudit(req.user.id, 'EXPENDITURE_REVERSE', 'expenditure_records', expenditure.id, `Reversed approved disbursement #${expenditure.id} (₱${expenditure.amount.toLocaleString()}). Reason: ${String(reason).trim()}`, req.ip);
     res.json({ message: 'Approved expenditure reversed and project/fund balances restored cleanly.' });
   } catch (err) {
     console.error(err);
@@ -654,40 +606,25 @@ router.post('/:id/reverse', authenticateToken, roleCheck(['captain']), (req, res
   }
 });
 
-// DELETE /api/expenditures/:id - only pending or rejected vouchers can be deleted (approved ones require reversal)
-router.delete('/:id', authenticateToken, roleCheck(['captain', 'treasurer']), (req, res) => {
+// DELETE /api/expenditures/:id
+router.delete('/:id', authenticateToken, roleCheck(FINANCE_ROLES), async (req, res) => {
   try {
-    const expenditure = db.prepare('SELECT * FROM expenditure_records WHERE id = ?').get(req.params.id);
-    if (!expenditure) {
-      return res.status(404).json({ message: 'Expenditure record not found.' });
-    }
-
+    const expenditure = await db.get('SELECT * FROM expenditure_records WHERE id = $1', [req.params.id]);
+    if (!expenditure) return res.status(404).json({ message: 'Expenditure record not found.' });
     if (expenditure.status === 'approved') {
       return res.status(400).json({ message: 'Cannot delete an approved expenditure. Use documented reversal instead.' });
     }
 
-    db.transaction(() => {
-      db.prepare(`
-        UPDATE documents
-        SET is_archived = 1,
-            archived_at = CURRENT_TIMESTAMP,
-            archived_by = ?
-        WHERE expenditure_record_id = ? AND COALESCE(is_archived, 0) = 0
-      `).run(req.user.id, expenditure.id);
+    await db.withTransaction(async (tx) => {
+      await tx.run(
+        'UPDATE documents SET is_archived = TRUE WHERE expenditure_record_id = $1 AND COALESCE(is_archived, FALSE) = FALSE',
+        [expenditure.id]
+      );
+      await tx.run('DELETE FROM expenditure_records WHERE id = $1', [expenditure.id]);
+    });
 
-      db.prepare('DELETE FROM expenditure_records WHERE id = ?').run(expenditure.id);
-    })();
-
-    logAudit(
-      req.user.id,
-      'EXPENDITURE_DELETE',
-      'expenditure_records',
-      expenditure.id,
-      `Deleted ${expenditure.status} disbursement #${expenditure.voucher_number}: ${expenditure.description} (₱${expenditure.amount.toLocaleString()})`,
-      req.ip
-    );
-
-    res.json({ message: 'Expenditure record deleted successfully.' });
+    await logAudit(req.user.id, 'EXPENDITURE_DELETE', 'expenditure_records', expenditure.id, `Deleted ${expenditure.status} expenditure #${expenditure.id}`, req.ip);
+    res.json({ message: 'Expenditure record deleted cleanly.' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error deleting expenditure.' });

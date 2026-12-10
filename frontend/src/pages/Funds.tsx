@@ -83,7 +83,7 @@ export const Funds: React.FC = () => {
   });
   const [releaseBusy, setReleaseBusy] = useState(false);
 
-  const isAdmin = ['captain', 'treasurer'].includes(user?.role || '');
+  const isAdmin = ['barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
 
   const { register, handleSubmit, setValue, formState: { errors } } = useForm({
     defaultValues: {

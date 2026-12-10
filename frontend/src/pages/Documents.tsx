@@ -42,7 +42,7 @@ export const Documents: React.FC = () => {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const canUpload = ['captain', 'secretary'].includes(user?.role || '');
+  const canUpload = ['barangay_captain', 'barangay_secretary'].includes(user?.role || '');
 
   const { register, handleSubmit, reset, formState: { errors } } = useForm({
     defaultValues: {

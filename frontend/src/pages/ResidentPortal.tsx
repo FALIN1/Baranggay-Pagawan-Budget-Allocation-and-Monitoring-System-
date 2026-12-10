@@ -650,16 +650,16 @@ export const ResidentPortal: React.FC = () => {
                   <h3 className="font-bold text-brand-secondary mb-3">Barangay Council & Officials</h3>
                   <ul className="space-y-2 font-medium">
                     <li className="flex justify-between border-b pb-1">
-                      <span className="text-gray-800">Hon. Barangay Captain</span>
-                      <span className="text-gray-500">Hon. Barangay Captain (Captain)</span>
+                      <span className="text-gray-800">Barangay Captain</span>
+                      <span className="text-gray-500">Chief Executive &amp; Approving Official</span>
                     </li>
                     <li className="flex justify-between border-b pb-1">
                       <span className="text-gray-800">Barangay Treasurer</span>
-                      <span className="text-gray-500">Barangay Treasurer (Treasurer)</span>
+                      <span className="text-gray-500">Budget &amp; Disbursement Officer</span>
                     </li>
                     <li className="flex justify-between border-b pb-1">
                       <span className="text-gray-800">Barangay Secretary</span>
-                      <span className="text-gray-500">Barangay Secretary (Secretary)</span>
+                      <span className="text-gray-500">Official Records &amp; Transparency Officer</span>
                     </li>
                     <li className="flex justify-between">
                       <span className="text-gray-800">Office Location</span>

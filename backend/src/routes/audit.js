@@ -3,9 +3,10 @@ const router = express.Router();
 const { db } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
+const { ROLES, getRoleLabel } = require('../config/security');
 
-// GET /api/audit - list audit logs (Captain only)
-router.get('/', authenticateToken, roleCheck(['captain']), (req, res) => {
+// GET /api/audit - list audit logs (Creator & Barangay Captain)
+router.get('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
   const { action, startDate, endDate, search } = req.query;
 
   try {
@@ -18,25 +19,26 @@ router.get('/', authenticateToken, roleCheck(['captain']), (req, res) => {
     const params = [];
 
     if (action) {
-      query += ' AND a.action = ?';
       params.push(action);
+      query += ` AND a.action = $${params.length}`;
     }
     if (startDate) {
-      query += " AND datetime(a.created_at, '+8 hours') >= ?";
-      params.push(startDate + ' 00:00:00');
+      params.push(`${startDate} 00:00:00`);
+      query += ` AND (a.created_at AT TIME ZONE 'Asia/Manila') >= $${params.length}::timestamp`;
     }
     if (endDate) {
-      query += " AND datetime(a.created_at, '+8 hours') <= ?";
-      params.push(endDate + ' 23:59:59');
+      params.push(`${endDate} 23:59:59`);
+      query += ` AND (a.created_at AT TIME ZONE 'Asia/Manila') <= $${params.length}::timestamp`;
     }
     if (search) {
-      query += ' AND (u.full_name LIKE ? OR a.details LIKE ? OR a.table_name LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      params.push(`%${search}%`);
+      const p = `$${params.length}`;
+      query += ` AND (COALESCE(u.full_name, '') ILIKE ${p} OR COALESCE(a.details, '') ILIKE ${p} OR COALESCE(a.table_name, '') ILIKE ${p})`;
     }
 
     query += ' ORDER BY a.created_at DESC LIMIT 500';
-    const logs = db.prepare(query).all(...params);
-    res.json(logs);
+    const logs = await db.all(query, params);
+    res.json(logs.map(l => ({ ...l, role_label: l.role ? getRoleLabel(l.role) : null })));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving audit logs.' });
