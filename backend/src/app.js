@@ -4,7 +4,17 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
 const fs = require('fs');
-require('dotenv').config();
+const dotenv = require('dotenv');
+
+// Load backend/.env first (works whether started from repo root or backend/), then fallback to root .env
+const backendEnvPath = path.resolve(__dirname, '../.env');
+const rootEnvPath = path.resolve(__dirname, '../../.env');
+if (fs.existsSync(backendEnvPath)) {
+  dotenv.config({ path: backendEnvPath });
+}
+if (fs.existsSync(rootEnvPath)) {
+  dotenv.config({ path: rootEnvPath });
+}
 
 const { validateProductionConfig, isProductionEnv, getAllowedCorsOrigins } = require('./config/security');
 validateProductionConfig();

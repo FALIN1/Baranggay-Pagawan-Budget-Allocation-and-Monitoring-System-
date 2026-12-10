@@ -36,6 +36,6 @@ const startServer = (port, remainingAttempts = 10) => {
 initDatabase()
   .then(() => startServer(PORT))
   .catch((err) => {
-    console.error('Fatal database startup error:', err);
+    console.error('Fatal database startup error:', err?.message || 'Database connection failed.');
     process.exit(1);
   });
