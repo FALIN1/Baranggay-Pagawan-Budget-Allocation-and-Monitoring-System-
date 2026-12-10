@@ -69,7 +69,7 @@ app.use(cors((req, callback) => {
   const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
 
   if (!origin) {
-    return callback(null, { origin: true, credentials: true });
+    return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
   }
 
   let originHost = '';
@@ -82,13 +82,13 @@ app.use(cors((req, callback) => {
   }
 
   if (reqHost && originHost === reqHost) {
-    return callback(null, { origin: true, credentials: true });
+    return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
   }
   if (allowedOrigins.includes(origin)) {
-    return callback(null, { origin: true, credentials: true });
+    return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
   }
   if (!isProductionEnv() && (allowedOrigins.length === 0 || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHost) || originHost.endsWith('.app.github.dev'))) {
-    return callback(null, { origin: true, credentials: true });
+    return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
   }
 
   const corsErr = new Error('CORS policy: Origin is not authorized.');

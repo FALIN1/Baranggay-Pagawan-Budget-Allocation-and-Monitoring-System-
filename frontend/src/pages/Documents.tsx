@@ -5,6 +5,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { Document } from '../types';
 import { formatDate, formatBytes } from '../utils/formatters';
+import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import { 
@@ -122,23 +123,16 @@ export const Documents: React.FC = () => {
     }
   };
 
+  const [downloadingId, setDownloadingId] = useState<number | null>(null);
+
   const handleDownload = async (id: number, title: string, path: string) => {
+    setDownloadingId(id);
     try {
-      const response = await api.get(`/documents/${id}/download`, {
-        responseType: 'blob'
-      });
-      
-      const fileExtension = path.split('.').pop();
-      const blob = new Blob([response.data]);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${title}.${fileExtension}`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode?.removeChild(link);
-    } catch (err) {
-      alert('Failed to download document. Please make sure the file exists on the server.');
+      await downloadAuthenticatedDocument({ docId: id, title, filePath: path });
+    } catch (err: any) {
+      alert(err?.response?.data?.message || 'Failed to download document. Please make sure you are signed in and the file exists.');
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -344,10 +338,15 @@ export const Documents: React.FC = () => {
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => handleDownload(doc.id, doc.title, doc.file_path)}
-                    className="p-1.5 bg-gray-50 text-brand-secondary hover:bg-emerald-50 hover:text-brand-primary rounded-lg transition-colors focus:outline-none"
-                    title="Download File"
+                    disabled={downloadingId === doc.id}
+                    className="p-1.5 bg-gray-50 text-brand-secondary hover:bg-emerald-50 hover:text-brand-primary rounded-lg transition-colors focus:outline-none disabled:opacity-50"
+                    title={downloadingId === doc.id ? 'Downloading...' : 'Download File'}
                   >
-                    <Download size={14} />
+                    {downloadingId === doc.id ? (
+                      <div className="w-3.5 h-3.5 border-2 border-brand-primary border-t-transparent rounded-full animate-spin" />
+                    ) : (
+                      <Download size={14} />
+                    )}
                   </button>
                   {canUpload && (
                     <button

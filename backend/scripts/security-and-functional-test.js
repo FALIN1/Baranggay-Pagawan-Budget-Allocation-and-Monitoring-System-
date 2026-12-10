@@ -554,7 +554,54 @@ async function runTests() {
       headers: { Authorization: `Bearer ${creatorToken}` }
     });
     assert.strictEqual(dlRes.status, 200);
-    pass('PDF sanitization, Office/image validation, and private document preview/download');
+    assert(Number(dlRes.headers.get('content-length')) > 0, 'Content-Length header must be set');
+    assert(String(dlRes.headers.get('content-disposition') || '').includes("filename*=UTF-8''"), 'RFC 5987 UTF-8 Content-Disposition must be set');
+
+    // Test Filipino/UTF-8 filename + DOCX upload/download + unauthorized private access
+    const filForm = new FormData();
+    filForm.append('title', 'Ordenansa Blg. 2024 — Señor');
+    filForm.append('type', 'Ordinance');
+    filForm.append('department', 'General Administration');
+    filForm.append('is_public', 'false');
+    filForm.append(
+      'file',
+      new Blob([Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml word/document.xml')])], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      }),
+      'Badyet ng Barangay — Señor.docx'
+    );
+    const docxUp = await fetch(`${baseUrl}/api/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: filForm
+    });
+    assert.strictEqual(docxUp.status, 201, 'DOCX upload with Filipino characters must succeed');
+    const docxDoc = await docxUp.json();
+
+    const docxDl = await fetch(`${baseUrl}/api/documents/${docxDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${creatorToken}` }
+    });
+    assert.strictEqual(docxDl.status, 200);
+    assert.strictEqual(
+      docxDl.headers.get('content-type'),
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    );
+    assert(String(docxDl.headers.get('content-disposition') || '').includes('filename*=UTF-8\'\''));
+
+    // Unauthenticated download must be blocked
+    const unauthDl = await fetch(`${baseUrl}/api/documents/${docxDoc.id}/download`);
+    assert.strictEqual(unauthDl.status, 401);
+
+    // Dashboard stats & charts timing check
+    const tDash = Date.now();
+    const dashStats = await reqJson(baseUrl, 'GET', '/api/dashboard/stats?year=2024', { token: creatorToken });
+    const dashCharts = await reqJson(baseUrl, 'GET', '/api/dashboard/charts?year=2024', { token: creatorToken });
+    assert.strictEqual(dashStats.status, 200);
+    assert.strictEqual(dashCharts.status, 200);
+    assert(Array.isArray(dashCharts.data.monthlyComparison) && dashCharts.data.monthlyComparison.length === 12);
+    console.log(`[PERF] Dashboard stats+charts (in-memory) responded in ${Date.now() - tDash} ms`);
+
+    pass('PDF sanitization, Office/image validation, UTF-8 Content-Disposition download, and dashboard speed');
 
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {

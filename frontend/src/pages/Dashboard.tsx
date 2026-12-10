@@ -34,6 +34,8 @@ export const Dashboard: React.FC = () => {
   const [selectedDepartment, setSelectedDepartment] = useState('');
   const [yearDepartments, setYearDepartments] = useState<string[]>([]);
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
     setSdgYear(String(selectedYear));
@@ -42,6 +44,7 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     const fetchDashboardData = async () => {
       setLoading(true);
+      setDashboardError(null);
       try {
         const deptQuery = selectedDepartment ? `&department=${encodeURIComponent(selectedDepartment)}` : '';
         const [statsRes, chartsRes, yearsRes, ctxRes] = await Promise.all([
@@ -57,15 +60,16 @@ export const Dashboard: React.FC = () => {
           setAvailableYears(yearsRes.data);
         }
         setYearDepartments(Array.isArray(ctxRes.data?.departments) ? ctxRes.data.departments : []);
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to load dashboard data:', err);
+        setDashboardError(err?.response?.data?.message || 'Unable to load latest dashboard figures. Please try again.');
       } finally {
         setLoading(false);
       }
     };
 
     fetchDashboardData();
-  }, [selectedYear, selectedDepartment]);
+  }, [selectedYear, selectedDepartment, reloadNonce]);
 
   useEffect(() => {
     const trimmed = sdgYear.trim();
@@ -109,20 +113,24 @@ export const Dashboard: React.FC = () => {
     }
   };
 
-  if (loading || !stats || !charts) {
-    return (
-      <div className="flex items-center justify-center min-h-[70vh]">
-        <div className="flex flex-col items-center">
-          <div className="inline-block animate-spin rounded-full h-10 w-10 border-4 border-brand-primary border-t-transparent"></div>
-          <p className="mt-4 text-sm text-gray-500 font-medium">Loading Dashboard Data...</p>
-        </div>
-      </div>
-    );
-  }
-
   // Quick Action navigations based on roles
   const handleQuickAction = (route: string) => {
     navigate(route);
+  };
+
+  const safeStats: DashboardStats = stats || {
+    totalBudget: 0,
+    totalIncome: 0,
+    totalExpenditure: 0,
+    availableFunds: 0,
+    pendingApprovals: 0,
+    activeProjects: 0,
+  };
+  const safeCharts: DashboardCharts = charts || {
+    monthlyComparison: [],
+    budgetByDepartment: [],
+    expenditureBreakdown: [],
+    recentActivity: [],
   };
 
   return (
@@ -159,8 +167,21 @@ export const Dashboard: React.FC = () => {
         </div>
       </div>
 
+      {dashboardError && (
+        <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-center justify-between gap-3 text-xs text-red-800">
+          <span className="font-semibold">{dashboardError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadNonce((n) => n + 1)}
+            className="px-3 py-1.5 bg-red-600 text-white font-bold rounded-lg hover:bg-red-700 flex-shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* KPI Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4 transition-opacity ${loading && !stats ? 'opacity-60' : 'opacity-100'}`}>
         {/* Card 1: Approved AIP Budget */}
         <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm flex items-center gap-3 min-w-0">
           <div className="p-2.5 bg-emerald-50 text-brand-primary rounded-lg flex-shrink-0">
@@ -168,7 +189,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Approved AIP</p>
-            <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalBudget)}</p>
+            <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.totalBudget)}</p>
           </div>
         </div>
 
@@ -179,7 +200,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Income Received</p>
-            <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalIncome)}</p>
+            <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.totalIncome)}</p>
           </div>
         </div>
 
@@ -190,7 +211,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Actual Spent</p>
-            <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.totalExpenditure)}</p>
+            <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.totalExpenditure)}</p>
           </div>
         </div>
 
@@ -201,7 +222,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Available Cash</p>
-            <p className="text-sm font-bold text-gray-850 truncate">{formatCurrency(stats.availableFunds)}</p>
+            <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.availableFunds)}</p>
           </div>
         </div>
 
@@ -212,7 +233,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Pending Disbursements</p>
-            <p className="text-sm font-bold text-gray-850 truncate">{stats.pendingApprovals}</p>
+            <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : safeStats.pendingApprovals}</p>
           </div>
         </div>
 
@@ -223,7 +244,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Active Projects</p>
-            <p className="text-sm font-bold text-gray-850 truncate">{stats.activeProjects}</p>
+            <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : safeStats.activeProjects}</p>
           </div>
         </div>
       </div>
@@ -333,7 +354,7 @@ export const Dashboard: React.FC = () => {
           <h3 className="text-xs sm:text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Monthly Income vs Expenditure</h3>
           <div className="flex-1 min-h-0">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={charts.monthlyComparison} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <BarChart data={safeCharts.monthlyComparison} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="month" tick={{ fontSize: 10 }} />
                 <YAxis tick={{ fontSize: 10 }} />
@@ -349,16 +370,16 @@ export const Dashboard: React.FC = () => {
         {/* Chart 2: Budget by Department */}
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col h-80 sm:h-96">
           <h3 className="text-xs sm:text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Budget by Department</h3>
-          {charts.budgetByDepartment.length === 0 ? (
+          {safeCharts.budgetByDepartment.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-gray-400 text-xs">
-              No budget allocations for this year
+              {loading && !charts ? 'Loading chart...' : 'No budget allocations for this year'}
             </div>
           ) : (
             <div className="flex-1 min-h-0 relative">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
-                    data={charts.budgetByDepartment}
+                    data={safeCharts.budgetByDepartment}
                     cx="50%"
                     cy="45%"
                     innerRadius={50}
@@ -366,7 +387,7 @@ export const Dashboard: React.FC = () => {
                     paddingAngle={2}
                     dataKey="value"
                   >
-                    {charts.budgetByDepartment.map((entry, index) => (
+                    {safeCharts.budgetByDepartment.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
@@ -388,14 +409,14 @@ export const Dashboard: React.FC = () => {
         {/* Chart 3: Top Expenditures */}
         <div className="bg-white p-4 sm:p-5 rounded-xl border border-gray-200 shadow-sm flex flex-col h-80 sm:h-[400px]">
           <h3 className="text-xs sm:text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Expenditure by Department</h3>
-          {charts.expenditureBreakdown.length === 0 ? (
+          {safeCharts.expenditureBreakdown.length === 0 ? (
             <div className="flex-1 flex items-center justify-center text-gray-400 text-xs">
-              No approved expenditures recorded for this year
+              {loading && !charts ? 'Loading chart...' : 'No approved expenditures recorded for this year'}
             </div>
           ) : (
             <div className="flex-1 min-h-0">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={charts.expenditureBreakdown} layout="vertical" margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+                <BarChart data={safeCharts.expenditureBreakdown} layout="vertical" margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} />
                   <XAxis type="number" tick={{ fontSize: 10 }} />
                   <YAxis type="category" dataKey="category" tick={{ fontSize: 10 }} width={80} />
@@ -421,23 +442,23 @@ export const Dashboard: React.FC = () => {
           </div>
           
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto scroll-touch">
-            {charts.recentActivity.length === 0 ? (
+            {safeCharts.recentActivity.length === 0 ? (
               <div className="h-full flex items-center justify-center text-gray-400 text-xs">
-                No recent activities found
+                {loading && !charts ? 'Loading recent activities...' : 'No recent activities found'}
               </div>
             ) : (
               <table className="w-full min-w-[500px] text-left text-xs border-collapse">
                 <thead>
                   <tr className="border-b border-gray-200 text-gray-400 font-bold uppercase">
-                    <th className="pb-2">Date</th>
-                    <th className="pb-2">Type</th>
-                    <th className="pb-2">Details</th>
-                    <th className="pb-2">Department</th>
-                    <th className="pb-2 text-right">Amount</th>
+                    <th className="py-2">Date</th>
+                    <th className="py-2">Type</th>
+                    <th className="py-2">Details</th>
+                    <th className="py-2">Department</th>
+                    <th className="py-2 text-right">Amount</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 font-medium">
-                  {charts.recentActivity.map((act) => (
+                  {safeCharts.recentActivity.map((act) => (
                     <tr key={`${act.tx_type}-${act.id}`} className="hover:bg-gray-50/50">
                       <td className="py-2.5 text-gray-500">{formatDate(act.date)}</td>
                       <td className="py-2.5">

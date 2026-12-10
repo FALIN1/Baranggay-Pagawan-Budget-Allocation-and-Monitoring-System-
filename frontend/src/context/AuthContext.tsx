@@ -17,15 +17,33 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem('token'));
+  const [user, setUser] = useState<User | null>(() => {
+    try {
+      const raw = localStorage.getItem('user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  // Only block initial render if we have a token without a cached user shell
+  const [isLoading, setIsLoading] = useState<boolean>(() => {
+    const hasToken = Boolean(localStorage.getItem('token'));
+    const hasCachedUser = Boolean(localStorage.getItem('user'));
+    return hasToken && !hasCachedUser;
+  });
 
   const refetchUser = async () => {
     try {
       const res = await api.get('/auth/me');
-      setUser(res.data.user);
-    } catch (err) {
+      const resolvedUser = res.data?.user || res.data || null;
+      if (resolvedUser && resolvedUser.id) {
+        setUser(resolvedUser);
+        localStorage.setItem('user', JSON.stringify(resolvedUser));
+      } else {
+        logout();
+      }
+    } catch {
       logout();
     }
   };
@@ -33,17 +51,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const initAuth = async () => {
       const storedToken = localStorage.getItem('token');
-      if (storedToken) {
-        try {
-          const res = await api.get('/auth/me');
-          setUser(res.data.user);
+      if (!storedToken) {
+        setIsLoading(false);
+        return;
+      }
+      try {
+        const res = await api.get('/auth/me');
+        const resolvedUser = res.data?.user || res.data || null;
+        if (resolvedUser && resolvedUser.id) {
+          setUser(resolvedUser);
           setToken(storedToken);
-        } catch (err) {
-          console.error('Session restoration failed:', err);
+          localStorage.setItem('user', JSON.stringify(resolvedUser));
+        } else {
           logout();
         }
+      } catch (err) {
+        console.error('Session restoration failed:', err);
+        logout();
+      } finally {
+        setIsLoading(false);
       }
-      setIsLoading(false);
     };
 
     initAuth();

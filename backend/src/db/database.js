@@ -198,6 +198,14 @@ const db = {
 };
 
 async function runSchemaInitialization() {
+  // Fast-path for already-initialized databases on serverless cold starts
+  try {
+    const applied = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v2_perf_indexes' LIMIT 1");
+    if (applied) return;
+  } catch {
+    // schema_migrations does not exist yet — proceed with full schema setup
+  }
+
   await db.exec(`
     -- Users table (Creator, three official Barangay Admin roles, and Residents)
     CREATE TABLE IF NOT EXISTS users (
@@ -561,6 +569,9 @@ async function runSchemaInitialization() {
   `);
 
   await seedSDGs();
+  await db.run(
+    "INSERT INTO schema_migrations (name) VALUES ('v2_perf_indexes') ON CONFLICT (name) DO NOTHING"
+  );
 }
 
 async function seedSDGs() {

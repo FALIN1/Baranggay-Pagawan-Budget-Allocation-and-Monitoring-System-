@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import api from '../api';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatBytes, formatDate } from '../utils/formatters';
+import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { FileText, Image, Eye, Download, Upload, Trash2, RefreshCw, History, X, Lock } from 'lucide-react';
 
 interface AttachmentPanelProps {
@@ -96,15 +97,11 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
   const handleDownload = async (doc: TransactionAttachment) => {
     setError(null);
     try {
-      const res = await api.get(`/documents/${doc.id}/download`, { responseType: 'blob' });
-      const url = window.URL.createObjectURL(new Blob([res.data]));
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', doc.original_filename || doc.title);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode?.removeChild(link);
-      window.URL.revokeObjectURL(url);
+      await downloadAuthenticatedDocument({
+        docId: doc.id,
+        title: doc.original_filename || doc.title,
+        filePath: doc.file_path,
+      });
     } catch (err: any) {
       setError(err.response?.data?.message || 'Unable to download document.');
     }

@@ -3,6 +3,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { BudgetReport, Document as DocType, DashboardStats } from '../types';
 import { formatCurrency, formatDate, formatBytes } from '../utils/formatters';
+import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { exportTableToPDF } from '../utils/exporters';
 import { UN_SDGS, getSdgMeta, BudgetItemWithSDGs, SDGDashboardSummary } from '../utils/sdgs';
 import { SDGBadges, ProjectDetailsModal } from '../components/SDGComponents';
@@ -93,20 +94,9 @@ export const ResidentPortal: React.FC = () => {
 
   const handleDownloadDoc = async (id: number, title: string, path: string) => {
     try {
-      const response = await api.get(`/documents/${id}/download`, {
-        responseType: 'blob'
-      });
-      const fileExtension = path.split('.').pop();
-      const blob = new Blob([response.data]);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${title}.${fileExtension}`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode?.removeChild(link);
-    } catch (err) {
-      alert('Failed to download document.');
+      await downloadAuthenticatedDocument({ docId: id, title, filePath: path });
+    } catch (err: any) {
+      alert(err?.response?.data?.message || 'Failed to download document.');
     }
   };
 

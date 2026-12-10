@@ -431,6 +431,28 @@ function authorizeDocAccess(doc, user) {
   return true;
 }
 
+function buildSafeDownloadFilename(doc) {
+  const ext = path.extname(doc.file_path || '');
+  const cleanTitle = (doc.original_filename || doc.title || 'document').replace(/[/\\?%*:|"<>]/g, '_').trim() || 'document';
+  if (ext && !cleanTitle.toLowerCase().endsWith(ext.toLowerCase())) {
+    return `${cleanTitle}${ext}`;
+  }
+  return cleanTitle;
+}
+
+function setContentDispositionHeader(res, dispositionType, filename) {
+  const asciiFallback = String(filename)
+    .replace(/[^\x20-\x7E]/g, '_')
+    .replace(/["\\]/g, '_');
+  const utf8Encoded = encodeURIComponent(String(filename))
+    .replace(/['()]/g, escape)
+    .replace(/\*/g, '%2A');
+  res.setHeader(
+    'Content-Disposition',
+    `${dispositionType}; filename="${asciiFallback}"; filename*=UTF-8''${utf8Encoded}`
+  );
+}
+
 // GET /api/documents/:id/preview
 router.get('/:id/preview', authenticateToken, async (req, res) => {
   try {
@@ -444,11 +466,10 @@ router.get('/:id/preview', authenticateToken, async (req, res) => {
     const buf = await downloadPrivateObjectBuffer(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
     await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Previewed document: ${doc.title}`, req.ip);
 
-    const ext = path.extname(doc.file_path);
-    const cleanTitle = (doc.original_filename || doc.title || 'document').replace(/[/\\?%*:|"<>]/g, '_');
-    const previewName = cleanTitle.toLowerCase().endsWith(ext.toLowerCase()) ? cleanTitle : cleanTitle + ext;
+    const previewName = buildSafeDownloadFilename(doc);
     res.setHeader('Content-Type', inferMimeType(doc.file_path, doc.mime_type));
-    res.setHeader('Content-Disposition', `inline; filename="${previewName}"`);
+    res.setHeader('Content-Length', String(buf.length));
+    setContentDispositionHeader(res, 'inline', previewName);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(buf);
@@ -472,11 +493,10 @@ router.get('/:id/download', authenticateToken, async (req, res) => {
     const buf = await downloadPrivateObjectBuffer(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
     await logAudit(req.user.id, 'DOCUMENT_DOWNLOAD', 'documents', doc.id, `Downloaded document: ${doc.title}`, req.ip);
 
-    const ext = path.extname(doc.file_path);
-    const cleanTitle = (doc.original_filename || doc.title || 'document').replace(/[/\\?%*:|"<>]/g, '_');
-    const downloadName = cleanTitle.toLowerCase().endsWith(ext.toLowerCase()) ? cleanTitle : cleanTitle + ext;
+    const downloadName = buildSafeDownloadFilename(doc);
     res.setHeader('Content-Type', inferMimeType(doc.file_path, doc.mime_type));
-    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.setHeader('Content-Length', String(buf.length));
+    setContentDispositionHeader(res, 'attachment', downloadName);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(buf);
