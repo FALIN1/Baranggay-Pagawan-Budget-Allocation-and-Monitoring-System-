@@ -464,6 +464,98 @@ async function runTests() {
 
     pass('Creator full administrative access, audit privacy, and timestamp protection');
 
+    // 9. File upload validation, PDF sanitization, Office containers, and Document preview/download
+    const normalPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Length 20 >>\nstream\n/JS binary stream\nendstream\nendobj\n%%EOF',
+      'latin1'
+    );
+    const normalScan = scanAndValidateUploadedFile(
+      { originalname: 'ordinance.pdf', buffer: normalPdf },
+      { allowedExts: new Set(['.pdf']) }
+    );
+    assert.strictEqual(normalScan.safe, true, 'Normal PDF with /JS inside binary stream must not false-positive');
+
+    const activePdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /OpenAction 3 0 R >>\nendobj\n3 0 obj\n<< /S /JavaScript /JS (app.alert(1)) >>\nendobj\n%%EOF',
+      'latin1'
+    );
+    const sanitizedScan = scanAndValidateUploadedFile(
+      { originalname: 'gov-form.pdf', buffer: activePdf },
+      { allowedExts: new Set(['.pdf']) }
+    );
+    assert.strictEqual(sanitizedScan.safe, true, 'PDF with /JavaScript should be safely sanitized');
+    assert.strictEqual(sanitizedScan.sanitized, true);
+    assert.strictEqual(sanitizedScan.buffer.length, activePdf.length, 'Byte-length preserved for PDF xref integrity');
+    assert(!sanitizedScan.buffer.toString('latin1').includes('/JavaScript'), '/JavaScript must be neutralized');
+    assert(!sanitizedScan.buffer.toString('latin1').includes('/OpenAction'), '/OpenAction must be neutralized');
+
+    const malformedPdf = scanAndValidateUploadedFile(
+      { originalname: 'broken.pdf', buffer: Buffer.from('%PDF-1.4\nnot a real pdf') },
+      { allowedExts: new Set(['.pdf']) }
+    );
+    assert.strictEqual(malformedPdf.safe, false, 'Malformed PDF must be rejected');
+
+    const validJpg = scanAndValidateUploadedFile(
+      { originalname: 'photo.jpg', buffer: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]) },
+      { allowedExts: new Set(['.jpg']) }
+    );
+    assert.strictEqual(validJpg.safe, true);
+
+    const validPng = scanAndValidateUploadedFile(
+      { originalname: 'scan.png', buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]) },
+      { allowedExts: new Set(['.png']) }
+    );
+    assert.strictEqual(validPng.safe, true);
+
+    const validDocx = scanAndValidateUploadedFile(
+      { originalname: 'proposal.docx', buffer: Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml word/document.xml')]) },
+      { allowedExts: new Set(['.docx']) }
+    );
+    assert.strictEqual(validDocx.safe, true);
+
+    const validXlsx = scanAndValidateUploadedFile(
+      { originalname: 'budget.xlsx', buffer: Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml xl/workbook.xml')]) },
+      { allowedExts: new Set(['.xlsx']) }
+    );
+    assert.strictEqual(validXlsx.safe, true);
+
+    const macroDocx = scanAndValidateUploadedFile(
+      { originalname: 'macro.docx', buffer: Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml word/vbaProject.bin')]) },
+      { allowedExts: new Set(['.docx']) }
+    );
+    assert.strictEqual(macroDocx.safe, false, 'Macro-containing DOCX must be rejected');
+
+    // End-to-end multipart upload, preview, and download via API (using local tmp storage in test env)
+    const form = new FormData();
+    form.append('title', 'FY 2024 Barangay Ordinance');
+    form.append('type', 'Ordinance');
+    form.append('department', 'General Administration');
+    form.append('is_public', 'true');
+    form.append('file', new Blob([activePdf], { type: 'application/pdf' }), 'ordinance.pdf');
+
+    const uploadRes = await fetch(`${baseUrl}/api/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: form
+    });
+    assert.strictEqual(uploadRes.status, 201, 'Document upload must succeed');
+    const uploadedDoc = await uploadRes.json();
+
+    const previewRes = await fetch(`${baseUrl}/api/documents/${uploadedDoc.id}/preview`, {
+      headers: { Authorization: `Bearer ${creatorToken}` }
+    });
+    assert.strictEqual(previewRes.status, 200);
+    const cc = String(previewRes.headers.get('cache-control') || '').toLowerCase();
+    assert(cc.includes('no-store') && cc.includes('private'), `Expected private/no-store Cache-Control, got: ${cc}`);
+    const previewBuf = Buffer.from(await previewRes.arrayBuffer());
+    assert(!previewBuf.toString('latin1').includes('/JavaScript'), 'Stored & previewed PDF must be sanitized');
+
+    const dlRes = await fetch(`${baseUrl}/api/documents/${uploadedDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${creatorToken}` }
+    });
+    assert.strictEqual(dlRes.status, 200);
+    pass('PDF sanitization, Office/image validation, and private document preview/download');
+
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
       console.log(`[${r.status}] ${r.name}`);

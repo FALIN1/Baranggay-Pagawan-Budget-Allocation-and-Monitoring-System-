@@ -1,22 +1,29 @@
-import React, { useState } from 'react';
+import React, { useState, Suspense, lazy } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import CreatorSetup from './pages/CreatorSetup';
-import AcceptInvitation from './pages/AcceptInvitation';
-import Dashboard from './pages/Dashboard';
-import Budget from './pages/Budget';
-import Income from './pages/Income';
-import Expenditures from './pages/Expenditures';
-import Funds from './pages/Funds';
-import Documents from './pages/Documents';
-import Reports from './pages/Reports';
-import Accounts from './pages/Accounts';
-import AuditLog from './pages/AuditLog';
-import ResidentPortal from './pages/ResidentPortal';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
+
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const CreatorSetup = lazy(() => import('./pages/CreatorSetup'));
+const AcceptInvitation = lazy(() => import('./pages/AcceptInvitation'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Budget = lazy(() => import('./pages/Budget'));
+const Income = lazy(() => import('./pages/Income'));
+const Expenditures = lazy(() => import('./pages/Expenditures'));
+const Funds = lazy(() => import('./pages/Funds'));
+const Documents = lazy(() => import('./pages/Documents'));
+const Reports = lazy(() => import('./pages/Reports'));
+const Accounts = lazy(() => import('./pages/Accounts'));
+const AuditLog = lazy(() => import('./pages/AuditLog'));
+const ResidentPortal = lazy(() => import('./pages/ResidentPortal'));
+
+const PageLoader: React.FC = () => (
+  <div className="min-h-[60vh] flex items-center justify-center">
+    <div className="w-9 h-9 border-4 border-brand-primary border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 
 // Protected Route for Citizens
 const CitizenRoute: React.FC = () => {
@@ -123,7 +130,8 @@ export const App: React.FC = () => {
   return (
     <Router>
       <AuthProvider>
-        <Routes>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
           {/* Public Authentication Screens */}
           <Route path="/login" element={<Login />} />
           <Route path="/register" element={<Register />} />
@@ -159,7 +167,8 @@ export const App: React.FC = () => {
 
           {/* Redirect rule */}
           <Route path="*" element={<Navigate to="/login" replace />} />
-        </Routes>
+          </Routes>
+        </Suspense>
       </AuthProvider>
     </Router>
   );

@@ -70,6 +70,8 @@ export const Dashboard: React.FC = () => {
   useEffect(() => {
     const trimmed = sdgYear.trim();
     if (trimmed !== '' && !/^\d{4}$/.test(trimmed)) return;
+    // Charts endpoint already includes sdgBreakdown for the active selectedYear
+    if (trimmed === String(selectedYear)) return;
 
     const fetchSdgCoverage = async () => {
       setSdgLoading(true);
@@ -85,7 +87,7 @@ export const Dashboard: React.FC = () => {
     };
 
     fetchSdgCoverage();
-  }, [sdgYear]);
+  }, [sdgYear, selectedYear]);
 
   const activeSdgYear = /^\d{4}$/.test(sdgYear.trim()) ? sdgYear.trim() : '';
 

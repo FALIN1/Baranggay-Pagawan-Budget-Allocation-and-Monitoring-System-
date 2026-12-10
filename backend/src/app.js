@@ -100,7 +100,9 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Ensure PostgreSQL schema & SDG reference rows are initialized on serverless cold starts
+// and prevent public/shared caching of authenticated or private API responses.
 app.use('/api', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, private');
   try {
     await initDatabase();
     next();

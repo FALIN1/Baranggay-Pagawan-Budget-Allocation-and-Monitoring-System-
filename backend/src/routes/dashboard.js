@@ -45,87 +45,92 @@ router.get('/charts', authenticateToken, async (req, res) => {
   const deptParam = department ? [department] : [];
 
   try {
-    const monthlyData = [];
-    const months = [
-      { name: 'Jan', val: 1 }, { name: 'Feb', val: 2 }, { name: 'Mar', val: 3 },
-      { name: 'Apr', val: 4 }, { name: 'May', val: 5 }, { name: 'Jun', val: 6 },
-      { name: 'Jul', val: 7 }, { name: 'Aug', val: 8 }, { name: 'Sep', val: 9 },
-      { name: 'Oct', val: 10 }, { name: 'Nov', val: 11 }, { name: 'Dec', val: 12 }
-    ];
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const isCreatorViewer = req.user.role === 'creator';
+    const creatorActivityFilter = isCreatorViewer ? '' : " AND COALESCE(u_rec.role, '') != 'creator'";
 
-    for (const m of months) {
-      const incRow = await db.get(
-        `SELECT COALESCE(SUM(amount), 0) AS total
+    const [
+      monthlyIncRows,
+      monthlyExpRows,
+      deptBudgetData,
+      deptExpData,
+      recentIncome,
+      recentExp,
+      sdgBreakdown
+    ] = await Promise.all([
+      db.all(
+        `SELECT EXTRACT(MONTH FROM date)::int AS month_num, COALESCE(SUM(amount), 0) AS total
          FROM income_records
          WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-           AND EXTRACT(MONTH FROM date)::int = $2
            AND COALESCE(is_reversed, FALSE) = FALSE
-           ${deptCond}`,
-        [currentYear, m.val, ...deptParam]
-      );
-      const expRow = await db.get(
-        `SELECT COALESCE(SUM(amount), 0) AS total
+           ${deptCond2}
+         GROUP BY EXTRACT(MONTH FROM date)::int`,
+        [currentYear, ...deptParam]
+      ),
+      db.all(
+        `SELECT EXTRACT(MONTH FROM date)::int AS month_num, COALESCE(SUM(amount), 0) AS total
          FROM expenditure_records
          WHERE status = 'approved'
            AND COALESCE(is_reversed, FALSE) = FALSE
            AND COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
-           AND EXTRACT(MONTH FROM date)::int = $2
-           ${deptCond}`,
-        [currentYear, m.val, ...deptParam]
-      );
-      monthlyData.push({
-        month: m.name,
-        Income: Number(incRow?.total || 0),
-        Expenditure: Number(expRow?.total || 0)
-      });
-    }
+           ${deptCond2}
+         GROUP BY EXTRACT(MONTH FROM date)::int`,
+        [currentYear, ...deptParam]
+      ),
+      db.all(
+        `SELECT department AS name, SUM(allocated_amount) AS value
+         FROM budget_items
+         WHERE aip_year = $1 AND status != 'cancelled' ${deptCond2}
+         GROUP BY department`,
+        [currentYear, ...deptParam]
+      ),
+      db.all(
+        `SELECT department AS category, SUM(amount) AS value
+         FROM expenditure_records
+         WHERE status = 'approved'
+           AND COALESCE(is_reversed, FALSE) = FALSE
+           AND COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
+           ${deptCond2}
+         GROUP BY department
+         ORDER BY value DESC
+         LIMIT 5`,
+        [currentYear, ...deptParam]
+      ),
+      db.all(
+        `SELECT 'income' AS tx_type, i.source AS description, i.amount, i.date, i.department, i.reference_number, i.id, i.created_at
+         FROM income_records i
+         LEFT JOIN users u_rec ON i.recorded_by = u_rec.id
+         WHERE COALESCE(i.fiscal_year, EXTRACT(YEAR FROM i.date)::int) = $1
+           AND COALESCE(i.is_reversed, FALSE) = FALSE
+           ${deptCond2 ? deptCond2.replace('department', 'i.department') : ''}
+           ${creatorActivityFilter}
+         ORDER BY i.date DESC, i.created_at DESC
+         LIMIT 10`,
+        [currentYear, ...deptParam]
+      ),
+      db.all(
+        `SELECT 'expenditure' AS tx_type, e.description, e.amount, e.date, e.department, e.voucher_number AS reference_number, e.id, e.created_at
+         FROM expenditure_records e
+         LEFT JOIN users u_rec ON e.recorded_by = u_rec.id
+         WHERE e.status = 'approved'
+           AND COALESCE(e.is_reversed, FALSE) = FALSE
+           AND COALESCE(e.aip_year, EXTRACT(YEAR FROM e.date)::int) = $1
+           ${deptCond2 ? deptCond2.replace('department', 'e.department') : ''}
+           ${creatorActivityFilter}
+         ORDER BY e.date DESC, e.created_at DESC
+         LIMIT 10`,
+        [currentYear, ...deptParam]
+      ),
+      getSdgDashboardSummary(currentYear)
+    ]);
 
-    const deptBudgetData = await db.all(
-      `SELECT department AS name, SUM(allocated_amount) AS value
-       FROM budget_items
-       WHERE aip_year = $1 AND status != 'cancelled' ${deptCond2}
-       GROUP BY department`,
-      [currentYear, ...deptParam]
-    );
-
-    const deptExpData = await db.all(
-      `SELECT department AS category, SUM(amount) AS value
-       FROM expenditure_records
-       WHERE status = 'approved'
-         AND COALESCE(is_reversed, FALSE) = FALSE
-         AND COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
-         ${deptCond2}
-       GROUP BY department
-       ORDER BY value DESC
-       LIMIT 5`,
-      [currentYear, ...deptParam]
-    );
-
-    const isCreatorViewer = req.user.role === 'creator';
-    const creatorActivityFilter = isCreatorViewer ? '' : " AND COALESCE(u_rec.role, '') != 'creator'";
-
-    const recentIncome = await db.all(
-      `SELECT 'income' AS tx_type, i.source AS description, i.amount, i.date, i.department, i.reference_number, i.id, i.created_at
-       FROM income_records i
-       LEFT JOIN users u_rec ON i.recorded_by = u_rec.id
-       WHERE COALESCE(i.fiscal_year, EXTRACT(YEAR FROM i.date)::int) = $1
-         AND COALESCE(i.is_reversed, FALSE) = FALSE
-         ${deptCond2 ? deptCond2.replace('department', 'i.department') : ''}
-         ${creatorActivityFilter}`,
-      [currentYear, ...deptParam]
-    );
-
-    const recentExp = await db.all(
-      `SELECT 'expenditure' AS tx_type, e.description, e.amount, e.date, e.department, e.voucher_number AS reference_number, e.id, e.created_at
-       FROM expenditure_records e
-       LEFT JOIN users u_rec ON e.recorded_by = u_rec.id
-       WHERE e.status = 'approved'
-         AND COALESCE(e.is_reversed, FALSE) = FALSE
-         AND COALESCE(e.aip_year, EXTRACT(YEAR FROM e.date)::int) = $1
-         ${deptCond2 ? deptCond2.replace('department', 'e.department') : ''}
-         ${creatorActivityFilter}`,
-      [currentYear, ...deptParam]
-    );
+    const incByMonth = new Map(monthlyIncRows.map(r => [Number(r.month_num), Number(r.total || 0)]));
+    const expByMonth = new Map(monthlyExpRows.map(r => [Number(r.month_num), Number(r.total || 0)]));
+    const monthlyData = monthNames.map((name, idx) => ({
+      month: name,
+      Income: incByMonth.get(idx + 1) || 0,
+      Expenditure: expByMonth.get(idx + 1) || 0
+    }));
 
     const combined = [...recentIncome, ...recentExp]
       .sort((a, b) => new Date(b.date) - new Date(a.date) || new Date(b.created_at) - new Date(a.created_at))
@@ -136,7 +141,7 @@ router.get('/charts', authenticateToken, async (req, res) => {
       budgetByDepartment: deptBudgetData,
       expenditureBreakdown: deptExpData,
       recentActivity: combined,
-      sdgBreakdown: await getSdgDashboardSummary(currentYear)
+      sdgBreakdown
     });
   } catch (err) {
     console.error(err);

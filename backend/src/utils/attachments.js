@@ -5,9 +5,19 @@ const { db, logAudit } = require('../db/database');
 const { scanAndValidateUploadedFile } = require('./fileScanner');
 const { uploadPrivateObject, DEFAULT_BUCKET } = require('./storage');
 
-const SUPPORTING_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png']);
-const SUPPORTING_ALLOWED_MIMES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'application/x-pdf']);
-const MAX_SUPPORTING_FILE_BYTES = 20 * 1024 * 1024; // 20MB per supporting file
+const SUPPORTING_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.doc', '.docx', '.xls', '.xlsx']);
+const SUPPORTING_ALLOWED_MIMES = new Set([
+  'application/pdf',
+  'application/x-pdf',
+  'image/jpeg',
+  'image/png',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+]);
+const MAX_SUPPORTING_FILE_MB = Math.max(1, Number(process.env.MAX_UPLOAD_FILE_MB || 20));
+const MAX_SUPPORTING_FILE_BYTES = MAX_SUPPORTING_FILE_MB * 1024 * 1024;
 
 const supportingUpload = multer({
   storage: multer.memoryStorage(),
@@ -16,10 +26,10 @@ const supportingUpload = multer({
     const ext = path.extname(file.originalname || '').toLowerCase();
     const mime = String(file.mimetype || '').toLowerCase();
     if (!SUPPORTING_ALLOWED_EXTS.has(ext)) {
-      return cb(new Error('Invalid supporting document type. Only PDF, JPG, JPEG, and PNG files are allowed.'));
+      return cb(new Error('Invalid supporting document type. Allowed formats: PDF, JPG, JPEG, PNG, DOC, DOCX, XLS, and XLSX.'));
     }
     if (mime && mime !== 'application/octet-stream' && !SUPPORTING_ALLOWED_MIMES.has(mime)) {
-      return cb(new Error('Invalid file MIME type. Only PDF, JPG, JPEG, and PNG are allowed.'));
+      return cb(new Error('Invalid file MIME type for the selected document extension.'));
     }
     cb(null, true);
   }
@@ -31,6 +41,10 @@ function inferMimeType(filePath, providedMime) {
   if (ext === '.pdf') return 'application/pdf';
   if (ext === '.png') return 'image/png';
   if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.doc') return 'application/msword';
+  if (ext === '.docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (ext === '.xls') return 'application/vnd.ms-excel';
+  if (ext === '.xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
   return 'application/octet-stream';
 }
 
@@ -56,6 +70,10 @@ async function scanFilesOrReject(files, { allowedExts = SUPPORTING_ALLOWED_EXTS,
         ip
       );
       return { ok: false, reason: scan.reason };
+    }
+    if (scan.buffer) {
+      file.buffer = scan.buffer;
+      file.size = scan.buffer.length;
     }
   }
   return { ok: true };

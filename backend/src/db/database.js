@@ -444,6 +444,14 @@ async function runSchemaInitialization() {
       applied_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- Performance indexes for high-frequency queries
+    CREATE INDEX IF NOT EXISTS idx_budget_items_year_status ON budget_items(aip_year, status);
+    CREATE INDEX IF NOT EXISTS idx_income_records_year_date ON income_records(fiscal_year, date);
+    CREATE INDEX IF NOT EXISTS idx_expenditure_records_year_status ON expenditure_records(aip_year, status);
+    CREATE INDEX IF NOT EXISTS idx_expenditure_records_budget_id ON expenditure_records(budget_item_id);
+    CREATE INDEX IF NOT EXISTS idx_documents_links_archived ON documents(budget_item_id, income_record_id, expenditure_record_id, is_archived);
+    CREATE INDEX IF NOT EXISTS idx_audit_log_created_at ON audit_log(created_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_project_sdgs_budget ON project_sdgs(budget_item_id);
     CREATE INDEX IF NOT EXISTS idx_project_sdgs_sdg ON project_sdgs(sdg_id);
     CREATE INDEX IF NOT EXISTS idx_docs_budget_item ON documents(budget_item_id);

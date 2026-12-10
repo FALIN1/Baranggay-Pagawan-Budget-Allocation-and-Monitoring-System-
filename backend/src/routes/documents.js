@@ -27,15 +27,16 @@ const {
 const DOC_LIBRARY_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv']);
 const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
 
+const MAX_LIBRARY_FILE_BYTES = Math.max(1, Number(process.env.MAX_LIBRARY_FILE_MB || 50)) * 1024 * 1024;
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: MAX_LIBRARY_FILE_BYTES },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
     if (!DISALLOWED_EXTS.has(ext) && DOC_LIBRARY_ALLOWED_EXTS.has(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Disallowed file type. Only PDF, Office documents, images, TXT, and CSV are permitted.'));
+      cb(new Error('Disallowed file type. Only PDF, Office documents (DOC/DOCX/XLS/XLSX/PPT/PPTX), images, TXT, and CSV are permitted.'));
     }
   }
 });
@@ -329,8 +330,10 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     const inferredMime = inferMimeType(cleanOrig, req.file.mimetype);
     const objectKey = generatePrivateObjectKey('library', cleanOrig);
 
+    const finalBuffer = scan.buffer || req.file.buffer;
+
     await uploadPrivateObject({
-      buffer: req.file.buffer,
+      buffer: finalBuffer,
       objectPath: objectKey,
       contentType: inferredMime,
       bucket: DEFAULT_BUCKET
@@ -349,7 +352,7 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
         type,
         objectKey,
         DEFAULT_BUCKET,
-        req.file.size || req.file.buffer.length,
+        finalBuffer.length,
         isPublicVal,
         visibilityVal,
         department,
