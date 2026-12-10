@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const path = require('path');
 const bcrypt = require('bcryptjs');
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
@@ -243,7 +244,12 @@ router.get('/:id/valid-id', authenticateToken, roleCheck(STAFF_ROLES), async (re
     const buf = await downloadPrivateObjectBuffer(user.valid_id_path, DEFAULT_BUCKET);
     await logAudit(req.user.id, 'VALID_ID_VIEW', 'users', targetId, `Viewed resident Valid ID for ${user.username}`, req.ip);
 
+    const ext = path.extname(user.valid_id_path || '').toLowerCase() || '.bin';
+    const safeName = `${String(user.username || 'resident').replace(/[^\w.-]+/g, '_')}-valid-id${ext}`;
+    const encoded = encodeURIComponent(safeName).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     res.setHeader('Content-Type', inferMimeType(user.valid_id_path));
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('Content-Disposition', `inline; filename="${safeName}"; filename*=UTF-8''${encoded}`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.send(buf);

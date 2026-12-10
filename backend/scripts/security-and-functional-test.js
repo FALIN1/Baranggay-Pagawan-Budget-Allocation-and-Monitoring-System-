@@ -652,6 +652,76 @@ async function runTests() {
 
     pass('PDF sanitization, Office/image validation, UTF-8 Content-Disposition download, and dashboard speed');
 
+    // 11. System-wide file formats, SVG XSS sanitization, storage normalization & 404 handling
+    const storageUtils = require('../src/utils/storage');
+    assert.strictEqual(storageUtils.DEFAULT_BUCKET, 'barangay-documents');
+    assert.strictEqual(storageUtils.normalizeObjectKey('/uploads/library/sample.pdf'), 'library/sample.pdf');
+    assert.strictEqual(storageUtils.normalizeObjectKey('backend/uploads/docs/sample.pdf'), 'docs/sample.pdf');
+    assert.strictEqual(await storageUtils.objectExists('library/definitely-missing-file-404.pdf'), false);
+
+    const newFormatFixtures = [
+      ['sample.rtf', Buffer.from('{\\rtf1\\ansi Barangay Pagawan RTF}', 'utf8')],
+      ['sample.odt', Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('mimetypeapplication/vnd.oasis.opendocument.text content.xml')])],
+      ['sample.ods', Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('mimetypeapplication/vnd.oasis.opendocument.spreadsheet content.xml')])],
+      ['sample.odp', Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('mimetypeapplication/vnd.oasis.opendocument.presentation content.xml')])],
+      ['sample.webp', Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WEBP'), Buffer.from('VP8 ')])],
+      ['sample.zip', Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('notes.txt')])],
+      ['sample.rar', Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00])],
+      ['sample.7z', Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04])],
+      ['sample.json', Buffer.from(JSON.stringify({ barangay: 'Pagawan', year: 2025 }), 'utf8')],
+      ['sample.xml', Buffer.from('<?xml version="1.0"?><aip><year>2025</year></aip>', 'utf8')]
+    ];
+    for (const [fname, buf] of newFormatFixtures) {
+      const scanRes = scanAndValidateUploadedFile({ originalname: fname, buffer: buf });
+      assert.strictEqual(scanRes.safe, true, `Expected ${fname} to pass validation, got: ${scanRes.reason}`);
+    }
+
+    // Reject malicious executable inside ZIP and XXE inside XML
+    const badZip = scanAndValidateUploadedFile({
+      originalname: 'evil.zip',
+      buffer: Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('payload.exe')])
+    });
+    assert.strictEqual(badZip.safe, false, 'ZIP containing .exe must be rejected');
+
+    const badXml = scanAndValidateUploadedFile({
+      originalname: 'xxe.xml',
+      buffer: Buffer.from('<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><a/>', 'utf8')
+    });
+    assert.strictEqual(badXml.safe, false, 'XML with <!ENTITY must be rejected');
+
+    // Upload SVG with XSS payload -> verify sanitized on download
+    const svgForm = new FormData();
+    svgForm.append('title', 'Barangay Seal Sanitized SVG Ñ');
+    svgForm.append('type', 'Resolution');
+    svgForm.append('department', 'Executive');
+    svgForm.append('is_public', 'true');
+    svgForm.append(
+      'file',
+      new Blob(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle cx="10" cy="10" r="5" onload="alert(2)"/></svg>'], { type: 'image/svg+xml' }),
+      'barangay-seal.svg'
+    );
+    const svgUploadRes = await fetch(`${baseUrl}/api/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: svgForm
+    });
+    assert.strictEqual(svgUploadRes.status, 201, 'Sanitized SVG upload must succeed');
+    const svgDoc = await svgUploadRes.json();
+    const svgDlRes = await fetch(`${baseUrl}/api/documents/${svgDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${residentToken}` }
+    });
+    assert.strictEqual(svgDlRes.status, 200);
+    assert(svgDlRes.headers.get('content-disposition').includes("filename*=UTF-8''"), 'Download must include RFC 5987 UTF-8 filename');
+    assert(Number(svgDlRes.headers.get('content-length')) > 0, 'Download must include Content-Length');
+    const svgBody = await svgDlRes.text();
+    assert(!svgBody.includes('<script') && !svgBody.includes('onload='), 'SVG download must have scripts and event handlers stripped');
+
+    const missingDocRes = await fetch(`${baseUrl}/api/documents/999999/download`, {
+      headers: { Authorization: `Bearer ${creatorToken}` }
+    });
+    assert.strictEqual(missingDocRes.status, 404);
+    pass('All 22 file formats, SVG XSS sanitization, storage key normalization, and 404 handling');
+
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
       console.log(`[${r.status}] ${r.name}`);

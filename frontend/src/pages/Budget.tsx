@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
+import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
 import {
   parseOfficialAIPFile,
@@ -644,18 +645,9 @@ export const Budget: React.FC = () => {
 
   const handleDownloadProjectDoc = async (docId: number, title: string, filePath: string) => {
     try {
-      const response = await api.get(`/documents/${docId}/download`, { responseType: 'blob' });
-      const ext = filePath.split('.').pop();
-      const blob = new Blob([response.data]);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.setAttribute('download', `${title}.${ext}`);
-      document.body.appendChild(link);
-      link.click();
-      link.parentNode?.removeChild(link);
-    } catch {
-      setDocModalError('Failed to download file.');
+      await downloadAuthenticatedDocument({ docId, title, filePath });
+    } catch (err: any) {
+      setDocModalError(err?.message || 'Failed to download file.');
     }
   };
 

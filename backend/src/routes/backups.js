@@ -40,8 +40,12 @@ router.post('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), a
 router.get('/:filename/download', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
   try {
     const buf = await downloadBackupBuffer(req.params.filename);
+    const safeFilename = String(req.params.filename || 'backup.json').replace(/[\r\n"]/g, '_');
+    const encoded = encodeURIComponent(safeFilename).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${req.params.filename}"`);
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"; filename*=UTF-8''${encoded}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(buf);
   } catch (err) {

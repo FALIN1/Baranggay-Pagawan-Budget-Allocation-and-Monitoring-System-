@@ -24,7 +24,7 @@ const {
   DEFAULT_BUCKET
 } = require('../utils/storage');
 
-const DOC_LIBRARY_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.csv']);
+const DOC_LIBRARY_ALLOWED_EXTS = SUPPORTING_ALLOWED_EXTS;
 const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
 
 const MAX_LIBRARY_FILE_BYTES = Math.max(1, Number(process.env.MAX_LIBRARY_FILE_MB || 50)) * 1024 * 1024;
@@ -36,7 +36,7 @@ const upload = multer({
     if (!DISALLOWED_EXTS.has(ext) && DOC_LIBRARY_ALLOWED_EXTS.has(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Disallowed file type. Only PDF, Office documents (DOC/DOCX/XLS/XLSX/PPT/PPTX), images, TXT, and CSV are permitted.'));
+      cb(new Error('Disallowed file type. Supported formats: PDF, Office/OpenDocument, TXT, RTF, CSV, images (JPG/PNG/GIF/WEBP/SVG), ZIP/RAR/7Z, JSON, and XML.'));
     }
   }
 });

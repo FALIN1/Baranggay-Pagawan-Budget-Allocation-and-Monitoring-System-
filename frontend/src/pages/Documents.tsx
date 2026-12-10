@@ -441,7 +441,7 @@ export const Documents: React.FC = () => {
                 <input 
                   type="file" 
                   className="hidden" 
-                  accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.rtf,.odt,.ods,.odp,.ppt,.pptx,.png,.jpg,.jpeg,.webp,.zip,.rar"
+                  accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.rtf,.odt,.ods,.odp,.ppt,.pptx,.png,.jpg,.jpeg,.gif,.webp,.svg,.zip,.rar,.7z,.json,.xml"
                   onChange={handleFileChange}
                 />
               </label>

@@ -4,8 +4,14 @@ const path = require('path');
 const os = require('os');
 const { isProductionEnv, assertSafeObjectKey } = require('../config/security');
 
-const DEFAULT_BUCKET = (process.env.SUPABASE_STORAGE_BUCKET || 'barangay-private-docs').trim();
+const DEFAULT_BUCKET = (process.env.SUPABASE_STORAGE_BUCKET || 'barangay-documents').trim();
+const LEGACY_FALLBACK_BUCKETS = ['barangay-documents', 'barangay-private-docs'];
 const DEV_FALLBACK_DIR = path.join(os.tmpdir(), 'barangay-pagawan-dev-storage');
+const LEGACY_LOCAL_UPLOAD_DIRS = [
+  path.resolve(__dirname, '..', '..', 'uploads'),
+  path.resolve(process.cwd(), 'uploads'),
+  path.resolve(process.cwd(), 'backend', 'uploads'),
+];
 
 let supabaseClient = null;
 
@@ -64,29 +70,99 @@ async function uploadPrivateObject({ buffer, objectPath, contentType = 'applicat
   return { bucket: targetBucket, objectPath: safeKey };
 }
 
-async function downloadPrivateObjectBuffer(objectPath, bucket = null) {
+function normalizeObjectKey(rawPath) {
+  let key = String(rawPath || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  key = key.replace(/^(?:backend\/)?uploads\/+/i, '');
+  return assertSafeObjectKey(key);
+}
+
+function getCandidateKeysAndBuckets(objectPath, bucket = null) {
   const safeKey = assertSafeObjectKey(objectPath);
+  const normalizedKey = normalizeObjectKey(objectPath);
   const targetBucket = getBucketName(bucket);
+
+  const keys = Array.from(new Set([
+    safeKey,
+    normalizedKey,
+    safeKey.replace(/^\/+/, ''),
+  ].filter(Boolean)));
+
+  const buckets = Array.from(new Set([
+    targetBucket,
+    DEFAULT_BUCKET,
+    ...LEGACY_FALLBACK_BUCKETS,
+  ].filter(Boolean)));
+
+  return { safeKey, keys, buckets, targetBucket };
+}
+
+async function objectExists(objectPath, bucket = null) {
+  const { keys, buckets } = getCandidateKeysAndBuckets(objectPath, bucket);
   const client = getSupabaseClient();
 
   if (!client) {
-    const targetFile = path.resolve(DEV_FALLBACK_DIR, safeKey);
-    if (!fs.existsSync(targetFile)) {
-      const err = new Error('Stored file not found.');
-      err.statusCode = 404;
-      throw err;
+    for (const key of keys) {
+      if (fs.existsSync(path.resolve(DEV_FALLBACK_DIR, key))) return true;
+      for (const legacyDir of LEGACY_LOCAL_UPLOAD_DIRS) {
+        if (fs.existsSync(path.resolve(legacyDir, key))) return true;
+      }
     }
-    return fs.readFileSync(targetFile);
+    return false;
   }
 
-  const { data, error } = await client.storage.from(targetBucket).download(safeKey);
-  if (error || !data) {
-    const err = new Error(error ? `Failed to retrieve private file: ${error.message}` : 'File not found in storage.');
+  for (const b of buckets) {
+    for (const key of keys) {
+      const folder = path.posix.dirname(key) === '.' ? '' : path.posix.dirname(key);
+      const name = path.posix.basename(key);
+      const { data, error } = await client.storage.from(b).list(folder, { search: name, limit: 25 });
+      if (!error && Array.isArray(data) && data.some((item) => item && item.name === name)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function downloadPrivateObjectBuffer(objectPath, bucket = null) {
+  const { safeKey, keys, buckets, targetBucket } = getCandidateKeysAndBuckets(objectPath, bucket);
+  const client = getSupabaseClient();
+
+  if (!client) {
+    for (const key of keys) {
+      const targetFile = path.resolve(DEV_FALLBACK_DIR, key);
+      if (fs.existsSync(targetFile)) {
+        return fs.readFileSync(targetFile);
+      }
+      for (const legacyDir of LEGACY_LOCAL_UPLOAD_DIRS) {
+        const legacyFile = path.resolve(legacyDir, key);
+        if (fs.existsSync(legacyFile)) {
+          return fs.readFileSync(legacyFile);
+        }
+      }
+    }
+    const err = new Error(`Stored file not found (${safeKey}).`);
     err.statusCode = 404;
     throw err;
   }
-  const arrayBuffer = await data.arrayBuffer();
-  return Buffer.from(arrayBuffer);
+
+  let lastError = null;
+  for (const b of buckets) {
+    for (const key of keys) {
+      const { data, error } = await client.storage.from(b).download(key);
+      if (!error && data) {
+        const arrayBuffer = await data.arrayBuffer();
+        return Buffer.from(arrayBuffer);
+      }
+      if (error) lastError = error;
+    }
+  }
+
+  const detail = lastError ? lastError.message : 'Object not found';
+  const err = new Error(
+    `Failed to retrieve private file "${safeKey}" from storage bucket "${targetBucket}": ${detail}. If this record was uploaded before persistent Supabase Storage was enabled, please re-upload the file.`
+  );
+  err.statusCode = 404;
+  throw err;
 }
 
 async function createSignedDownloadUrl(objectPath, expiresInSeconds = 120, bucket = null) {
@@ -126,6 +202,8 @@ async function deletePrivateObject(objectPath, bucket = null) {
 module.exports = {
   DEFAULT_BUCKET,
   isSupabaseStorageConfigured,
+  normalizeObjectKey,
+  objectExists,
   uploadPrivateObject,
   downloadPrivateObjectBuffer,
   createSignedDownloadUrl,

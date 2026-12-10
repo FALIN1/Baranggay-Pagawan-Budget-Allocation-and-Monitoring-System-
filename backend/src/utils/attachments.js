@@ -5,16 +5,43 @@ const { db, logAudit } = require('../db/database');
 const { scanAndValidateUploadedFile } = require('./fileScanner');
 const { uploadPrivateObject, DEFAULT_BUCKET } = require('./storage');
 
-const SUPPORTING_ALLOWED_EXTS = new Set(['.pdf', '.jpg', '.jpeg', '.png', '.doc', '.docx', '.xls', '.xlsx']);
+const SUPPORTING_ALLOWED_EXTS = new Set([
+  '.pdf', '.doc', '.docx', '.txt', '.rtf', '.odt',
+  '.xls', '.xlsx', '.csv', '.ods',
+  '.ppt', '.pptx', '.odp',
+  '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg',
+  '.zip', '.rar', '.7z', '.json', '.xml'
+]);
 const SUPPORTING_ALLOWED_MIMES = new Set([
   'application/pdf',
   'application/x-pdf',
-  'image/jpeg',
-  'image/png',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+  'application/rtf',
+  'text/rtf',
+  'application/vnd.oasis.opendocument.text',
   'application/vnd.ms-excel',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'application/csv',
+  'application/vnd.oasis.opendocument.spreadsheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'application/vnd.oasis.opendocument.presentation',
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/svg+xml',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/vnd.rar',
+  'application/x-rar-compressed',
+  'application/x-7z-compressed',
+  'application/json',
+  'application/xml',
+  'text/xml'
 ]);
 const MAX_SUPPORTING_FILE_MB = Math.max(1, Number(process.env.MAX_UPLOAD_FILE_MB || 20));
 const MAX_SUPPORTING_FILE_BYTES = MAX_SUPPORTING_FILE_MB * 1024 * 1024;
@@ -26,7 +53,7 @@ const supportingUpload = multer({
     const ext = path.extname(file.originalname || '').toLowerCase();
     const mime = String(file.mimetype || '').toLowerCase();
     if (!SUPPORTING_ALLOWED_EXTS.has(ext)) {
-      return cb(new Error('Invalid supporting document type. Allowed formats: PDF, JPG, JPEG, PNG, DOC, DOCX, XLS, and XLSX.'));
+      return cb(new Error('Invalid supporting document type. Allowed formats: PDF, Office/OpenDocument, TXT, RTF, CSV, images (JPG/PNG/GIF/WEBP/SVG), ZIP/RAR/7Z, JSON, and XML.'));
     }
     if (mime && mime !== 'application/octet-stream' && !SUPPORTING_ALLOWED_MIMES.has(mime)) {
       return cb(new Error('Invalid file MIME type for the selected document extension.'));
@@ -35,17 +62,44 @@ const supportingUpload = multer({
   }
 });
 
+const MIME_BY_EXT = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.txt': 'text/plain; charset=utf-8',
+  '.rtf': 'application/rtf',
+  '.odt': 'application/vnd.oasis.opendocument.text',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.csv': 'text/csv; charset=utf-8',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.odp': 'application/vnd.oasis.opendocument.presentation',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.zip': 'application/zip',
+  '.rar': 'application/vnd.rar',
+  '.7z': 'application/x-7z-compressed',
+  '.json': 'application/json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8'
+};
+
 function inferMimeType(filePath, providedMime) {
   if (providedMime && providedMime !== 'application/octet-stream') return providedMime;
   const ext = path.extname(filePath || '').toLowerCase();
-  if (ext === '.pdf') return 'application/pdf';
-  if (ext === '.png') return 'image/png';
-  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
-  if (ext === '.doc') return 'application/msword';
-  if (ext === '.docx') return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-  if (ext === '.xls') return 'application/vnd.ms-excel';
-  if (ext === '.xlsx') return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  return 'application/octet-stream';
+  return MIME_BY_EXT[ext] || 'application/octet-stream';
+}
+
+function setContentDispositionHeader(res, disposition, filename) {
+  const safeName = String(filename || 'download').replace(/[\r\n"]/g, '_').trim() || 'download';
+  const asciiFallback = safeName.replace(/[^\x20-\x7e]/g, '_') || 'download';
+  const encoded = encodeURIComponent(safeName).replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  res.setHeader('Content-Disposition', `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`);
 }
 
 function generatePrivateObjectKey(prefix, originalname) {

@@ -4,7 +4,7 @@ const fs = require('fs');
 const DISALLOWED_EXTS = new Set([
   '.exe', '.dll', '.bat', '.cmd', '.sh', '.bash', '.zsh', '.msi', '.vbs', '.vbe',
   '.js', '.mjs', '.cjs', '.jse', '.wsf', '.wsh', '.ps1', '.psm1', '.com', '.scr',
-  '.pif', '.jar', '.hta', '.html', '.htm', '.svg', '.php', '.phtml', '.asp', '.aspx', '.jsp',
+  '.pif', '.jar', '.hta', '.html', '.htm', '.php', '.phtml', '.asp', '.aspx', '.jsp',
   '.docm', '.xlsm', '.pptm'
 ]);
 
@@ -98,9 +98,103 @@ function verifyMagicBytes(ext, headerBuf, fullBuf) {
     return inspectOoxmlZipEntries(fullBuf, ext);
   }
 
+  if (ext === '.odt' || ext === '.ods' || ext === '.odp') {
+    if (!startsWithBytes(headerBuf, [0x50, 0x4b, 0x03, 0x04])) {
+      return { valid: false, reason: `File extension ${ext} does not match OpenDocument ZIP signature.` };
+    }
+    const sample = fullBuf.toString('latin1');
+    if (!sample.includes('opendocument') && !sample.includes('content.xml')) {
+      return { valid: false, reason: `File ${ext} does not contain valid OpenDocument structure.` };
+    }
+    if (/vbaProject\.bin|\.(exe|dll|bat|cmd|ps1|vbs|vbe|js|jse|wsf|scr|hta|msi)\b/i.test(sample)) {
+      return { valid: false, reason: `OpenDocument ${ext} contains prohibited macro or executable content.` };
+    }
+    return { valid: true };
+  }
+
   if (ext === '.doc' || ext === '.xls' || ext === '.ppt') {
     if (!startsWithBytes(headerBuf, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
       return { valid: false, reason: `File extension ${ext} does not match legacy Office binary signature.` };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.rtf') {
+    if (fullBuf && fullBuf.includes(0x00)) {
+      return { valid: false, reason: 'Binary null bytes detected inside RTF upload.' };
+    }
+    if (!startsWithBytes(headerBuf, [0x7b, 0x5c, 0x72, 0x74, 0x66])) {
+      return { valid: false, reason: 'File extension is .rtf but header does not match {\\rtf.' };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.webp') {
+    if (
+      !startsWithBytes(headerBuf, [0x52, 0x49, 0x46, 0x46]) ||
+      headerBuf.length < 12 ||
+      headerBuf.slice(8, 12).toString('ascii') !== 'WEBP'
+    ) {
+      return { valid: false, reason: 'File extension is .webp but header does not match RIFF/WEBP signature.' };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.svg') {
+    if (fullBuf && fullBuf.includes(0x00)) {
+      return { valid: false, reason: 'Binary content detected inside SVG upload.' };
+    }
+    const textSample = fullBuf.slice(0, Math.min(fullBuf.length, 65536)).toString('utf8').replace(/^\uFEFF/, '').trim();
+    if (!/<svg[\s>]/i.test(textSample)) {
+      return { valid: false, reason: 'File extension is .svg but valid <svg> root element was not found.' };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.zip') {
+    if (!startsWithBytes(headerBuf, [0x50, 0x4b, 0x03, 0x04]) && !startsWithBytes(headerBuf, [0x50, 0x4b, 0x05, 0x06])) {
+      return { valid: false, reason: 'File extension is .zip but file signature does not match ZIP archive.' };
+    }
+    const sample = fullBuf.toString('latin1');
+    if (/\.(exe|dll|bat|cmd|ps1|vbs|vbe|js|jse|wsf|scr|hta|msi|com|pif)\b/i.test(sample)) {
+      return { valid: false, reason: 'ZIP archive contains prohibited executable or script entries.' };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.rar') {
+    if (!startsWithBytes(headerBuf, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07])) {
+      return { valid: false, reason: 'File extension is .rar but file signature does not match RAR archive.' };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.7z') {
+    if (!startsWithBytes(headerBuf, [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) {
+      return { valid: false, reason: 'File extension is .7z but file signature does not match 7-Zip archive.' };
+    }
+    return { valid: true };
+  }
+
+  if (ext === '.json') {
+    if (fullBuf && fullBuf.includes(0x00)) {
+      return { valid: false, reason: 'Binary content detected inside JSON upload.' };
+    }
+    try {
+      JSON.parse(fullBuf.toString('utf8').replace(/^\uFEFF/, ''));
+      return { valid: true };
+    } catch {
+      return { valid: false, reason: 'Malformed JSON file.' };
+    }
+  }
+
+  if (ext === '.xml') {
+    if (fullBuf && fullBuf.includes(0x00)) {
+      return { valid: false, reason: 'Binary content detected inside XML upload.' };
+    }
+    const xmlText = fullBuf.slice(0, Math.min(fullBuf.length, 65536)).toString('utf8').replace(/^\uFEFF/, '').trim();
+    if (!xmlText.startsWith('<') || !xmlText.includes('>')) {
+      return { valid: false, reason: 'Malformed XML file structure.' };
     }
     return { valid: true };
   }
@@ -166,10 +260,40 @@ function sanitizePdfBuffer(buf) {
   };
 }
 
+function sanitizeSvgBuffer(buf) {
+  const original = buf.toString('utf8');
+  let sanitized = original;
+  const sanitizedActions = [];
+
+  const stripRules = [
+    { label: 'script', regex: /<script\b[^>]*>[\s\S]*?<\/script>/gi, replace: '' },
+    { label: 'foreignObject', regex: /<foreignObject\b[^>]*>[\s\S]*?<\/foreignObject>/gi, replace: '' },
+    { label: 'iframe/object/embed', regex: /<(?:iframe|object|embed)\b[^>]*?(?:\/>|>[\s\S]*?<\/(?:iframe|object|embed)>)/gi, replace: '' },
+    { label: 'eventHandler', regex: /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, replace: '' },
+    { label: 'javascriptURI', regex: /(?:href|xlink:href|src)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html)[^']*')/gi, replace: 'href="#"' }
+  ];
+
+  for (const rule of stripRules) {
+    if (rule.regex.test(sanitized)) {
+      sanitized = sanitized.replace(rule.regex, rule.replace);
+      sanitizedActions.push(rule.label);
+    }
+  }
+
+  if (sanitizedActions.length === 0) {
+    return { buffer: buf, sanitized: false, sanitizedActions: [] };
+  }
+  return {
+    buffer: Buffer.from(sanitized, 'utf8'),
+    sanitized: true,
+    sanitizedActions
+  };
+}
+
 function scanSuspiciousContent(ext, buf) {
   if (!buf || buf.length === 0) return { clean: true, buffer: buf, sanitized: false, sanitizedActions: [] };
 
-  if (ext === '.txt' || ext === '.csv') {
+  if (ext === '.txt' || ext === '.csv' || ext === '.json') {
     const textSample = buf.slice(0, Math.min(buf.length, 2 * 1024 * 1024)).toString('utf8');
     if (/<script[\s>]|<\?php|javascript:|onerror\s*=|onload\s*=/i.test(textSample)) {
       return { clean: false, reason: 'Active script or server-side code pattern detected inside text upload.' };
@@ -177,13 +301,25 @@ function scanSuspiciousContent(ext, buf) {
     return { clean: true, buffer: buf, sanitized: false, sanitizedActions: [] };
   }
 
+  if (ext === '.xml') {
+    const textSample = buf.slice(0, Math.min(buf.length, 2 * 1024 * 1024)).toString('utf8');
+    if (/<!ENTITY\b|<script[\s>]|<\?php/i.test(textSample)) {
+      return { clean: false, reason: 'Prohibited XML entity declaration or script tag detected.' };
+    }
+    return { clean: true, buffer: buf, sanitized: false, sanitizedActions: [] };
+  }
+
+  if (ext === '.svg') {
+    const { buffer: cleanBuf, sanitized, sanitizedActions } = sanitizeSvgBuffer(buf);
+    return { clean: true, buffer: cleanBuf, sanitized, sanitizedActions };
+  }
+
   if (ext === '.pdf') {
     const { buffer: cleanBuf, sanitized, sanitizedActions } = sanitizePdfBuffer(buf);
     return { clean: true, buffer: cleanBuf, sanitized, sanitizedActions };
   }
 
-  // Binary images (.jpg, .jpeg, .png, .gif) and Office files (.doc, .docx, .xls, .xlsx)
-  // already passed strict magic-byte and ZIP/OLE structure validation above.
+  // Binary images, archives, and Office/OpenDocument files already passed strict magic-byte and container validation.
   return { clean: true, buffer: buf, sanitized: false, sanitizedActions: [] };
 }
 
