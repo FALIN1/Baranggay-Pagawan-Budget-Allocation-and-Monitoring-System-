@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
 const { scanAndValidateUploadedFile } = require('./fileScanner');
 const { uploadPrivateObject, DEFAULT_BUCKET } = require('./storage');
-const { detectSensitiveData } = require('./redaction');
+const { detectSensitiveData, generateRedactedCopy } = require('./redaction');
 
 const SUPPORTING_ALLOWED_EXTS = new Set([
   '.pdf', '.doc', '.docx', '.txt', '.rtf', '.odt',
@@ -134,6 +134,65 @@ async function scanFilesOrReject(files, { allowedExts = SUPPORTING_ALLOWED_EXTS,
   return { ok: true };
 }
 
+async function processAndStoreRedactedDocument({
+  buffer,
+  originalFilename,
+  mimeType,
+  folderPrefix = 'library',
+  title = 'Document',
+  bucket = DEFAULT_BUCKET
+}) {
+  const cleanOrig = path.basename(originalFilename || 'document');
+  const originalKey = generatePrivateObjectKey('private-originals', cleanOrig);
+
+  await uploadPrivateObject({
+    buffer,
+    objectPath: originalKey,
+    contentType: mimeType,
+    bucket
+  });
+
+  try {
+    const scanResult = await detectSensitiveData(buffer, cleanOrig);
+    const baseName = path.basename(cleanOrig, path.extname(cleanOrig)) || 'document';
+    const redacted = await generateRedactedCopy({
+      buffer,
+      filePath: cleanOrig,
+      boxes: scanResult.boxes,
+      title
+    });
+    const redactedKey = generatePrivateObjectKey(folderPrefix, `${baseName}${redacted.ext}`);
+
+    await uploadPrivateObject({
+      buffer: redacted.buffer,
+      objectPath: redactedKey,
+      contentType: redacted.mimeType,
+      bucket
+    });
+
+    return {
+      redactionStatus: 'completed',
+      redactionBoxes: scanResult.boxes || [],
+      originalFilePath: originalKey,
+      filePath: redactedKey,
+      redactedFilePath: redactedKey,
+      mimeType: redacted.mimeType,
+      fileSize: redacted.buffer.length
+    };
+  } catch (err) {
+    console.error('Immediate redaction failed for upload:', err.message);
+    return {
+      redactionStatus: 'failed',
+      redactionBoxes: [],
+      originalFilePath: originalKey,
+      filePath: originalKey,
+      redactedFilePath: null,
+      mimeType,
+      fileSize: buffer.length
+    };
+  }
+}
+
 async function saveTransactionAttachments(files, {
   userId,
   department = 'General Administration',
@@ -151,21 +210,18 @@ async function saveTransactionAttachments(files, {
   for (const file of files) {
     const cleanOrig = path.basename(file.originalname || 'attachment');
     const mime = inferMimeType(cleanOrig, file.mimetype);
-    const objectKey = generatePrivateObjectKey('attachments', cleanOrig);
-
-    await uploadPrivateObject({
-      buffer: file.buffer,
-      objectPath: objectKey,
-      contentType: mime,
-      bucket: DEFAULT_BUCKET
-    });
-
     const title = requirementLabel
       ? `${attachmentCategory || cleanOrig}`
       : cleanOrig;
 
-    const scanResult = await detectSensitiveData(file.buffer, cleanOrig);
-    const redactionStatus = scanResult.boxes.length > 0 ? 'pending_review' : 'not_required';
+    const stored = await processAndStoreRedactedDocument({
+      buffer: file.buffer,
+      originalFilename: cleanOrig,
+      mimeType: mime,
+      folderPrefix: 'attachments',
+      title,
+      bucket: DEFAULT_BUCKET
+    });
 
     const info = await executor.run(
       `INSERT INTO documents (
@@ -173,17 +229,18 @@ async function saveTransactionAttachments(files, {
         department, budget_item_id, requirement_label,
         income_record_id, expenditure_record_id, revision_id,
         attachment_category, original_filename, mime_type,
-        redaction_status, redaction_boxes,
+        redaction_status, redaction_boxes, original_file_path,
+        redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
         is_archived, uploaded_by
       )
-      VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, FALSE, $17)
+      VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, CURRENT_TIMESTAMP, $21, FALSE, $22)
       RETURNING *`,
       [
         title,
         type,
-        objectKey,
+        stored.filePath,
         DEFAULT_BUCKET,
-        file.size || file.buffer?.length || 0,
+        stored.fileSize,
         department,
         budgetItemId,
         requirementLabel,
@@ -192,9 +249,14 @@ async function saveTransactionAttachments(files, {
         revisionId,
         attachmentCategory || 'Supporting Document',
         cleanOrig,
-        mime,
-        redactionStatus,
-        JSON.stringify(scanResult.boxes || []),
+        stored.mimeType,
+        stored.redactionStatus,
+        JSON.stringify(stored.redactionBoxes || []),
+        stored.originalFilePath,
+        stored.redactedFilePath,
+        stored.redactedFilePath ? stored.mimeType : null,
+        stored.redactedFilePath ? stored.fileSize : null,
+        userId,
         userId
       ]
     );
@@ -237,6 +299,7 @@ module.exports = {
   inferMimeType,
   generatePrivateObjectKey,
   scanFilesOrReject,
+  processAndStoreRedactedDocument,
   saveTransactionAttachments,
   loadAttachmentsMap
 };

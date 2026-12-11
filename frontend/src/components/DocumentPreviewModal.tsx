@@ -65,7 +65,7 @@ interface PreviewDataResponse {
   mime_type: string;
   file_size: number;
   is_public: boolean;
-  redaction_status: 'none' | 'pending_review' | 'approved' | 'not_required';
+  redaction_status: 'none' | 'completed' | 'failed' | 'processing' | 'pending_review' | 'approved' | 'not_required';
   redaction_boxes: RedactionBox[];
   has_redacted_copy: boolean;
   can_view_original: boolean;
@@ -88,7 +88,6 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   onUpdated
 }) => {
   const [data, setData] = useState<PreviewDataResponse | null>(null);
-  const [variant, setVariant] = useState<'original' | 'redacted'>('original');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -128,7 +127,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     origBox: RedactionBox;
   } | null>(null);
 
-  const loadDocumentPreview = useCallback(async (targetId: number, targetVariant: 'original' | 'redacted') => {
+  const loadDocumentPreview = useCallback(async (targetId: number) => {
     setLoading(true);
     setError(null);
     setActionMsg(null);
@@ -143,16 +142,13 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     });
 
     try {
-      const res = await api.get<PreviewDataResponse>(`/documents/${targetId}/preview-data?variant=${targetVariant}`);
+      const res = await api.get<PreviewDataResponse>(`/documents/${targetId}/preview-data`);
       const payload = res.data;
       setData(payload);
       setBoxes(Array.isArray(payload.redaction_boxes) ? payload.redaction_boxes : []);
-      if (!payload.can_view_original && targetVariant !== 'redacted') {
-        setVariant('redacted');
-      }
 
       if (payload.preview.kind === 'pdf') {
-        const binRes = await api.get(`/documents/${targetId}/preview?variant=${payload.variant}`, {
+        const binRes = await api.get(`/documents/${targetId}/preview`, {
           responseType: 'arraybuffer'
         });
         const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(binRes.data) });
@@ -160,7 +156,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         setPdfDoc(loadedPdf);
         setNumPages(loadedPdf.numPages || 1);
       } else if (payload.preview.kind === 'image') {
-        const imgRes = await api.get(`/documents/${targetId}/preview?variant=${payload.variant}`, {
+        const imgRes = await api.get(`/documents/${targetId}/preview`, {
           responseType: 'blob'
         });
         const blobUrl = URL.createObjectURL(new Blob([imgRes.data], { type: payload.mime_type || 'image/png' }));
@@ -176,14 +172,14 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
   useEffect(() => {
     if (!docId) return;
-    loadDocumentPreview(docId, variant);
+    loadDocumentPreview(docId);
     return () => {
       setImageUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
     };
-  }, [docId, variant, loadDocumentPreview]);
+  }, [docId, loadDocumentPreview]);
 
   // Render active PDF page onto canvas
   useEffect(() => {
@@ -304,8 +300,8 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     try {
       const res = await api.put(`/documents/${data.id}/redactions`, { boxes });
       setBoxes(res.data.redaction_boxes || []);
-      setData((prev) => prev ? { ...prev, redaction_status: res.data.redaction_status, redaction_boxes: res.data.redaction_boxes } : prev);
-      setActionMsg({ type: 'success', text: 'Proposed redaction boxes saved. Click "Approve Public Copy" when ready.' });
+      await loadDocumentPreview(data.id);
+      setActionMsg({ type: 'success', text: res.data.message || 'Redaction corrections permanently applied.' });
       onUpdated?.();
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err?.response?.data?.message || 'Failed to save redactions.' });
@@ -321,7 +317,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     try {
       const res = await api.post(`/documents/${data.id}/redactions/rescan`);
       setBoxes(res.data.redaction_boxes || []);
-      setData((prev) => prev ? { ...prev, redaction_status: res.data.redaction_status, redaction_boxes: res.data.redaction_boxes } : prev);
+      await loadDocumentPreview(data.id);
       setActionMsg({ type: 'success', text: res.data.message || 'Sensitive data scan complete.' });
       onUpdated?.();
     } catch (err: any) {
@@ -337,18 +333,12 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     setActionMsg(null);
     try {
       const res = await api.post(`/documents/${data.id}/redactions/approve`, { boxes });
-      setData((prev) => prev ? {
-        ...prev,
-        redaction_status: 'approved',
-        has_redacted_copy: true,
-        redaction_boxes: res.data.redaction_boxes || boxes
-      } : prev);
       setEditingRedactions(false);
-      setVariant('redacted');
-      setActionMsg({ type: 'success', text: 'Permanent redacted public copy generated. Original file remains intact.' });
+      await loadDocumentPreview(data.id);
+      setActionMsg({ type: 'success', text: res.data.message || 'Permanent redacted copy updated.' });
       onUpdated?.();
     } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.response?.data?.message || 'Failed to approve redacted copy.' });
+      setActionMsg({ type: 'error', text: err?.response?.data?.message || 'Failed to apply redactions.' });
     } finally {
       setSavingRedactions(false);
     }
@@ -358,12 +348,10 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     if (!data) return;
     setDownloading(true);
     try {
-      const useRedactedParam = (!data.can_view_original || (variant === 'redacted' && data.has_redacted_copy)) ? 'redacted' : 'original';
       await downloadAuthenticatedDocument({
         docId: data.id,
         title: data.original_filename || data.title,
-        filePath: data.file_path,
-        variant: useRedactedParam
+        filePath: data.file_path
       });
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err?.message || 'Failed to download document.' });
@@ -375,8 +363,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   const pageBoxes = boxes.filter((b) => (b.page || 1) === pageNum);
   const uncertainCount = boxes.filter((b) => b.uncertain).length;
   const showOverlayBoxes =
-    (data?.preview.kind === 'pdf' || data?.preview.kind === 'image') &&
-    ((variant === 'original' && editingRedactions) || (variant === 'redacted' && !data?.has_redacted_copy && boxes.length > 0));
+    (data?.preview.kind === 'pdf' || data?.preview.kind === 'image') && editingRedactions;
 
   return (
     <div
@@ -396,14 +383,14 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               </h3>
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-500">
                 <span>{data?.original_filename}</span>
-                {data?.redaction_status === 'approved' && (
+                {(data?.redaction_status === 'completed' || data?.redaction_status === 'approved') && (
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                    <ShieldCheck size={11} /> Public Redacted Copy Approved
+                    <ShieldCheck size={11} /> Auto-Redacted Default Copy
                   </span>
                 )}
-                {data?.redaction_status === 'pending_review' && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
-                    <ShieldAlert size={11} /> {boxes.length} Sensitive Item(s) — Review Required
+                {data?.redaction_status === 'failed' && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
+                    <ShieldAlert size={11} /> Redaction Failed
                   </span>
                 )}
                 {uncertainCount > 0 && data?.can_edit_redaction && (
@@ -416,29 +403,6 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {data?.can_view_original && (
-              <div className="inline-flex rounded-lg border border-gray-300 bg-white p-0.5 text-xs font-bold">
-                <button
-                  type="button"
-                  onClick={() => setVariant('original')}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
-                    variant === 'original' ? 'bg-brand-primary text-white' : 'text-gray-600 hover:bg-gray-100'
-                  }`}
-                >
-                  Original
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVariant('redacted')}
-                  className={`px-2.5 py-1 rounded-md transition-colors ${
-                    variant === 'redacted' ? 'bg-emerald-700 text-white' : 'text-gray-600 hover:bg-gray-100'
-                  }`}
-                >
-                  Redacted Public
-                </button>
-              </div>
-            )}
-
             <button
               type="button"
               onClick={handleDownload}
@@ -544,16 +508,13 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => {
-                  if (variant !== 'original') setVariant('original');
-                  setEditingRedactions((e) => !e);
-                }}
+                onClick={() => setEditingRedactions((e) => !e)}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold border ${
                   editingRedactions ? 'bg-amber-600 text-white border-amber-700' : 'border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100'
                 }`}
               >
                 <Eye size={13} />
-                <span>{editingRedactions ? 'Exit Redaction Editor' : 'Edit Redactions'}</span>
+                <span>{editingRedactions ? 'Exit Redaction Editor' : 'Adjust Redactions'}</span>
               </button>
               <button
                 type="button"
@@ -588,7 +549,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
               >
                 <ShieldCheck size={13} />
-                <span>Approve Public Copy</span>
+                <span>Apply Corrections</span>
               </button>
             </div>
           )}
@@ -623,7 +584,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                   <div className="absolute inset-0">
                     {pageBoxes.map((box) => {
                       const isSel = selectedBoxId === box.id;
-                      const isSolid = variant === 'redacted';
+                      const isSolid = false;
                       return (
                         <div
                           key={box.id}

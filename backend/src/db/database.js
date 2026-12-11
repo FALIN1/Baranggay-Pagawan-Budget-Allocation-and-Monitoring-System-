@@ -200,7 +200,7 @@ const db = {
 async function runSchemaInitialization() {
   // Fast-path for already-initialized databases on serverless cold starts
   try {
-    const applied = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v3_doc_redaction' LIMIT 1");
+    const applied = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v4_immediate_redaction' LIMIT 1");
     if (applied) return;
   } catch {
     // schema_migrations does not exist yet — proceed with full schema setup
@@ -572,6 +572,7 @@ async function runSchemaInitialization() {
   await db.exec(`
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redaction_status TEXT DEFAULT 'none';
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redaction_boxes TEXT DEFAULT '[]';
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS original_file_path TEXT;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redacted_file_path TEXT;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redacted_mime_type TEXT;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redacted_file_size INTEGER;
@@ -583,6 +584,9 @@ async function runSchemaInitialization() {
   );
   await db.run(
     "INSERT INTO schema_migrations (name) VALUES ('v3_doc_redaction') ON CONFLICT (name) DO NOTHING"
+  );
+  await db.run(
+    "INSERT INTO schema_migrations (name) VALUES ('v4_immediate_redaction') ON CONFLICT (name) DO NOTHING"
   );
 }
 

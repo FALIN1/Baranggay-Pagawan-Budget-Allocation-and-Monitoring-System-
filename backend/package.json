@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.99.1",
+    "@tesseract.js-data/eng": "^1.0.0",
     "barangay-pagawan-budget-system": "file:..",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.6",
@@ -24,6 +25,7 @@
     "nodemailer": "^10.6.2",
     "pdf-lib": "^1.17.1",
     "pg": "^8.20.0",
+    "tesseract.js": "^7.0.0",
     "xlsx": "^0.18.5",
     "yazl": "^3.3.1"
   },

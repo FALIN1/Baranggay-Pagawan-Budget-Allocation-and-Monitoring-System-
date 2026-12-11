@@ -526,12 +526,17 @@ async function runTests() {
     assert.strictEqual(macroDocx.safe, false, 'Macro-containing DOCX must be rejected');
 
     // End-to-end multipart upload, preview, and download via API (using local tmp storage in test env)
+    const { PDFDocument: TestPDFDoc } = require('pdf-lib');
+    const ordPdfDoc = await TestPDFDoc.create();
+    ordPdfDoc.addPage([600, 800]).drawText('Barangay Pagawan Ordinance No. 2024-01', { x: 50, y: 700, size: 12 });
+    const validOrdinancePdf = Buffer.from(await ordPdfDoc.save());
+
     const form = new FormData();
     form.append('title', 'FY 2024 Barangay Ordinance');
     form.append('type', 'Ordinance');
     form.append('department', 'General Administration');
     form.append('is_public', 'true');
-    form.append('file', new Blob([activePdf], { type: 'application/pdf' }), 'ordinance.pdf');
+    form.append('file', new Blob([validOrdinancePdf], { type: 'application/pdf' }), 'ordinance.pdf');
 
     const uploadRes = await fetch(`${baseUrl}/api/documents`, {
       method: 'POST',
@@ -558,6 +563,12 @@ async function runTests() {
     assert(String(dlRes.headers.get('content-disposition') || '').includes("filename*=UTF-8''"), 'RFC 5987 UTF-8 Content-Disposition must be set');
 
     // Test Filipino/UTF-8 filename + DOCX upload/download + unauthorized private access
+    const JSZip = require('jszip');
+    const docxZip = new JSZip();
+    docxZip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>');
+    docxZip.file('word/document.xml', '<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Ordenansa Blg. 2024 - Barangay Pagawan</w:t></w:r></w:p></w:body></w:document>');
+    const validDocxBuffer = await docxZip.generateAsync({ type: 'nodebuffer' });
+
     const filForm = new FormData();
     filForm.append('title', 'Ordenansa Blg. 2024 — Señor');
     filForm.append('type', 'Ordinance');
@@ -565,7 +576,7 @@ async function runTests() {
     filForm.append('is_public', 'false');
     filForm.append(
       'file',
-      new Blob([Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('[Content_Types].xml word/document.xml')])], {
+      new Blob([validDocxBuffer], {
         type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
       }),
       'Badyet ng Barangay — Señor.docx'
@@ -584,8 +595,11 @@ async function runTests() {
     assert.strictEqual(docxDl.status, 200);
     assert.strictEqual(
       docxDl.headers.get('content-type'),
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      'application/pdf',
+      'DOCX download must serve the converted permanently redacted PDF'
     );
+    const docxDlBuf = Buffer.from(await docxDl.arrayBuffer());
+    assert(docxDlBuf.slice(0, 5).toString('latin1') === '%PDF-', 'Converted redacted DOCX download must be a valid PDF');
     assert(String(docxDl.headers.get('content-disposition') || '').includes('filename*=UTF-8\'\''));
 
     // Unauthenticated download must be blocked
@@ -815,8 +829,12 @@ async function runTests() {
 
     pass('Five-role separation, zero separate admin role, and Resident public-only enforcement');
 
-    // 13. Universal document preview, automatic PII/signature detection, original vs redacted copy, and Resident safety
+    // 13. Immediate automatic redaction on upload, OCR, permanent stream scrubbing, 5-role redacted-only serving, and failure blocking
     const { PDFDocument } = require('pdf-lib');
+    const { extractPlainTextForScan } = require('../src/utils/documentPreview');
+    const { maskPartialName } = require('../src/utils/redaction');
+    assert.strictEqual(maskPartialName('Juan Dela Cruz'), 'J**n D**a C**z');
+
     const piiPdf = await PDFDocument.create();
     const p1 = piiPdf.addPage([600, 800]);
     p1.drawText('Payee: Juan Dela Cruz\nTIN: 123-456-789-000\nMobile: +639171234567\nEmail: juan.delacruz@example.com\nAddress: Purok 3, Barangay Pagawan\nSignature: /s/ Juan Dela Cruz', { x: 50, y: 700, size: 12 });
@@ -838,26 +856,35 @@ async function runTests() {
     assert.strictEqual(piiUploadRes.status, 201);
     const piiDoc = await piiUploadRes.json();
 
-    // Official previews original & sees auto-detected pending redaction boxes
-    const origPreviewData = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data?variant=original`, {
-      token: creatorToken
-    });
-    assert.strictEqual(origPreviewData.status, 200);
-    assert.strictEqual(origPreviewData.data.redaction_status, 'pending_review');
-    assert(origPreviewData.data.redaction_boxes.length >= 3, 'Should detect multiple PII/signature fields');
-    assert.strictEqual(origPreviewData.data.preview.kind, 'pdf');
+    // Immediately after upload (with NO separate approval step), preview & download serve the redacted copy to ALL 5 roles
+    const allFiveTokens = [
+      creatorToken,
+      adminTokens.barangay_captain,
+      adminTokens.barangay_treasurer,
+      adminTokens.barangay_secretary,
+      residentToken
+    ];
+    for (const tok of allFiveTokens) {
+      const pData = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data?variant=original`, { token: tok });
+      assert.strictEqual(pData.status, 200);
+      assert.strictEqual(pData.data.redaction_status, 'completed');
+      assert.strictEqual(pData.data.can_view_original, false, 'Original must never be exposed via preview-data');
+      assert.strictEqual(pData.data.variant, 'redacted');
 
-    // Resident MUST be blocked (403) while public redacted copy is pending_review (never fall back to original!)
-    const resPendingPreview = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, {
-      token: residentToken
-    });
-    assert.strictEqual(resPendingPreview.status, 403, 'Resident must NOT fall back to original when redacted copy is pending');
-    const resPendingDl = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download`, {
-      headers: { Authorization: `Bearer ${residentToken}` }
-    });
-    assert.strictEqual(resPendingDl.status, 403, 'Resident download must be blocked before redaction approval');
+      const dlRes = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download?variant=original`, {
+        headers: { Authorization: `Bearer ${tok}` }
+      });
+      assert.strictEqual(dlRes.status, 200);
+      const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+      assert(!dlBuf.equals(piiPdfBytes), 'All 5 roles must receive redacted PDF copy, never unredacted original');
+      const extractedText = await extractPlainTextForScan(dlBuf, 'redacted.pdf');
+      assert(!extractedText.includes('123-456-789-000'), 'TIN must be permanently scrubbed from PDF streams');
+      assert(!extractedText.includes('+639171234567'), 'Phone must be permanently scrubbed from PDF streams');
+      assert(!extractedText.includes('juan.delacruz@example.com'), 'Email must be permanently scrubbed from PDF streams');
+    }
 
-    // Official edits boxes and approves permanent redacted public copy
+    // Manual correction regenerates a new permanently redacted copy immediately
+    const origPreviewData = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, { token: creatorToken });
     const editedBoxes = [...origPreviewData.data.redaction_boxes, {
       id: 'manual-box-1',
       page: 1,
@@ -874,35 +901,16 @@ async function runTests() {
       body: { boxes: editedBoxes }
     });
     assert.strictEqual(saveBoxesRes.status, 200);
+    assert.strictEqual(saveBoxesRes.data.redaction_status, 'completed');
 
-    const approveRedactionRes = await reqJson(baseUrl, 'POST', `/api/documents/${piiDoc.id}/redactions/approve`, {
-      token: adminTokens.barangay_secretary,
-      body: { boxes: editedBoxes }
-    });
-    assert.strictEqual(approveRedactionRes.status, 200);
-    assert.strictEqual(approveRedactionRes.data.redaction_status, 'approved');
-    assert.strictEqual(approveRedactionRes.data.has_redacted_copy, true);
-
-    // Resident can now preview and download the approved redacted public copy
-    const resApprovedPreview = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, {
-      token: residentToken
-    });
-    assert.strictEqual(resApprovedPreview.status, 200);
-    assert.strictEqual(resApprovedPreview.data.can_view_original, false);
-    const resApprovedDl = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download`, {
+    // Failed redaction status MUST block preview and download (423) and never fall back to original
+    await db.run("UPDATE documents SET redaction_status = 'failed' WHERE id = $1", [piiDoc.id]);
+    const failedPreviewRes = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, { token: creatorToken });
+    assert.strictEqual(failedPreviewRes.status, 423, 'Failed redaction must block preview');
+    const failedDlRes = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download`, {
       headers: { Authorization: `Bearer ${residentToken}` }
     });
-    assert.strictEqual(resApprovedDl.status, 200);
-    const redactedBytes = Buffer.from(await resApprovedDl.arrayBuffer());
-    assert(!redactedBytes.equals(piiPdfBytes), 'Resident must receive separate redacted copy, never original');
-
-    // Original remains intact for authorized official
-    const origDl = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download?variant=original`, {
-      headers: { Authorization: `Bearer ${creatorToken}` }
-    });
-    assert.strictEqual(origDl.status, 200);
-    const origBytes = Buffer.from(await origDl.arrayBuffer());
-    assert(origBytes.equals(piiPdfBytes), 'Original uploaded PDF must remain unchanged');
+    assert.strictEqual(failedDlRes.status, 423, 'Failed redaction must block download');
 
     // CSV / TXT preview conversion check
     const csvForm = new FormData();
@@ -923,7 +931,53 @@ async function runTests() {
     assert.strictEqual(csvPreview.data.preview.kind, 'spreadsheet');
     assert.strictEqual(csvPreview.data.preview.sheets[0].rows[1][0], 'Health Center');
 
-    pass('Universal preview, auto PII/signature redaction, separate redacted copy, and Resident safety');
+    // OCR check on PNG image upload (valid 1x1 PNG with tesseract.js offline langPath)
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const pngForm = new FormData();
+    pngForm.append('title', 'Scanned PNG Attachment');
+    pngForm.append('type', 'Other');
+    pngForm.append('department', 'General Administration');
+    pngForm.append('is_public', 'true');
+    pngForm.append('file', new Blob([tinyPng], { type: 'image/png' }), 'scanned-doc.png');
+    const pngUploadRes = await fetch(`${baseUrl}/api/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: pngForm
+    });
+    assert.strictEqual(pngUploadRes.status, 201, 'Image upload with OCR pipeline must complete cleanly');
+    const pngDoc = await pngUploadRes.json();
+    const pngPreview = await reqJson(baseUrl, 'GET', `/api/documents/${pngDoc.id}/preview-data`, { token: residentToken });
+    assert.strictEqual(pngPreview.status, 200);
+    assert.strictEqual(pngPreview.data.redaction_status, 'completed');
+
+    // Legacy pre-v4 document (redaction_status = 'none', no redacted_file_path) auto-redacts on read
+    const { uploadPrivateObject } = require('../src/utils/storage');
+    const legacyPdf = await PDFDocument.create();
+    legacyPdf.addPage([600, 800]).drawText('Legacy Voucher\nTIN: 987-654-321-000\nEmail: legacy@pagawan.test', { x: 50, y: 700, size: 12 });
+    const legacyBytes = Buffer.from(await legacyPdf.save());
+    const legacyKey = `documents/legacy-${Date.now()}.pdf`;
+    await uploadPrivateObject({ objectPath: legacyKey, buffer: legacyBytes, contentType: 'application/pdf' });
+    const legacyIns = await db.run(
+      `INSERT INTO documents (title, type, department, original_filename, file_path, mime_type, file_size, is_public, visibility, uploaded_by, redaction_status)
+       VALUES ('Legacy Pre-v4 Doc', 'Transparency Report', 'General Administration', 'legacy.pdf', $1, 'application/pdf', $2, true, 'public', $3, 'none')
+       RETURNING id`,
+      [legacyKey, legacyBytes.length, creatorId]
+    );
+    const legacyPreview = await reqJson(baseUrl, 'GET', `/api/documents/${legacyIns.id}/preview-data`, { token: residentToken });
+    assert.strictEqual(legacyPreview.status, 200, 'Legacy document must auto-redact on first read');
+    assert.strictEqual(legacyPreview.data.redaction_status, 'completed');
+    const legacyDlRes = await fetch(`${baseUrl}/api/documents/${legacyIns.id}/download`, {
+      headers: { Authorization: `Bearer ${residentToken}` }
+    });
+    assert.strictEqual(legacyDlRes.status, 200);
+    const legacyDlBuf = Buffer.from(await legacyDlRes.arrayBuffer());
+    const legacyExtracted = await extractPlainTextForScan(legacyDlBuf, 'legacy.pdf');
+    assert(!legacyExtracted.includes('987-654-321-000'), 'Legacy document TIN must be permanently scrubbed on auto-redaction');
+
+    pass('Immediate auto-redaction on upload, OCR pipeline, permanent PDF scrubbing, 5-role redacted-only serving, and failure blocking');
 
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
