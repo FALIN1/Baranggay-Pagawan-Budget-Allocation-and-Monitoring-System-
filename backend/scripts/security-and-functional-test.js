@@ -815,6 +815,116 @@ async function runTests() {
 
     pass('Five-role separation, zero separate admin role, and Resident public-only enforcement');
 
+    // 13. Universal document preview, automatic PII/signature detection, original vs redacted copy, and Resident safety
+    const { PDFDocument } = require('pdf-lib');
+    const piiPdf = await PDFDocument.create();
+    const p1 = piiPdf.addPage([600, 800]);
+    p1.drawText('Payee: Juan Dela Cruz\nTIN: 123-456-789-000\nMobile: +639171234567\nEmail: juan.delacruz@example.com\nAddress: Purok 3, Barangay Pagawan\nSignature: /s/ Juan Dela Cruz', { x: 50, y: 700, size: 12 });
+    piiPdf.addPage([600, 800]).drawText('Page 2 Continuation', { x: 50, y: 700, size: 12 });
+    const piiPdfBytes = Buffer.from(await piiPdf.save());
+
+    const piiForm = new FormData();
+    piiForm.append('title', 'Public Voucher With Sensitive Info');
+    piiForm.append('type', 'Transparency Report');
+    piiForm.append('department', 'General Administration');
+    piiForm.append('is_public', 'true');
+    piiForm.append('file', new Blob([piiPdfBytes], { type: 'application/pdf' }), 'voucher-pii.pdf');
+
+    const piiUploadRes = await fetch(`${baseUrl}/api/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: piiForm
+    });
+    assert.strictEqual(piiUploadRes.status, 201);
+    const piiDoc = await piiUploadRes.json();
+
+    // Official previews original & sees auto-detected pending redaction boxes
+    const origPreviewData = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data?variant=original`, {
+      token: creatorToken
+    });
+    assert.strictEqual(origPreviewData.status, 200);
+    assert.strictEqual(origPreviewData.data.redaction_status, 'pending_review');
+    assert(origPreviewData.data.redaction_boxes.length >= 3, 'Should detect multiple PII/signature fields');
+    assert.strictEqual(origPreviewData.data.preview.kind, 'pdf');
+
+    // Resident MUST be blocked (403) while public redacted copy is pending_review (never fall back to original!)
+    const resPendingPreview = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, {
+      token: residentToken
+    });
+    assert.strictEqual(resPendingPreview.status, 403, 'Resident must NOT fall back to original when redacted copy is pending');
+    const resPendingDl = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${residentToken}` }
+    });
+    assert.strictEqual(resPendingDl.status, 403, 'Resident download must be blocked before redaction approval');
+
+    // Official edits boxes and approves permanent redacted public copy
+    const editedBoxes = [...origPreviewData.data.redaction_boxes, {
+      id: 'manual-box-1',
+      page: 1,
+      x: 0.1,
+      y: 0.2,
+      width: 0.25,
+      height: 0.04,
+      category: 'custom',
+      label: 'Manual Box',
+      mode: 'full'
+    }];
+    const saveBoxesRes = await reqJson(baseUrl, 'PUT', `/api/documents/${piiDoc.id}/redactions`, {
+      token: adminTokens.barangay_secretary,
+      body: { boxes: editedBoxes }
+    });
+    assert.strictEqual(saveBoxesRes.status, 200);
+
+    const approveRedactionRes = await reqJson(baseUrl, 'POST', `/api/documents/${piiDoc.id}/redactions/approve`, {
+      token: adminTokens.barangay_secretary,
+      body: { boxes: editedBoxes }
+    });
+    assert.strictEqual(approveRedactionRes.status, 200);
+    assert.strictEqual(approveRedactionRes.data.redaction_status, 'approved');
+    assert.strictEqual(approveRedactionRes.data.has_redacted_copy, true);
+
+    // Resident can now preview and download the approved redacted public copy
+    const resApprovedPreview = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, {
+      token: residentToken
+    });
+    assert.strictEqual(resApprovedPreview.status, 200);
+    assert.strictEqual(resApprovedPreview.data.can_view_original, false);
+    const resApprovedDl = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${residentToken}` }
+    });
+    assert.strictEqual(resApprovedDl.status, 200);
+    const redactedBytes = Buffer.from(await resApprovedDl.arrayBuffer());
+    assert(!redactedBytes.equals(piiPdfBytes), 'Resident must receive separate redacted copy, never original');
+
+    // Original remains intact for authorized official
+    const origDl = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download?variant=original`, {
+      headers: { Authorization: `Bearer ${creatorToken}` }
+    });
+    assert.strictEqual(origDl.status, 200);
+    const origBytes = Buffer.from(await origDl.arrayBuffer());
+    assert(origBytes.equals(piiPdfBytes), 'Original uploaded PDF must remain unchanged');
+
+    // CSV / TXT preview conversion check
+    const csvForm = new FormData();
+    csvForm.append('title', 'FY 2024 CSV Summary');
+    csvForm.append('type', 'Budget Report');
+    csvForm.append('department', 'General Administration');
+    csvForm.append('is_public', 'true');
+    csvForm.append('file', new Blob(['Item,Amount\nHealth Center,50000\n'], { type: 'text/csv' }), 'summary.csv');
+    const csvUploadRes = await fetch(`${baseUrl}/api/documents`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: csvForm
+    });
+    assert.strictEqual(csvUploadRes.status, 201);
+    const csvDoc = await csvUploadRes.json();
+    const csvPreview = await reqJson(baseUrl, 'GET', `/api/documents/${csvDoc.id}/preview-data`, { token: residentToken });
+    assert.strictEqual(csvPreview.status, 200);
+    assert.strictEqual(csvPreview.data.preview.kind, 'spreadsheet');
+    assert.strictEqual(csvPreview.data.preview.sheets[0].rows[1][0], 'Health Center');
+
+    pass('Universal preview, auto PII/signature redaction, separate redacted copy, and Resident safety');
+
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
       console.log(`[${r.status}] ${r.name}`);

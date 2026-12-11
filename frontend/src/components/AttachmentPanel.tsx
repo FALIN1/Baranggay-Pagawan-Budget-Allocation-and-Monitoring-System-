@@ -3,7 +3,8 @@ import api from '../api';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatBytes, formatDate } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
-import { FileText, Image, Eye, Download, Upload, Trash2, RefreshCw, History, X, Lock } from 'lucide-react';
+import DocumentPreviewModal from './DocumentPreviewModal';
+import { FileText, Image, Eye, Download, Upload, Trash2, RefreshCw, History, Lock } from 'lucide-react';
 
 interface AttachmentPanelProps {
   targetType: 'income_record_id' | 'expenditure_record_id' | 'revision_id';
@@ -29,7 +30,8 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [previewDoc, setPreviewDoc] = useState<{ title: string; url: string; mime: string } | null>(null);
+  const [previewDocId, setPreviewDocId] = useState<number | null>(null);
+  const [previewTitle, setPreviewTitle] = useState<string>('');
 
   const handleUploadNew = async () => {
     if (selectedFiles.length === 0) return;
@@ -80,18 +82,10 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
     }
   };
 
-  const handlePreview = async (doc: TransactionAttachment) => {
+  const handlePreview = (doc: TransactionAttachment) => {
     setError(null);
-    try {
-      const res = await api.get(`/documents/${doc.id}/preview`, { responseType: 'blob' });
-      const rawHeaderMime = res.headers?.['content-type'];
-      const mime = doc.mime_type || (typeof rawHeaderMime === 'string' ? rawHeaderMime : 'application/pdf');
-      const blob = new Blob([res.data], { type: mime });
-      const url = window.URL.createObjectURL(blob);
-      setPreviewDoc({ title: doc.original_filename || doc.title, url, mime });
-    } catch (err: any) {
-      setError(err.response?.data?.message || 'Unable to preview document.');
-    }
+    setPreviewTitle(doc.original_filename || doc.title);
+    setPreviewDocId(doc.id);
   };
 
   const handleDownload = async (doc: TransactionAttachment) => {
@@ -105,11 +99,6 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
     } catch (err: any) {
       setError(err.response?.data?.message || 'Unable to download document.');
     }
-  };
-
-  const closePreview = () => {
-    if (previewDoc?.url) window.URL.revokeObjectURL(previewDoc.url);
-    setPreviewDoc(null);
   };
 
   const renderIcon = (doc: TransactionAttachment) => {
@@ -290,30 +279,12 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
         </div>
       )}
 
-      {/* Inline Preview Overlay */}
-      {previewDoc && (
-        <div className="fixed inset-0 z-[70] bg-black/70 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
-            <div className="px-4 py-3 border-b border-gray-200 flex items-center justify-between bg-gray-50">
-              <span className="text-sm font-bold text-gray-800 truncate">{previewDoc.title}</span>
-              <button
-                type="button"
-                onClick={closePreview}
-                className="p-1 text-gray-500 hover:text-gray-800 rounded"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="flex-1 overflow-auto p-3 bg-gray-100 flex items-center justify-center min-h-[60vh]">
-              {previewDoc.mime.includes('pdf') ? (
-                <iframe src={previewDoc.url} title={previewDoc.title} className="w-full h-[72vh] rounded border border-gray-300 bg-white" />
-              ) : (
-                <img src={previewDoc.url} alt={previewDoc.title} className="max-w-full max-h-[72vh] object-contain rounded shadow" />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <DocumentPreviewModal
+        docId={previewDocId}
+        initialTitle={previewTitle}
+        onClose={() => setPreviewDocId(null)}
+        onUpdated={onChanged}
+      />
     </div>
   );
 };

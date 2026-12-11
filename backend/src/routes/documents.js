@@ -24,6 +24,13 @@ const {
   deletePrivateObject,
   DEFAULT_BUCKET
 } = require('../utils/storage');
+const { buildDocumentPreviewPayload } = require('../utils/documentPreview');
+const {
+  normalizeBox,
+  detectSensitiveData,
+  applyTextRedactions,
+  generateRedactedCopy
+} = require('../utils/redaction');
 
 const DOC_LIBRARY_ALLOWED_EXTS = SUPPORTING_ALLOWED_EXTS;
 const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
@@ -332,6 +339,8 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     const objectKey = generatePrivateObjectKey('library', cleanOrig);
 
     const finalBuffer = scan.buffer || req.file.buffer;
+    const redactionScan = await detectSensitiveData(finalBuffer, cleanOrig);
+    const initialRedactionStatus = redactionScan.boxes.length > 0 ? 'pending_review' : 'not_required';
 
     await uploadPrivateObject({
       buffer: finalBuffer,
@@ -344,9 +353,10 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
       `INSERT INTO documents (
         title, type, file_path, storage_bucket, file_size, is_public, visibility,
         department, budget_item_id, requirement_label, original_filename, mime_type,
+        redaction_status, redaction_boxes,
         is_archived, uploaded_by
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE, $13)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, FALSE, $15)
       RETURNING id`,
       [
         title,
@@ -361,6 +371,8 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
         requirement_label ? String(requirement_label).trim() : null,
         cleanOrig,
         inferredMime,
+        initialRedactionStatus,
+        JSON.stringify(redactionScan.boxes || []),
         req.user.id
       ]
     );
@@ -476,6 +488,234 @@ function setContentDispositionHeader(res, dispositionType, filename) {
   );
 }
 
+function parseRedactionBoxes(raw) {
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw || '[]') : (Array.isArray(raw) ? raw : []);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function resolveDocumentVariantTarget(doc, user, requestedVariant = 'original') {
+  const boxes = parseRedactionBoxes(doc.redaction_boxes);
+  const status = doc.redaction_status || 'none';
+  const hasRedactedFile = Boolean(doc.redacted_file_path);
+
+  if (user.role === ROLES.RESIDENT) {
+    if (status === 'pending_review' || (boxes.length > 0 && !hasRedactedFile) || (status === 'approved' && !hasRedactedFile)) {
+      const err = new Error('Public redacted copy is pending review and not yet available. Original document cannot be served.');
+      err.statusCode = 403;
+      throw err;
+    }
+    if (status === 'approved' && hasRedactedFile) {
+      return {
+        objectPath: doc.redacted_file_path,
+        mimeType: doc.redacted_mime_type || inferMimeType(doc.redacted_file_path),
+        isRedactedCopy: true,
+        variant: 'redacted'
+      };
+    }
+    return {
+      objectPath: doc.file_path,
+      mimeType: inferMimeType(doc.file_path, doc.mime_type),
+      isRedactedCopy: false,
+      variant: 'redacted'
+    };
+  }
+
+  if (requestedVariant === 'redacted') {
+    if (hasRedactedFile) {
+      return {
+        objectPath: doc.redacted_file_path,
+        mimeType: doc.redacted_mime_type || inferMimeType(doc.redacted_file_path),
+        isRedactedCopy: true,
+        variant: 'redacted'
+      };
+    }
+    return {
+      objectPath: doc.file_path,
+      mimeType: inferMimeType(doc.file_path, doc.mime_type),
+      isRedactedCopy: false,
+      variant: 'redacted',
+      liveSimulated: true
+    };
+  }
+
+  return {
+    objectPath: doc.file_path,
+    mimeType: inferMimeType(doc.file_path, doc.mime_type),
+    isRedactedCopy: false,
+    variant: 'original'
+  };
+}
+
+// GET /api/documents/:id/preview-data - structured preview & redaction metadata
+router.get('/:id/preview-data', authenticateToken, async (req, res) => {
+  try {
+    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized preview of "${doc.title}"`, req.ip);
+      return res.status(403).json({ message: 'Access denied. You are not authorized to preview this document.' });
+    }
+
+    const isResident = req.user.role === ROLES.RESIDENT;
+    const requestedVariant = isResident ? 'redacted' : (req.query.variant === 'redacted' ? 'redacted' : 'original');
+    const target = resolveDocumentVariantTarget(doc, req.user, requestedVariant);
+    const buf = await downloadPrivateObjectBuffer(target.objectPath, doc.storage_bucket || DEFAULT_BUCKET);
+    const boxes = parseRedactionBoxes(doc.redaction_boxes);
+
+    const shouldApplyLiveTextRedaction = requestedVariant === 'redacted' && !target.isRedactedCopy && boxes.length > 0;
+    const preview = await buildDocumentPreviewPayload(
+      buf,
+      target.objectPath,
+      target.mimeType,
+      shouldApplyLiveTextRedaction ? (txt) => applyTextRedactions(txt, boxes) : null
+    );
+
+    const canEditRedaction = !isResident && [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.SECRETARY, ROLES.TREASURER].includes(req.user.role);
+
+    await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Opened ${target.variant} preview: ${doc.title}`, req.ip);
+
+    res.json({
+      id: doc.id,
+      title: doc.title,
+      type: doc.type,
+      file_path: target.isRedactedCopy ? doc.redacted_file_path : doc.file_path,
+      original_filename: doc.original_filename || doc.title,
+      mime_type: target.mimeType,
+      file_size: target.isRedactedCopy ? (doc.redacted_file_size || buf.length) : (doc.file_size || buf.length),
+      is_public: Boolean(doc.is_public),
+      redaction_status: doc.redaction_status || 'none',
+      redaction_boxes: isResident ? [] : boxes,
+      has_redacted_copy: Boolean(doc.redacted_file_path),
+      can_view_original: !isResident,
+      can_edit_redaction: canEditRedaction,
+      variant: target.variant,
+      preview
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error loading document preview.' });
+  }
+});
+
+// PUT /api/documents/:id/redactions - save edited redaction boxes (move/resize/add/remove/mode)
+router.put('/:id/redactions', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  try {
+    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) {
+      return res.status(403).json({ message: 'Access denied.' });
+    }
+    const rawBoxes = Array.isArray(req.body?.boxes) ? req.body.boxes : [];
+    const normalized = rawBoxes.slice(0, 100).map((b, i) => normalizeBox(b, i));
+    const nextStatus = normalized.length > 0 ? 'pending_review' : 'not_required';
+
+    await db.run(
+      'UPDATE documents SET redaction_boxes = $1, redaction_status = $2 WHERE id = $3',
+      [JSON.stringify(normalized), nextStatus, doc.id]
+    );
+    await logAudit(req.user.id, 'DOCUMENT_REDACTION_EDIT', 'documents', doc.id, `Updated ${normalized.length} redaction box(es) for "${doc.title}"`, req.ip);
+
+    res.json({
+      message: 'Redaction boxes saved for review.',
+      redaction_status: nextStatus,
+      redaction_boxes: normalized
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error saving redaction boxes.' });
+  }
+});
+
+// POST /api/documents/:id/redactions/rescan - re-run automatic PII/signature detection
+router.post('/:id/redactions/rescan', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  try {
+    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) {
+      return res.status(403).json({ message: 'Access denied.' });
+    }
+    const buf = await downloadPrivateObjectBuffer(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
+    const scanResult = await detectSensitiveData(buf, doc.file_path);
+    const nextStatus = scanResult.boxes.length > 0 ? 'pending_review' : 'not_required';
+
+    await db.run(
+      'UPDATE documents SET redaction_boxes = $1, redaction_status = $2 WHERE id = $3',
+      [JSON.stringify(scanResult.boxes), nextStatus, doc.id]
+    );
+    await logAudit(req.user.id, 'DOCUMENT_REDACTION_SCAN', 'documents', doc.id, `Scanned "${doc.title}": ${scanResult.boxes.length} sensitive item(s) detected`, req.ip);
+
+    res.json({
+      message: `Scan complete: ${scanResult.boxes.length} sensitive item(s) detected.`,
+      redaction_status: nextStatus,
+      redaction_boxes: scanResult.boxes,
+      uncertain_count: scanResult.uncertainCount
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error scanning document.' });
+  }
+});
+
+// POST /api/documents/:id/redactions/approve - generate separate permanently redacted public copy
+router.post('/:id/redactions/approve', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  try {
+    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) {
+      return res.status(403).json({ message: 'Access denied.' });
+    }
+
+    const rawBoxes = Array.isArray(req.body?.boxes) ? req.body.boxes : parseRedactionBoxes(doc.redaction_boxes);
+    const normalized = rawBoxes.slice(0, 100).map((b, i) => normalizeBox(b, i));
+    const originalBuf = await downloadPrivateObjectBuffer(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
+
+    const redacted = await generateRedactedCopy({
+      buffer: originalBuf,
+      filePath: doc.file_path,
+      boxes: normalized,
+      title: doc.title
+    });
+
+    const redactedKey = generatePrivateObjectKey('redacted', `${path.basename(doc.file_path, path.extname(doc.file_path))}${redacted.ext}`);
+    await uploadPrivateObject({
+      buffer: redacted.buffer,
+      objectPath: redactedKey,
+      contentType: redacted.mimeType,
+      bucket: doc.storage_bucket || DEFAULT_BUCKET
+    });
+
+    await db.run(
+      `UPDATE documents
+       SET redaction_boxes = $1,
+           redaction_status = 'approved',
+           redacted_file_path = $2,
+           redacted_mime_type = $3,
+           redacted_file_size = $4,
+           redacted_at = CURRENT_TIMESTAMP,
+           redacted_by = $5
+       WHERE id = $6`,
+      [JSON.stringify(normalized), redactedKey, redacted.mimeType, redacted.buffer.length, req.user.id, doc.id]
+    );
+
+    await logAudit(req.user.id, 'DOCUMENT_REDACTION_APPROVED', 'documents', doc.id, `Approved permanent redacted public copy for "${doc.title}" (${normalized.length} box(es))`, req.ip);
+
+    res.json({
+      message: 'Permanent redacted public copy generated and approved. Original file remains intact.',
+      redaction_status: 'approved',
+      redaction_boxes: normalized,
+      redacted_file_path: redactedKey,
+      has_redacted_copy: true
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error generating redacted public copy.' });
+  }
+});
+
 // GET /api/documents/:id/preview
 router.get('/:id/preview', authenticateToken, async (req, res) => {
   try {
@@ -486,11 +726,17 @@ router.get('/:id/preview', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Internal supporting documents cannot be viewed by unauthorized users.' });
     }
 
-    const buf = await downloadPrivateObjectBuffer(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
-    await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Previewed document: ${doc.title}`, req.ip);
+    const requestedVariant = req.user.role === ROLES.RESIDENT ? 'redacted' : (req.query.variant === 'redacted' ? 'redacted' : 'original');
+    const target = resolveDocumentVariantTarget(doc, req.user, requestedVariant);
+    if (requestedVariant === 'redacted' && req.user.role !== ROLES.RESIDENT && !target.isRedactedCopy && doc.redaction_status === 'approved') {
+      return res.status(404).json({ message: 'Redacted copy is missing in storage.' });
+    }
 
-    const previewName = buildSafeDownloadFilename(doc);
-    res.setHeader('Content-Type', inferMimeType(doc.file_path, doc.mime_type));
+    const buf = await downloadPrivateObjectBuffer(target.objectPath, doc.storage_bucket || DEFAULT_BUCKET);
+    await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Previewed (${target.variant}) document: ${doc.title}`, req.ip);
+
+    const previewName = buildSafeDownloadFilename({ ...doc, file_path: target.objectPath });
+    res.setHeader('Content-Type', target.mimeType);
     res.setHeader('Content-Length', String(buf.length));
     setContentDispositionHeader(res, 'inline', previewName);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -513,11 +759,17 @@ router.get('/:id/download', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Document is not public.' });
     }
 
-    const buf = await downloadPrivateObjectBuffer(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
-    await logAudit(req.user.id, 'DOCUMENT_DOWNLOAD', 'documents', doc.id, `Downloaded document: ${doc.title}`, req.ip);
+    const requestedVariant = req.user.role === ROLES.RESIDENT ? 'redacted' : (req.query.variant === 'redacted' ? 'redacted' : 'original');
+    const target = resolveDocumentVariantTarget(doc, req.user, requestedVariant);
+    if (requestedVariant === 'redacted' && req.user.role !== ROLES.RESIDENT && !target.isRedactedCopy) {
+      return res.status(404).json({ message: 'Redacted public copy has not been generated yet.' });
+    }
 
-    const downloadName = buildSafeDownloadFilename(doc);
-    res.setHeader('Content-Type', inferMimeType(doc.file_path, doc.mime_type));
+    const buf = await downloadPrivateObjectBuffer(target.objectPath, doc.storage_bucket || DEFAULT_BUCKET);
+    await logAudit(req.user.id, 'DOCUMENT_DOWNLOAD', 'documents', doc.id, `Downloaded (${target.variant}) document: ${doc.title}`, req.ip);
+
+    const downloadName = buildSafeDownloadFilename({ ...doc, file_path: target.objectPath });
+    res.setHeader('Content-Type', target.mimeType);
     res.setHeader('Content-Length', String(buf.length));
     setContentDispositionHeader(res, 'attachment', downloadName);
     res.setHeader('X-Content-Type-Options', 'nosniff');

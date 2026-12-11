@@ -9,9 +9,10 @@ import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateModule } from '../utils/aipCache';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
+import DocumentPreviewModal from '../components/DocumentPreviewModal';
 import { 
   FileText, FileSpreadsheet, Image, FileArchive, FileCode, File, 
-  Upload, Search, Download, Trash2, Globe, Lock, Plus
+  Upload, Search, Download, Trash2, Globe, Lock, Plus, Eye
 } from 'lucide-react';
 
 const DEPARTMENTS = [
@@ -42,6 +43,7 @@ export const Documents: React.FC = () => {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ id: number; title: string } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -349,6 +351,13 @@ export const Documents: React.FC = () => {
                 {/* Operations */}
                 <div className="flex items-center gap-1.5">
                   <button
+                    onClick={() => setPreviewDoc({ id: doc.id, title: doc.title })}
+                    className="p-1.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg transition-colors focus:outline-none"
+                    title="Preview Document"
+                  >
+                    <Eye size={16} />
+                  </button>
+                  <button
                     onClick={() => handleDownload(doc.id, doc.title, doc.file_path)}
                     disabled={downloadingId === doc.id}
                     className="p-1.5 bg-gray-50 text-brand-secondary hover:bg-emerald-50 hover:text-brand-primary rounded-lg transition-colors focus:outline-none disabled:opacity-50"
@@ -503,6 +512,16 @@ export const Documents: React.FC = () => {
           </div>
         </div>
       </Modal>
+
+      <DocumentPreviewModal
+        docId={previewDoc?.id ?? null}
+        initialTitle={previewDoc?.title}
+        onClose={() => setPreviewDoc(null)}
+        onUpdated={() => {
+          invalidateModule('documents');
+          fetchDocuments();
+        }}
+      />
     </div>
   );
 };

@@ -13,6 +13,7 @@ import {
 import { UN_SDGS, BudgetItemWithSDGs } from '../utils/sdgs';
 import { SDGBadges, SDGPicker, ProjectDetailsModal } from '../components/SDGComponents';
 import { AipApprovalModal, BudgetRevisionsModal } from '../components/AipWorkflowModals';
+import DocumentPreviewModal from '../components/DocumentPreviewModal';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -142,6 +143,7 @@ export const Budget: React.FC = () => {
   const [isAipApprovalOpen, setIsAipApprovalOpen] = useState(false);
   const [revisionModalProjectId, setRevisionModalProjectId] = useState<number | null>(null);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<{ id: number; title: string } | null>(null);
 
   const isAdmin = ['creator', 'barangay_treasurer'].includes(user?.role || '');
   const canManageProjectDocs = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
@@ -1413,6 +1415,14 @@ export const Budget: React.FC = () => {
                             <>
                               <button
                                 type="button"
+                                onClick={() => setPreviewDoc({ id: matchedDoc.id, title: matchedDoc.title })}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 rounded-lg text-[11px] font-bold hover:bg-indigo-100"
+                              >
+                                <Eye size={13} />
+                                <span>Preview</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleDownloadProjectDoc(matchedDoc.id, matchedDoc.title, matchedDoc.file_path)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white border border-gray-300 text-gray-700 rounded-lg text-[11px] font-bold hover:bg-gray-50"
                               >
@@ -1502,6 +1512,14 @@ export const Budget: React.FC = () => {
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc({ id: doc.id, title: doc.title })}
+                          className="p-1.5 text-indigo-700 hover:bg-indigo-50 rounded"
+                          title="Preview"
+                        >
+                          <Eye size={14} />
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDownloadProjectDoc(doc.id, doc.title, doc.file_path)}
@@ -1837,6 +1855,13 @@ export const Budget: React.FC = () => {
           </div>
         </div>
       </Modal>
+
+      <DocumentPreviewModal
+        docId={previewDoc?.id ?? null}
+        initialTitle={previewDoc?.title}
+        onClose={() => setPreviewDoc(null)}
+        onUpdated={() => docProject && refreshDocModalProject(docProject.id)}
+      />
     </div>
   );
 };

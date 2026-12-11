@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { BarChart, Bar, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import Modal from '../components/Modal';
+import DocumentPreviewModal from '../components/DocumentPreviewModal';
 import pagawanSeal from '../assets/pagawan_seal.png';
 import Badge from '../components/Badge';
 
@@ -43,6 +44,7 @@ export const ResidentPortal: React.FC = () => {
   // Modals
   const [viewingReport, setViewingReport] = useState<BudgetReport | null>(null);
   const [viewingProject, setViewingProject] = useState<BudgetItemWithSDGs | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ id: number; title: string } | null>(null);
 
   const fetchPortalData = async () => {
     const statsKey = buildCacheKey('portal-stats', selectedYear, 'all');
@@ -660,13 +662,22 @@ export const ResidentPortal: React.FC = () => {
                       <span>Released: {formatDate(doc.created_at)}</span>
                     </div>
 
-                    <button
-                      onClick={() => handleDownloadDoc(doc.id, doc.title, doc.file_path)}
-                      className="w-full py-2 bg-brand-primary hover:bg-brand-primary/95 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-2 focus:outline-none shadow-sm"
-                    >
-                      <Download size={14} />
-                      <span>Download File</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => setPreviewDoc({ id: doc.id, title: doc.title })}
+                        className="flex-1 py-2 border border-brand-primary text-brand-primary hover:bg-emerald-50 text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 focus:outline-none"
+                      >
+                        <Eye size={14} />
+                        <span>Preview</span>
+                      </button>
+                      <button
+                        onClick={() => handleDownloadDoc(doc.id, doc.title, doc.file_path)}
+                        className="flex-1 py-2 bg-brand-primary hover:bg-brand-primary/95 text-white text-xs font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 focus:outline-none shadow-sm"
+                      >
+                        <Download size={14} />
+                        <span>Download</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -823,6 +834,12 @@ export const ResidentPortal: React.FC = () => {
       <ProjectDetailsModal
         project={viewingProject}
         onClose={() => setViewingProject(null)}
+      />
+
+      <DocumentPreviewModal
+        docId={previewDoc?.id ?? null}
+        initialTitle={previewDoc?.title}
+        onClose={() => setPreviewDoc(null)}
       />
 
       {/* Footer */}

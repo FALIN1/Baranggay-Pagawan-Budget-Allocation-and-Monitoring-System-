@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
 const { scanAndValidateUploadedFile } = require('./fileScanner');
 const { uploadPrivateObject, DEFAULT_BUCKET } = require('./storage');
+const { detectSensitiveData } = require('./redaction');
 
 const SUPPORTING_ALLOWED_EXTS = new Set([
   '.pdf', '.doc', '.docx', '.txt', '.rtf', '.odt',
@@ -163,15 +164,19 @@ async function saveTransactionAttachments(files, {
       ? `${attachmentCategory || cleanOrig}`
       : cleanOrig;
 
+    const scanResult = await detectSensitiveData(file.buffer, cleanOrig);
+    const redactionStatus = scanResult.boxes.length > 0 ? 'pending_review' : 'not_required';
+
     const info = await executor.run(
       `INSERT INTO documents (
         title, type, file_path, storage_bucket, file_size, is_public, visibility,
         department, budget_item_id, requirement_label,
         income_record_id, expenditure_record_id, revision_id,
         attachment_category, original_filename, mime_type,
+        redaction_status, redaction_boxes,
         is_archived, uploaded_by
       )
-      VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, FALSE, $15)
+      VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, FALSE, $17)
       RETURNING *`,
       [
         title,
@@ -188,6 +193,8 @@ async function saveTransactionAttachments(files, {
         attachmentCategory || 'Supporting Document',
         cleanOrig,
         mime,
+        redactionStatus,
+        JSON.stringify(scanResult.boxes || []),
         userId
       ]
     );

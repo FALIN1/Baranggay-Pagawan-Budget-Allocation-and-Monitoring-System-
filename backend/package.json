@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.99.1",
+    "barangay-pagawan-budget-system": "file:..",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.6",
     "dotenv": "^16.4.5",
@@ -17,9 +18,13 @@
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1",
     "multer": "^2.1.1",
     "nodemailer": "^10.6.2",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.20.0",
+    "xlsx": "^0.18.5",
     "yazl": "^3.3.1"
   },
   "devDependencies": {
