@@ -16,10 +16,10 @@ const {
 const { inferMimeType } = require('../utils/attachments');
 const { downloadPrivateObjectBuffer, deletePrivateObject, DEFAULT_BUCKET } = require('../utils/storage');
 
-const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
+const RESIDENT_ADMIN_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.SECRETARY];
 
-// GET /api/users - List users (Creator sees all except sensitive hashes; Admins see Residents + own/official directory)
-router.get('/', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+// GET /api/users - List users (Creator sees all except sensitive hashes; Captain & Secretary see Residents + official directory)
+router.get('/', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const { role, status, search } = req.query;
 
   try {
@@ -59,7 +59,7 @@ router.get('/', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
 });
 
 // GET /api/users/:id
-router.get('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+router.get('/:id', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
@@ -83,7 +83,7 @@ router.get('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) =
 });
 
 // PUT /api/users/:id/approve - Approve pending Resident registration
-router.put('/:id/approve', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+router.put('/:id/approve', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
@@ -111,7 +111,7 @@ router.put('/:id/approve', authenticateToken, roleCheck(STAFF_ROLES), async (req
 });
 
 // PUT /api/users/:id/reject - Reject pending Resident registration
-router.put('/:id/reject', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+router.put('/:id/reject', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
@@ -144,7 +144,7 @@ router.put('/:id/reject', authenticateToken, roleCheck(STAFF_ROLES), async (req,
 });
 
 // PUT /api/users/:id/suspend - Suspend or reactivate Resident account
-router.put('/:id/suspend', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+router.put('/:id/suspend', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
@@ -194,7 +194,7 @@ router.put('/:id/suspend', authenticateToken, roleCheck(STAFF_ROLES), async (req
 });
 
 // DELETE /api/users/:id - Delete Resident account only
-router.delete('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+router.delete('/:id', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
@@ -230,8 +230,8 @@ router.delete('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res
   }
 });
 
-// GET /api/users/:id/valid-id - authenticated admin/Creator access to private resident Valid ID in Supabase Storage
-router.get('/:id/valid-id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+// GET /api/users/:id/valid-id - authenticated Creator/Captain/Secretary access to private resident Valid ID in Supabase Storage
+router.get('/:id/valid-id', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
@@ -265,7 +265,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
 
   const isSelf = req.user.id === targetId;
-  const isStaff = STAFF_ROLES.includes(req.user.role);
+  const isStaff = RESIDENT_ADMIN_ROLES.includes(req.user.role);
 
   if (!isSelf && !isStaff) {
     await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted to modify user #${targetId}`, req.ip);

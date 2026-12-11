@@ -875,7 +875,7 @@ export const Expenditures: React.FC = () => {
               </div>
               <div>
                 <p className="text-[10px] font-bold uppercase text-gray-400">Recorded By</p>
-                <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.recorded_by_name || 'System Admin'}</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingExp.recorded_by_name || 'System Official'}</p>
               </div>
               {viewingExp.approved_by_name && (
                 <div>

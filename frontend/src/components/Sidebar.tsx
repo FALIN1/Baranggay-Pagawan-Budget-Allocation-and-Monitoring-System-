@@ -39,7 +39,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { to: '/admin/funds', label: 'Fund Status', icon: DollarSign, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
     { to: '/admin/documents', label: 'Documents', icon: FolderOpen, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
     { to: '/admin/reports', label: 'Reports', icon: ClipboardList, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
-    { to: '/admin/accounts', label: 'Account Management', icon: Users, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/accounts', label: 'Account Management', icon: Users, roles: ['creator', 'barangay_captain', 'barangay_secretary'] },
     { to: '/admin/audit', label: 'Audit Log', icon: ShieldAlert, roles: ['creator', 'barangay_captain'] },
   ];
 

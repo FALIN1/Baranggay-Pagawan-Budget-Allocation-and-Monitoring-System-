@@ -54,7 +54,7 @@ router.get('/', authenticateToken, async (req, res) => {
     `;
     const params = [];
 
-    if (String(include_reversed) !== '1' && String(include_reversed) !== 'true') {
+    if (isResident || (String(include_reversed) !== '1' && String(include_reversed) !== 'true')) {
       query += ' AND COALESCE(i.is_reversed, FALSE) = FALSE';
     }
     if (category) {
@@ -204,6 +204,9 @@ router.get('/:id', authenticateToken, async (req, res) => {
     if (!record) return res.status(404).json({ message: 'Income record not found.' });
 
     const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident && record.is_reversed) {
+      return res.status(404).json({ message: 'Income record not found.' });
+    }
     const allAtts = isResident ? [] : ((await loadAttachmentsMap('income_record_id', [record.id], true)).get(record.id) || []);
     const creatorIds = await getCreatorIdSet(db);
     const redactedRecord = redactCreatorMetadata(record, creatorIds, req.user.role);

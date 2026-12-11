@@ -154,8 +154,8 @@ export const App: React.FC = () => {
             <Route path="/admin/documents" element={<Documents />} />
             <Route path="/admin/reports" element={<Reports />} />
 
-            {/* Admin account management (Creator, Barangay Captain, Barangay Treasurer, Barangay Secretary) */}
-            <Route element={<RoleGate allowedRoles={['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary']} />}>
+            {/* Account management (Creator, Barangay Captain, Barangay Secretary) */}
+            <Route element={<RoleGate allowedRoles={['creator', 'barangay_captain', 'barangay_secretary']} />}>
               <Route path="/admin/accounts" element={<Accounts />} />
             </Route>
 

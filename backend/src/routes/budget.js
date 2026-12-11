@@ -117,6 +117,10 @@ router.get('/', authenticateToken, async (req, res) => {
     `;
     const params = [];
 
+    const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident) {
+      query += " AND b.approval_status = 'Approved' AND b.status != 'cancelled'";
+    }
     if (department) {
       params.push(department);
       query += ` AND b.department = $${params.length}`;
@@ -266,6 +270,7 @@ router.get('/aip-submissions', authenticateToken, async (req, res) => {
       await ensureAipSubmissionHeader(aip_year);
     }
 
+    const isResident = req.user.role === ROLES.RESIDENT;
     const submissions = await db.all(`
       SELECT s.*,
              u1.full_name AS submitted_by_name,
@@ -277,6 +282,7 @@ router.get('/aip-submissions', authenticateToken, async (req, res) => {
       LEFT JOIN users u2 ON s.reviewed_by = u2.id
       LEFT JOIN users u3 ON s.approved_by = u3.id
       LEFT JOIN users u4 ON s.rejected_by = u4.id
+      ${isResident ? "WHERE s.status = 'Approved'" : ''}
       ORDER BY s.aip_year DESC
     `);
 
@@ -586,6 +592,10 @@ router.get('/revisions', authenticateToken, async (req, res) => {
     `;
     const params = [];
 
+    const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident) {
+      query += " AND r.status = 'Approved'";
+    }
     if (year) {
       params.push(parseInt(year, 10));
       query += ` AND r.aip_year = $${params.length}`;
@@ -602,7 +612,6 @@ router.get('/revisions', authenticateToken, async (req, res) => {
     query += ' ORDER BY r.created_at DESC, r.id DESC';
     const revisions = await db.all(query, params);
 
-    const isResident = req.user.role === ROLES.RESIDENT;
     const attMap = isResident ? new Map() : await loadAttachmentsMap('revision_id', revisions.map(r => r.id), false);
 
     const revIds = revisions.map(r => Number(r.id)).filter(Boolean);
@@ -1146,10 +1155,23 @@ router.get('/:id', authenticateToken, async (req, res) => {
       [req.params.id]
     );
     if (!item) return res.status(404).json({ message: 'Budget item not found.' });
+    const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident && (item.approval_status !== 'Approved' || item.status === 'cancelled')) {
+      return res.status(403).json({ message: 'Forbidden. Unapproved or cancelled projects are not public.' });
+    }
     const [withSdgs] = await attachSdgsToProjects([item]);
-    const summary = await getProjectDocSummary(withSdgs);
-    const revisions = await db.all('SELECT * FROM aip_budget_revisions WHERE budget_item_id = $1 ORDER BY created_at DESC', [item.id]);
-    res.json({ ...withSdgs, ...summary, revisions });
+    const creatorIds = await getCreatorIdSet(db);
+    const redactedItem = redactCreatorMetadata(withSdgs, creatorIds, req.user.role);
+    const summary = isResident ? { documents: [] } : await getProjectDocSummary(withSdgs);
+    const revisions = await db.all(
+      `SELECT * FROM aip_budget_revisions WHERE budget_item_id = $1 ${isResident ? "AND status = 'Approved'" : ''} ORDER BY created_at DESC`,
+      [item.id]
+    );
+    res.json({
+      ...redactedItem,
+      ...summary,
+      revisions: revisions.map(r => redactCreatorMetadata(r, creatorIds, req.user.role))
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving budget item.' });

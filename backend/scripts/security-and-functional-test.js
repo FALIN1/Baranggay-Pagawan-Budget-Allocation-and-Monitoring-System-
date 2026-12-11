@@ -722,6 +722,66 @@ async function runTests() {
     assert.strictEqual(missingDocRes.status, 404);
     pass('All 22 file formats, SVG XSS sanitization, storage key normalization, and 404 handling');
 
+    // 12. System-wide 5-role matrix & zero separate "admin" role enforcement
+    const fakeAdminReg = await reqJson(baseUrl, 'POST', '/api/auth/register', {
+      body: { username: 'bad_admin', password: 'StrongPassword123!', full_name: 'Bad Admin', role: 'admin', email: 'badadmin@example.com' }
+    });
+    assert.strictEqual(fakeAdminReg.status, 403, 'Public registration must reject role=admin');
+
+    const fakeAdminInvite = await reqJson(baseUrl, 'POST', '/api/invitations', {
+      token: creatorToken,
+      body: { role: 'admin', full_name: 'Fake Admin', email: 'fakeadmin@example.com' }
+    });
+    assert.strictEqual(fakeAdminInvite.status, 400, 'Invitation system must reject role=admin');
+
+    // Barangay Secretary cannot write financial records or view audit logs
+    const secBudget = await reqJson(baseUrl, 'POST', '/api/budget', {
+      token: adminTokens.barangay_secretary,
+      body: { title: 'Unauth Sec Project', department: 'Health', category: 'MOOE', allocated_amount: 1000, funding_source: 'General Fund', aip_year: 2024 }
+    });
+    assert.strictEqual(secBudget.status, 403);
+    const secIncome = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: adminTokens.barangay_secretary,
+      body: { source: 'Test', amount: 100, date: '2024-01-01', fiscal_year: 2024, category: 'Local Taxes & Fees', funding_source: 'General Fund' }
+    });
+    assert.strictEqual(secIncome.status, 403);
+    const secAudit = await reqJson(baseUrl, 'GET', '/api/audit', { token: adminTokens.barangay_secretary });
+    assert.strictEqual(secAudit.status, 403);
+
+    // Barangay Treasurer cannot approve AIP, view Audit Log, or manage Resident accounts
+    const treasApprove = await reqJson(baseUrl, 'POST', '/api/budget/aip/2024/review', {
+      token: adminTokens.barangay_treasurer,
+      body: { action: 'approve' }
+    });
+    assert.strictEqual(treasApprove.status, 403);
+    const treasAudit = await reqJson(baseUrl, 'GET', '/api/audit', { token: adminTokens.barangay_treasurer });
+    assert.strictEqual(treasAudit.status, 403);
+    const treasUsers = await reqJson(baseUrl, 'GET', '/api/users', { token: adminTokens.barangay_treasurer });
+    assert.strictEqual(treasUsers.status, 403);
+
+    // Barangay Captain cannot create admin invitations, and Resident cannot see draft AIP or pending expenditures or private docs
+    const capInvite = await reqJson(baseUrl, 'POST', '/api/invitations', {
+      token: adminTokens.barangay_captain,
+      body: { role: 'barangay_secretary', full_name: 'Test Sec', email: 'testsec@example.com' }
+    });
+    assert.strictEqual(capInvite.status, 403);
+
+    // Create a Draft project (FY 2025 already created by Creator) and verify Resident cannot see Draft projects
+    const resBudgetList = await reqJson(baseUrl, 'GET', '/api/budget', { token: residentToken });
+    assert.strictEqual(resBudgetList.status, 200);
+    assert(
+      resBudgetList.data.every((p) => p.approval_status === 'Approved' && p.status !== 'cancelled'),
+      'Residents must only see Approved, non-cancelled projects'
+    );
+    const resUsers = await reqJson(baseUrl, 'GET', '/api/users', { token: residentToken });
+    assert.strictEqual(resUsers.status, 403);
+    const resAudit = await reqJson(baseUrl, 'GET', '/api/audit', { token: residentToken });
+    assert.strictEqual(resAudit.status, 403);
+    const resBackups = await reqJson(baseUrl, 'GET', '/api/backups', { token: residentToken });
+    assert.strictEqual(resBackups.status, 403);
+
+    pass('Five-role separation, zero separate admin role, and Resident public-only enforcement');
+
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {
       console.log(`[${r.status}] ${r.name}`);

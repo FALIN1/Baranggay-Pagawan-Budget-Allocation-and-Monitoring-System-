@@ -73,7 +73,10 @@ router.get('/', authenticateToken, async (req, res) => {
     `;
     const params = [];
 
-    if (String(include_reversed) !== '1' && String(include_reversed) !== 'true') {
+    const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident) {
+      query += " AND e.status = 'approved' AND COALESCE(e.is_reversed, FALSE) = FALSE";
+    } else if (String(include_reversed) !== '1' && String(include_reversed) !== 'true') {
       query += ' AND COALESCE(e.is_reversed, FALSE) = FALSE';
     }
     if (department) {
@@ -117,7 +120,6 @@ router.get('/', authenticateToken, async (req, res) => {
     query += ' ORDER BY e.date DESC, e.id DESC';
     const records = await db.all(query, params);
 
-    const isResident = req.user.role === ROLES.RESIDENT;
     const attMap = isResident ? new Map() : await loadAttachmentsMap('expenditure_record_id', records.map(r => r.id), false);
     const creatorIds = await getCreatorIdSet(db);
 
@@ -177,6 +179,9 @@ router.get('/:id', authenticateToken, async (req, res) => {
     if (!record) return res.status(404).json({ message: 'Expenditure record not found.' });
 
     const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident && (record.status !== 'approved' || record.is_reversed)) {
+      return res.status(403).json({ message: 'Forbidden. Unapproved or reversed expenditure records are not public.' });
+    }
     const allAtts = isResident ? [] : ((await loadAttachmentsMap('expenditure_record_id', [record.id], true)).get(record.id) || []);
     const creatorIds = await getCreatorIdSet(db);
     const redactedAtts = allAtts.map(a => redactCreatorMetadata(a, creatorIds, req.user.role));

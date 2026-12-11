@@ -312,7 +312,7 @@ export const Documents: React.FC = () => {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-450">Uploader:</span>
-                  <span className="truncate max-w-[120px]">{doc.uploaded_by_name || 'System Admin'}</span>
+                  <span className="truncate max-w-[120px]">{doc.uploaded_by_name || 'System Official'}</span>
                 </div>
               </div>
 

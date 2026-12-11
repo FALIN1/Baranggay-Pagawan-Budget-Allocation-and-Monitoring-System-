@@ -810,7 +810,7 @@ export const Income: React.FC = () => {
               </div>
               <div>
                 <p className="text-[10px] font-bold uppercase text-gray-400">Recorded By</p>
-                <p className="font-semibold text-gray-800 mt-0.5">{viewingRecord.recorded_by_name || 'System Admin'}</p>
+                <p className="font-semibold text-gray-800 mt-0.5">{viewingRecord.recorded_by_name || 'System Official'}</p>
               </div>
               <div className="col-span-2 sm:col-span-3">
                 <p className="text-[10px] font-bold uppercase text-gray-400">Description</p>
