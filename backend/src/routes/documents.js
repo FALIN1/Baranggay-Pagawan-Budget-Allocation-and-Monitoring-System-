@@ -8,6 +8,7 @@ const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { parseChecklist, syncBudgetItemDocumentStatus } = require('../utils/projectDocuments');
 const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
+const { hasPermission, requirePermission } = require('../config/permissions');
 const { DISALLOWED_EXTS, scanAndValidateUploadedFile } = require('../utils/fileScanner');
 const {
   supportingUpload,
@@ -156,8 +157,8 @@ router.post(
       return res.status(400).json({ message: 'Target transaction, revision, or project ID is required.' });
     }
 
-    if (req.user.role === ROLES.SECRETARY && (incomeId || expId)) {
-      return res.status(403).json({ message: 'Only Creator, Barangay Captain, or Barangay Treasurer can attach financial transaction documents.' });
+    if ((incomeId || expId) && !hasPermission(req.user.role, 'DOCUMENTS_FINANCIAL_ATTACH')) {
+      return res.status(403).json({ message: 'Only the Creator or Barangay Treasurer can attach financial transaction documents.' });
     }
 
     try {
@@ -251,8 +252,8 @@ router.post(
       const oldDoc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
       if (!oldDoc) return res.status(404).json({ message: 'Document not found.' });
 
-      if (req.user.role === ROLES.SECRETARY && (oldDoc.income_record_id || oldDoc.expenditure_record_id)) {
-        return res.status(403).json({ message: 'Only Creator, Barangay Captain, or Barangay Treasurer can replace financial attachments.' });
+      if ((oldDoc.income_record_id || oldDoc.expenditure_record_id) && !hasPermission(req.user.role, 'DOCUMENTS_FINANCIAL_ATTACH')) {
+        return res.status(403).json({ message: 'Only the Creator or Barangay Treasurer can replace financial attachments.' });
       }
 
       const createdList = await saveTransactionAttachments([req.file], {
@@ -423,13 +424,32 @@ function authorizeDocAccess(doc, user) {
   const isInternalAttachment = Boolean(
     doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id
   );
-  if (user.role === ROLES.RESIDENT) {
-    const isPublic = doc.is_public === true || doc.is_public === 1 || String(doc.is_public).toLowerCase() === 'true';
-    const visOk = !doc.visibility || String(doc.visibility).toLowerCase() === 'public';
-    const isArchived = doc.is_archived === true || doc.is_archived === 1;
-    if (isInternalAttachment || !isPublic || !visOk || isArchived) {
+  const isPublic = doc.is_public === true || doc.is_public === 1 || String(doc.is_public).toLowerCase() === 'true';
+  const visOk = !doc.visibility || String(doc.visibility).toLowerCase() === 'public';
+  const isArchived = doc.is_archived === true || doc.is_archived === 1;
+
+  if (user.role === ROLES.CREATOR || user.role === ROLES.CAPTAIN) {
+    return true;
+  }
+
+  if (user.role === ROLES.TREASURER) {
+    // Treasurer: public docs, project/financial/revision attachments, or own uploads
+    return isPublic || isInternalAttachment || Number(doc.uploaded_by) === Number(user.id);
+  }
+
+  if (user.role === ROLES.SECRETARY) {
+    // Secretary: public docs, administrative/library/AIP project docs, or own uploads;
+    // confidential income/expenditure transaction attachments remain restricted to Creator/Treasurer/Captain
+    const isFinanceTxnAttachment = Boolean(doc.income_record_id || doc.expenditure_record_id);
+    if (isFinanceTxnAttachment && !isPublic && Number(doc.uploaded_by) !== Number(user.id)) {
       return false;
     }
+    return true;
+  }
+
+  // Resident: strictly public, non-archived, non-internal documents
+  if (isInternalAttachment || !isPublic || !visOk || isArchived) {
+    return false;
   }
   return true;
 }
@@ -567,14 +587,14 @@ router.delete('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res
 // GET /api/documents/export-zip
 router.get('/export-zip', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
   try {
-    const docs = await db.all(
+    const docs = (await db.all(
       `SELECT * FROM documents
        WHERE budget_item_id IS NULL
          AND income_record_id IS NULL
          AND expenditure_record_id IS NULL
          AND revision_id IS NULL
          AND COALESCE(is_archived, FALSE) = FALSE`
-    );
+    )).filter((doc) => authorizeDocAccess(doc, req.user));
     if (docs.length === 0) {
       return res.status(400).json({ message: 'No documents to export.' });
     }

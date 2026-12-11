@@ -13,10 +13,11 @@ const {
   validatePasswordStrength,
   sanitizePlainText
 } = require('../config/security');
+const { getAllowedRoles } = require('../config/permissions');
 const { inferMimeType } = require('../utils/attachments');
 const { downloadPrivateObjectBuffer, deletePrivateObject, DEFAULT_BUCKET } = require('../utils/storage');
 
-const RESIDENT_ADMIN_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.SECRETARY];
+const RESIDENT_ADMIN_ROLES = getAllowedRoles('RESIDENT_ACCOUNTS_MANAGE');
 
 // GET /api/users - List users (Creator sees all except sensitive hashes; Captain & Secretary see Residents + official directory)
 router.get('/', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {

@@ -4,6 +4,7 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
+const { getAllowedRoles } = require('../config/permissions');
 const {
   supportingUpload,
   SUPPORTING_ALLOWED_EXTS,
@@ -20,8 +21,8 @@ const {
   getFiscalYearFinancialSummary
 } = require('../utils/accounting');
 
-const FINANCE_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER];
-const APPROVE_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN];
+const FINANCE_ROLES = getAllowedRoles('EXPENDITURES_RECORD');
+const APPROVE_ROLES = getAllowedRoles('EXPENDITURES_APPROVE');
 
 function parseValidDate(dateStr) {
   if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr).trim())) return null;

@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { DashboardStats, DashboardCharts } from '../types';
 import { formatCurrency, formatDate, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
 import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
+import { hasPermission } from '../utils/permissions';
 import { 
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, 
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
@@ -315,7 +316,7 @@ export const Dashboard: React.FC = () => {
       <div className="bg-white p-5 rounded-xl border border-gray-200 shadow-sm">
         <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-4">Quick Actions</h3>
         <div className="flex flex-wrap gap-2.5 sm:gap-3">
-          {['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '') && (
+          {hasPermission(user?.role, 'AIP_DRAFT_MANAGE') && (
             <>
               <button 
                 onClick={() => handleQuickAction('/admin/budget?action=new-aip')}
@@ -338,48 +339,54 @@ export const Dashboard: React.FC = () => {
                 <Wallet size={16} />
                 <span>Add Budget Allocation</span>
               </button>
-              <button 
-                onClick={() => handleQuickAction('/admin/income?action=new')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 text-white text-xs font-bold rounded-lg hover:bg-emerald-850 transition-colors"
-              >
-                <Plus size={16} />
-                <span>Record Income</span>
-              </button>
-              <button 
-                onClick={() => handleQuickAction('/admin/expenditures?action=new')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-amber-700 text-white text-xs font-bold rounded-lg hover:bg-amber-850 transition-colors"
-              >
-                <Plus size={16} />
-                <span>Record Expenditure</span>
-              </button>
             </>
           )}
-          {['creator', 'barangay_captain'].includes(user?.role || '') && (
-            <>
-              <button 
-                onClick={() => handleQuickAction('/admin/expenditures?status=pending')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-indigo-700 text-white text-xs font-bold rounded-lg hover:bg-indigo-850 transition-colors"
-              >
-                <Clock size={16} />
-                <span>Approve Pending Disbursements</span>
-              </button>
-              <button 
-                onClick={() => handleQuickAction('/admin/accounts')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-sky-700 text-white text-xs font-bold rounded-lg hover:bg-sky-850 transition-colors"
-              >
-                <UserCog size={16} />
-                <span>Manage User Accounts</span>
-              </button>
-              <button 
-                onClick={() => handleQuickAction('/admin/audit')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-purple-700 text-white text-xs font-bold rounded-lg hover:bg-purple-800 transition-colors"
-              >
-                <ShieldAlert size={16} />
-                <span>Audit Logs</span>
-              </button>
-            </>
+          {hasPermission(user?.role, 'INCOME_MANAGE') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/income?action=new')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-emerald-700 text-white text-xs font-bold rounded-lg hover:bg-emerald-850 transition-colors"
+            >
+              <Plus size={16} />
+              <span>Record Income</span>
+            </button>
           )}
-          {user?.role === 'creator' && (
+          {hasPermission(user?.role, 'EXPENDITURES_RECORD') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/expenditures?action=new')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-amber-700 text-white text-xs font-bold rounded-lg hover:bg-amber-850 transition-colors"
+            >
+              <Plus size={16} />
+              <span>Record Expenditure</span>
+            </button>
+          )}
+          {hasPermission(user?.role, 'EXPENDITURES_APPROVE') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/expenditures?status=pending')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-indigo-700 text-white text-xs font-bold rounded-lg hover:bg-indigo-850 transition-colors"
+            >
+              <Clock size={16} />
+              <span>Approve Pending Disbursements</span>
+            </button>
+          )}
+          {hasPermission(user?.role, 'RESIDENT_ACCOUNTS_MANAGE') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/accounts')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-sky-700 text-white text-xs font-bold rounded-lg hover:bg-sky-850 transition-colors"
+            >
+              <UserCog size={16} />
+              <span>Manage User Accounts</span>
+            </button>
+          )}
+          {hasPermission(user?.role, 'AUDIT_LOG_VIEW') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/audit')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-purple-700 text-white text-xs font-bold rounded-lg hover:bg-purple-800 transition-colors"
+            >
+              <ShieldAlert size={16} />
+              <span>Audit Logs</span>
+            </button>
+          )}
+          {hasPermission(user?.role, 'ADMIN_INVITATIONS_MANAGE') && (
             <button 
               onClick={() => handleQuickAction('/admin/accounts?tab=invitations')}
               className="flex items-center gap-2 px-4 py-2.5 bg-blue-700 text-white text-xs font-bold rounded-lg hover:bg-blue-800 transition-colors"
@@ -388,23 +395,23 @@ export const Dashboard: React.FC = () => {
               <span>Invite Barangay Official</span>
             </button>
           )}
-          {['creator', 'barangay_captain', 'barangay_secretary'].includes(user?.role || '') && (
-            <>
-              <button 
-                onClick={() => handleQuickAction('/admin/documents?action=upload')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-bold rounded-lg hover:bg-teal-850 transition-colors"
-              >
-                <Plus size={16} />
-                <span>Upload Document</span>
-              </button>
-              <button 
-                onClick={() => handleQuickAction('/admin/reports')}
-                className="flex items-center gap-2 px-4 py-2.5 bg-slate-700 text-white text-xs font-bold rounded-lg hover:bg-slate-850 transition-colors"
-              >
-                <FileSpreadsheet size={16} />
-                <span>Generate Reports</span>
-              </button>
-            </>
+          {hasPermission(user?.role, 'DOCUMENTS_LIBRARY_UPLOAD') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/documents?action=upload')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-bold rounded-lg hover:bg-teal-850 transition-colors"
+            >
+              <Plus size={16} />
+              <span>Upload Document</span>
+            </button>
+          )}
+          {hasPermission(user?.role, 'REPORTS_CREATE') && (
+            <button 
+              onClick={() => handleQuickAction('/admin/reports')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-slate-700 text-white text-xs font-bold rounded-lg hover:bg-slate-850 transition-colors"
+            >
+              <FileSpreadsheet size={16} />
+              <span>Generate Reports</span>
+            </button>
           )}
         </div>
       </div>

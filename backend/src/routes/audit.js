@@ -4,9 +4,10 @@ const { db } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { ROLES, getRoleLabel } = require('../config/security');
+const { requirePermission } = require('../config/permissions');
 
 // GET /api/audit - list audit logs (Creator & Barangay Captain)
-router.get('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
+router.get('/', authenticateToken, requirePermission('AUDIT_LOG_VIEW'), async (req, res) => {
   const { action, startDate, endDate, search } = req.query;
 
   try {

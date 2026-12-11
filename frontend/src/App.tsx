@@ -145,14 +145,18 @@ export const App: React.FC = () => {
 
           {/* Admin Dashboard Protected Routes */}
           <Route element={<AdminLayout />}>
-            {/* General admin access */}
+            {/* General official access */}
             <Route path="/admin/dashboard" element={<Dashboard />} />
             <Route path="/admin/budget" element={<Budget />} />
-            <Route path="/admin/income" element={<Income />} />
-            <Route path="/admin/expenditures" element={<Expenditures />} />
-            <Route path="/admin/funds" element={<Funds />} />
             <Route path="/admin/documents" element={<Documents />} />
             <Route path="/admin/reports" element={<Reports />} />
+
+            {/* Financial monitoring & operations (Creator, Barangay Captain, Barangay Treasurer) */}
+            <Route element={<RoleGate allowedRoles={['creator', 'barangay_captain', 'barangay_treasurer']} />}>
+              <Route path="/admin/income" element={<Income />} />
+              <Route path="/admin/expenditures" element={<Expenditures />} />
+              <Route path="/admin/funds" element={<Funds />} />
+            </Route>
 
             {/* Account management (Creator, Barangay Captain, Barangay Secretary) */}
             <Route element={<RoleGate allowedRoles={['creator', 'barangay_captain', 'barangay_secretary']} />}>

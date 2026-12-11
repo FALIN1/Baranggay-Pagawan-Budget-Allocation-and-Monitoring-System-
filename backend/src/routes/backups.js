@@ -4,10 +4,11 @@ const { logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { ROLES } = require('../config/security');
+const { requirePermission } = require('../config/permissions');
 const { createSystemBackup, downloadBackupBuffer } = require('../utils/backup');
 
 // GET /api/backups
-router.get('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), (req, res) => {
+router.get('/', authenticateToken, requirePermission('BACKUPS_MANAGE'), (req, res) => {
   res.json({
     encryptionConfigured: Boolean(process.env.BACKUP_ENCRYPTION_KEY),
     storageMode: 'supabase-private-storage'
@@ -15,7 +16,7 @@ router.get('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), (r
 });
 
 // POST /api/backups - create encrypted PostgreSQL snapshot in private storage
-router.post('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
+router.post('/', authenticateToken, requirePermission('BACKUPS_MANAGE'), async (req, res) => {
   try {
     const result = await createSystemBackup();
     await logAudit(
@@ -37,7 +38,7 @@ router.post('/', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), a
 });
 
 // GET /api/backups/:filename/download
-router.get('/:filename/download', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN]), async (req, res) => {
+router.get('/:filename/download', authenticateToken, requirePermission('BACKUPS_MANAGE'), async (req, res) => {
   try {
     const buf = await downloadBackupBuffer(req.params.filename);
     const safeFilename = String(req.params.filename || 'backup.json').replace(/[\r\n"]/g, '_');

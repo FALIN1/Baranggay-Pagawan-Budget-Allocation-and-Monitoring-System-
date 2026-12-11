@@ -4,6 +4,7 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { ROLES } = require('../config/security');
+const { getAllowedRoles } = require('../config/permissions');
 const {
   round2,
   getFundAliases,
@@ -14,7 +15,7 @@ const {
   hasApprovedAipForYear
 } = require('../utils/accounting');
 
-const FINANCE_ADMIN_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER];
+const FINANCE_ADMIN_ROLES = getAllowedRoles('FUNDS_MANAGE');
 
 // GET /api/funds/releases
 router.get('/releases', authenticateToken, async (req, res) => {

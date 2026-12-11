@@ -93,7 +93,7 @@ export const Income: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const [searchParams] = useSearchParams();
-  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+  const isAdmin = ['creator', 'barangay_treasurer'].includes(user?.role || '');
 
   useEffect(() => {
     if (isAdmin && searchParams.get('action') === 'new') {

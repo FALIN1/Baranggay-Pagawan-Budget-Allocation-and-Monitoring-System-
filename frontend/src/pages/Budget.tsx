@@ -143,7 +143,7 @@ export const Budget: React.FC = () => {
   const [revisionModalProjectId, setRevisionModalProjectId] = useState<number | null>(null);
   const [isRevisionsOpen, setIsRevisionsOpen] = useState(false);
 
-  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+  const isAdmin = ['creator', 'barangay_treasurer'].includes(user?.role || '');
   const canManageProjectDocs = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
 
   useEffect(() => {

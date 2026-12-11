@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
+const { requirePermission } = require('../config/permissions');
 const { sendAdminInvitationEmail } = require('../utils/otpDelivery');
 const {
   ROLES,
@@ -39,7 +40,7 @@ async function expireOverdueInvitations() {
 }
 
 // GET /api/invitations - Creator-only view of all invitations and the 3 administrative positions
-router.get('/', authenticateToken, roleCheck([ROLES.CREATOR]), async (req, res) => {
+router.get('/', authenticateToken, requirePermission('ADMIN_INVITATIONS_MANAGE'), async (req, res) => {
   try {
     await expireOverdueInvitations();
 
@@ -81,7 +82,7 @@ router.get('/', authenticateToken, roleCheck([ROLES.CREATOR]), async (req, res) 
 });
 
 // POST /api/invitations - Creator-only: create & email a single-use invitation for one of the 3 official positions
-router.post('/', authenticateToken, roleCheck([ROLES.CREATOR]), async (req, res) => {
+router.post('/', authenticateToken, requirePermission('ADMIN_INVITATIONS_MANAGE'), async (req, res) => {
   const { role, full_name, email, expires_hours } = req.body;
   const cleanRole = String(role || '').trim();
   const cleanName = sanitizePlainText(full_name, 120);
@@ -168,7 +169,7 @@ router.post('/', authenticateToken, roleCheck([ROLES.CREATOR]), async (req, res)
 });
 
 // POST /api/invitations/:id/revoke - Creator-only: revoke an unused Pending invitation
-router.post('/:id/revoke', authenticateToken, roleCheck([ROLES.CREATOR]), async (req, res) => {
+router.post('/:id/revoke', authenticateToken, requirePermission('ADMIN_INVITATIONS_MANAGE'), async (req, res) => {
   try {
     const inv = await db.get('SELECT * FROM admin_invitations WHERE id = $1', [req.params.id]);
     if (!inv) return res.status(404).json({ message: 'Invitation not found.' });
@@ -198,7 +199,7 @@ router.post('/:id/revoke', authenticateToken, roleCheck([ROLES.CREATOR]), async 
 });
 
 // POST /api/invitations/replace - Creator-only: replace an active admin & issue new invitation
-router.post('/replace', authenticateToken, roleCheck([ROLES.CREATOR]), async (req, res) => {
+router.post('/replace', authenticateToken, requirePermission('ADMIN_INVITATIONS_MANAGE'), async (req, res) => {
   const { role, full_name, email, expires_hours } = req.body;
   const cleanRole = String(role || '').trim();
   const cleanName = sanitizePlainText(full_name, 120);

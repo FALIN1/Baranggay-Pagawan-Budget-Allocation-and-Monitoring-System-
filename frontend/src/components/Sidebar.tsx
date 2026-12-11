@@ -30,13 +30,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user.role);
   void isAdmin;
 
-  // Define navigation items based on roles
+  // Define navigation items based on centralized role responsibilities
   const navItems = [
     { to: '/admin/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
     { to: '/admin/budget', label: 'Budget Management', icon: Wallet, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
-    { to: '/admin/income', label: 'Income Records', icon: TrendingUp, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
-    { to: '/admin/expenditures', label: 'Expenditures', icon: TrendingDown, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
-    { to: '/admin/funds', label: 'Fund Status', icon: DollarSign, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
+    { to: '/admin/income', label: 'Income Records', icon: TrendingUp, roles: ['creator', 'barangay_captain', 'barangay_treasurer'] },
+    { to: '/admin/expenditures', label: 'Expenditures', icon: TrendingDown, roles: ['creator', 'barangay_captain', 'barangay_treasurer'] },
+    { to: '/admin/funds', label: 'Fund Status', icon: DollarSign, roles: ['creator', 'barangay_captain', 'barangay_treasurer'] },
     { to: '/admin/documents', label: 'Documents', icon: FolderOpen, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
     { to: '/admin/reports', label: 'Reports', icon: ClipboardList, roles: ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'] },
     { to: '/admin/accounts', label: 'Account Management', icon: Users, roles: ['creator', 'barangay_captain', 'barangay_secretary'] },

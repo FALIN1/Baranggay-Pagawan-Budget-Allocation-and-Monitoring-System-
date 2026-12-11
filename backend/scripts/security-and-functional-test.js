@@ -759,12 +759,45 @@ async function runTests() {
     const treasUsers = await reqJson(baseUrl, 'GET', '/api/users', { token: adminTokens.barangay_treasurer });
     assert.strictEqual(treasUsers.status, 403);
 
-    // Barangay Captain cannot create admin invitations, and Resident cannot see draft AIP or pending expenditures or private docs
+    // Barangay Captain cannot create admin invitations or perform Treasurer-only financial recording
     const capInvite = await reqJson(baseUrl, 'POST', '/api/invitations', {
       token: adminTokens.barangay_captain,
       body: { role: 'barangay_secretary', full_name: 'Test Sec', email: 'testsec@example.com' }
     });
     assert.strictEqual(capInvite.status, 403);
+    const capIncome = await reqJson(baseUrl, 'POST', '/api/income', {
+      token: adminTokens.barangay_captain,
+      body: { source: 'Cap Income', amount: 100, date: '2024-01-01', fiscal_year: 2024, category: 'Local Taxes & Fees', funding_source: 'General Fund' }
+    });
+    assert.strictEqual(capIncome.status, 403, 'Barangay Captain must be blocked from recording income');
+    const capBudget = await reqJson(baseUrl, 'POST', '/api/budget', {
+      token: adminTokens.barangay_captain,
+      body: { title: 'Cap Draft', department: 'Health', category: 'MOOE', allocated_amount: 1000, funding_source: 'General Fund', aip_year: 2024 }
+    });
+    assert.strictEqual(capBudget.status, 403, 'Barangay Captain must be blocked from Treasurer AIP drafting');
+    const capFundRelease = await reqJson(baseUrl, 'POST', '/api/funds/releases', {
+      token: adminTokens.barangay_captain,
+      body: { funding_source: 'General Fund', fiscal_year: 2024, amount: 1000, release_date: '2024-01-10' }
+    });
+    assert.strictEqual(capFundRelease.status, 403, 'Barangay Captain must be blocked from recording fund releases');
+    const capExp = await reqJson(baseUrl, 'POST', '/api/expenditures', {
+      token: adminTokens.barangay_captain,
+      body: { budget_item_id: 1, description: 'Cap Exp', amount: 100, date: '2024-02-01', department: 'Health', payee: 'Vendor' }
+    });
+    assert.strictEqual(capExp.status, 403, 'Barangay Captain must be blocked from recording expenditures');
+
+    // Treasurer cannot download private non-financial library document (docxDoc)
+    const treasPrivateLibDl = await fetch(`${baseUrl}/api/documents/${docxDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${adminTokens.barangay_treasurer}` }
+    });
+    assert.strictEqual(treasPrivateLibDl.status, 403, 'Treasurer must be blocked from private non-financial library documents');
+    // Secretary CAN access private non-financial library document (docxDoc) and Resident List
+    const secPrivateLibDl = await fetch(`${baseUrl}/api/documents/${docxDoc.id}/download`, {
+      headers: { Authorization: `Bearer ${adminTokens.barangay_secretary}` }
+    });
+    assert.strictEqual(secPrivateLibDl.status, 200, 'Secretary must be able to access non-financial library documents');
+    const secUsers = await reqJson(baseUrl, 'GET', '/api/users', { token: adminTokens.barangay_secretary });
+    assert.strictEqual(secUsers.status, 200, 'Secretary must be able to manage resident accounts');
 
     // Create a Draft project (FY 2025 already created by Creator) and verify Resident cannot see Draft projects
     const resBudgetList = await reqJson(baseUrl, 'GET', '/api/budget', { token: residentToken });

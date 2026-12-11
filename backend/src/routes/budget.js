@@ -4,6 +4,7 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
+const { getAllowedRoles, hasPermission, requirePermission } = require('../config/permissions');
 const {
   DEFAULT_REQUIRED_DOCUMENTS,
   parseChecklist,
@@ -33,9 +34,9 @@ const {
   normalizeProjectDbStatus
 } = require('../utils/accounting');
 
-const FINANCE_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER];
-const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
-const APPROVE_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN];
+const FINANCE_ROLES = getAllowedRoles('AIP_DRAFT_MANAGE');
+const STAFF_ROLES = getAllowedRoles('PROJECT_CHECKLIST_MANAGE');
+const APPROVE_ROLES = getAllowedRoles('AIP_REVIEW_APPROVE');
 
 async function notifyRoles(roles, message, type = 'info') {
   const targets = await db.all(
@@ -852,7 +853,7 @@ router.put(
 );
 
 // POST /api/budget/revisions/:revId/action
-router.post('/revisions/:revId/action', authenticateToken, roleCheck(FINANCE_ROLES), async (req, res) => {
+router.post('/revisions/:revId/action', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER]), async (req, res) => {
   const { action, remarks, funding_verified } = req.body || {};
   const actionMap = {
     submit: 'Submitted',
@@ -866,7 +867,10 @@ router.post('/revisions/:revId/action', authenticateToken, roleCheck(FINANCE_ROL
     return res.status(400).json({ message: "Action must be 'submit', 'under_review', 'return', 'reject', or 'approve'." });
   }
 
-  if (action !== 'submit' && !APPROVE_ROLES.includes(req.user.role)) {
+  if (action === 'submit' && !hasPermission(req.user.role, 'AIP_DRAFT_MANAGE')) {
+    return res.status(403).json({ message: 'Only the Creator or Barangay Treasurer can submit budget revisions.' });
+  }
+  if (action !== 'submit' && !hasPermission(req.user.role, 'AIP_REVIEW_APPROVE')) {
     return res.status(403).json({ message: 'Only the Creator or Barangay Captain can review, return, reject, or approve budget revisions.' });
   }
 

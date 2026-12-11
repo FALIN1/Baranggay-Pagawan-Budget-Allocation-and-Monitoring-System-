@@ -4,9 +4,10 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
 const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
+const { getAllowedRoles } = require('../config/permissions');
 const { getFiscalYearFinancialSummary, computeAipFundingStatus, formatImplementationStatus, round2 } = require('../utils/accounting');
 
-const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
+const STAFF_ROLES = getAllowedRoles('REPORTS_CREATE');
 
 async function buildLiveBreakdown(year, quarter = null, filters = {}) {
   const yr = parseInt(year, 10) || new Date().getFullYear();

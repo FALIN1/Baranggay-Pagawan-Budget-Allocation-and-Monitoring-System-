@@ -84,7 +84,7 @@ export const Expenditures: React.FC = () => {
   const [searchParams] = useSearchParams();
   const isTreasurer = user?.role === 'barangay_treasurer';
   const isCaptain = ['creator', 'barangay_captain'].includes(user?.role || '');
-  const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
+  const isAdmin = ['creator', 'barangay_treasurer'].includes(user?.role || '');
 
   useEffect(() => {
     if (isAdmin && searchParams.get('action') === 'new') {
