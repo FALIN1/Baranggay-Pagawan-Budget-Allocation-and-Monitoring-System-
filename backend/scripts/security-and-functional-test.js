@@ -965,14 +965,19 @@ async function runTests() {
     const editorBuf = Buffer.from(await staffEditor.arrayBuffer());
     assert(editorBuf.slice(0, 5).toString('latin1') === '%PDF-', 'Editor source must be the PDF bytes');
 
-    // Failed redaction status MUST block preview and download (423) and never fall back to original
+    // CRITICAL retrieval fix: a read must NEVER fail (423) or rewrite the row
+    // merely because a status label says 'failed'. Preview/download serve the
+    // EXISTING stored servant copy exactly as-is (read-only), and the
+    // 'failed' label alone never falls back to the private original.
     await db.run("UPDATE documents SET redaction_status = 'failed' WHERE id = $1", [piiDoc.id]);
     const failedPreviewRes = await reqJson(baseUrl, 'GET', `/api/documents/${piiDoc.id}/preview-data`, { token: creatorToken });
-    assert.strictEqual(failedPreviewRes.status, 423, 'Failed redaction must block preview');
+    assert.strictEqual(failedPreviewRes.status, 200, 'Failed label must not block preview of the existing stored copy');
     const failedDlRes = await fetch(`${baseUrl}/api/documents/${piiDoc.id}/download`, {
       headers: { Authorization: `Bearer ${residentToken}` }
     });
-    assert.strictEqual(failedDlRes.status, 423, 'Failed redaction must block download');
+    assert.strictEqual(failedDlRes.status, 200, 'Failed label must not block download of the existing stored copy');
+    // Restore the completed label for the remainder of section 13.
+    await db.run("UPDATE documents SET redaction_status = 'completed' WHERE id = $1", [piiDoc.id]);
 
     // CSV / TXT preview conversion check
     const csvForm = new FormData();
@@ -1035,8 +1040,8 @@ async function runTests() {
     assert.strictEqual(pngPreview.data.redaction_status, 'completed');
 
     // Legacy pre-v4 document (redaction_status = 'none', no redacted_file_path):
-    // first read builds a verified copy from STORED boxes only (zero boxes here).
-    // Automatic guessing no longer runs, so stored plaintext is honored as-is.
+    // first read serves the EXISTING untouched upload exactly as-is (read-only;
+    // no copy is manufactured or stored by a GET). Automatic guessing never runs.
     const { uploadPrivateObject } = require('../src/utils/storage');
     const legacyPdf = await PDFDocument.create();
     legacyPdf.addPage([600, 800]).drawText('Legacy Voucher\nTIN: 987-654-321-000\nEmail: legacy@pagawan.test', { x: 50, y: 700, size: 12 });
@@ -1050,8 +1055,8 @@ async function runTests() {
       [legacyKey, legacyBytes.length, creatorId]
     );
     const legacyPreview = await reqJson(baseUrl, 'GET', `/api/documents/${legacyIns.id}/preview-data`, { token: residentToken });
-    assert.strictEqual(legacyPreview.status, 200, 'Legacy document must build its served copy on first read');
-    assert.strictEqual(legacyPreview.data.redaction_status, 'completed');
+    assert.strictEqual(legacyPreview.status, 200, 'Legacy document must preview its existing untouched file on first read');
+    assert.strictEqual(legacyPreview.data.redaction_status, 'completed', 'Legacy read reports the servable copy as completed');
     const legacyDlRes = await fetch(`${baseUrl}/api/documents/${legacyIns.id}/download`, {
       headers: { Authorization: `Bearer ${residentToken}` }
     });

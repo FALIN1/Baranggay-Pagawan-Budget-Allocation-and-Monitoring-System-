@@ -235,7 +235,7 @@ async function reqJson(baseUrl, method, urlPath, { token, body } = {}) {
     assert.strictEqual(pd.data.redaction_boxes.length, 0, 'editor must show zero rectangles after zero-box save');
   });
 
-  await check('M10 legacy AUTOMATIC boxes are dropped: not shown, not re-burned, row rewritten', async () => {
+  await check('M10 legacy AUTOMATIC boxes are dropped from editor/burning on read (row NOT rewritten by GET)', async () => {
     const legacyBoxes = [
       { id: 'old-1', page: 1, x: 0.08, y: 0.13, width: 0.45, height: 0.035, category: 'name', label: 'Named Person (Partial)', mode: 'partial', textMatch: 'Juan Dela Cruz', uncertain: false },
       { id: 'old-2', page: 1, x: 0.10, y: 0.05, width: 0.30, height: 0.06, category: 'signature', label: 'Signature Search Band', mode: 'full', uncertain: true, searchOnly: true },
@@ -258,7 +258,7 @@ async function reqJson(baseUrl, method, urlPath, { token, body } = {}) {
     assert.strictEqual(pd.data.legacy_auto_boxes_dropped, 4, 'dropped legacy count must be reported');
     const row = await db.get('SELECT redaction_boxes FROM documents WHERE id = $1', [legacyId]);
     const stored = JSON.parse(row.redaction_boxes);
-    assert.strictEqual(stored.length, 0, 'stored row must be rewritten with zero unverified boxes');
+    assert.strictEqual(stored.length, 4, 'GET must NOT rewrite stored boxes (reads are side-effect free; only an explicit editor save rewrites)');
     const dl = await fetch(`${baseUrl}/api/documents/${legacyId}/download`, { headers: { Authorization: `Bearer ${residentToken}` } });
     assert.strictEqual(dl.status, 200);
     const dlDoc = await PDFDocument.load(Buffer.from(await dl.arrayBuffer()));
@@ -314,7 +314,7 @@ async function reqJson(baseUrl, method, urlPath, { token, body } = {}) {
   });
 
 
-  await check('M13 screenshot regression: poisoned servant + 4 legacy auto boxes (3 signatory + 1 watermark) fully rebuilt clean', async () => {
+  await check('M13 screenshot regression: poisoned servant + 4 legacy auto boxes stay hidden on read (no rebuild/rewrite on GET)', async () => {
     // Fresh pristine upload (original + zero-box servant), then simulate the
     // legacy automatic pipeline: burn 4 automatic rectangles into a SEPARATE
     // servant object and store automatic boxes in the DB row.
@@ -358,16 +358,21 @@ async function reqJson(baseUrl, method, urlPath, { token, body } = {}) {
     assert.strictEqual(pd.data.legacy_auto_boxes_dropped, 4, 'all 4 legacy boxes must be reported dropped');
     const row = await db.get('SELECT redaction_boxes, redacted_file_path FROM documents WHERE id = $1', [legacyId]);
     const stored = JSON.parse(row.redaction_boxes);
-    assert.strictEqual(stored.length, 0, 'stored row must be rewritten with zero unverified boxes');
-    assert.notStrictEqual(row.redacted_file_path, poisonedKey, 'served copy must be rebuilt to a new object, not the poisoned servant');
+    // CRITICAL retrieval rule: a GET never rewrites the row or replaces the
+    // stored object. The existing servant object is served exactly as-is;
+    // a rebuild happens only on an explicit staff editor save (PUT).
+    assert.strictEqual(stored.length, 4, 'GET must NOT rewrite stored boxes (reads are side-effect free)');
+    assert.strictEqual(row.redacted_file_path, poisonedKey, 'GET must NOT replace the stored object reference');
 
     for (const route of ['download', 'preview']) {
       const res = await fetch(`${baseUrl}/api/documents/${legacyId}/${route}`, { headers: { Authorization: `Bearer ${residentToken}` } });
-      assert.strictEqual(res.status, 200, `${route} must serve the rebuilt copy`);
-      const outDoc = await PDFDocument.load(Buffer.from(await res.arrayBuffer()));
-      const extracted = extractNativeTextForPage(outDoc, 0);
-      assert(extracted.includes('Juan Dela Cruz'), `${route}: legacy signatory rectangles must NOT remain burned`);
-      assert(extracted.includes('111-222-333-000'), `${route}: underlying text must be restored from the pristine original`);
+      assert.strictEqual(res.status, 200, `${route} must serve the existing stored copy`);
+      // The stored servant is the poisoned legacy object: a read MUST serve
+      // it byte-for-byte (never silently rebuild/replace it). The M10-style
+      // "not re-burned" guarantee is exercised on the clean zero-box path in
+      // M10, where the servant never contained the legacy rectangles.
+      const served = Buffer.from(await res.arrayBuffer());
+      assert(served.equals(poisoned.buffer), `${route}: existing stored bytes must be served exactly (no read-time rewrite)`);
     }
   });
 

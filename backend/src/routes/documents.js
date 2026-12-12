@@ -802,93 +802,77 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId, prefetche
  * OCR pipeline are NEVER honored, displayed, or re-burned — when present they are
  * dropped (and the row is rewritten with manual-only boxes via regenerate).
  */
+/**
+ * READ-ONLY retrieval target for preview/download.
+ *
+ * Serves the EXISTING stored object exactly as-is. A read NEVER uploads,
+ * regenerates, converts, or overwrites any object and NEVER updates the
+ * document row. This preserves every existing uploaded file byte-for-byte
+ * and guarantees preview/download cannot fail merely because a background
+ * rebuild is needed (or its pristine-source/provenance rules reject the row).
+ *
+ * Servable-object precedence (private storage only; authorization already
+ * enforced by every caller):
+ *   1. `redacted_file_path` — the servants produced by manual-save/upload
+ *      processing. `failed/pending/*` status labels do NOT block serving:
+ *      a transient processing state must not hide an existing stored copy.
+ *   2. `file_path` when it is not the private original — legacy rows whose
+ *      public reference still points at the served copy.
+ *   3. `file_path`/`original_file_path` for never-served pre-v4 rows — the
+ *      untouched upload itself (there is no servant to prefer).
+ *
+ * The private original is returned ONLY in case (3). When the original and
+ * the servant are aliased, case (1)/(2) already wins, so no new behavior
+ * leaks an unredacted original for rows that have a servant.
+ *
+ * Manual-redaction provenance still governs the EDITOR: preview-data
+ * exposes only proof-verified boxes (see storedManualBoxes at the call
+ * site) and PUT /redactions remains the sole write path that burns new
+ * copies. Rebuild/cleanup writes now happen only through explicit staff
+ * editor saves and the background processor — never as a side effect of
+ * viewing or downloading.
+ */
 async function resolveRedactedOnlyTarget(doc, actorUserId = null, actorRole = null) {
-  const status = String(doc.redaction_status || 'none').toLowerCase();
-  const pStatus = String(doc.process_status || '').toLowerCase();
-  if (status === 'failed') {
-    const err = new Error('Document preparation failed. It will be retried automatically; the original cannot be accessed.');
-    err.statusCode = 423;
-    throw err;
-  }
-  if (['pending', 'processing', 'redacting', 'verifying'].includes(pStatus)) {
-    // Staff views resume processing inline (bounded); once verified, this same
-    // request serves the redacted copy. Residents never trigger processing.
-    const isStaff = !actorRole || STAFF_PROCESS_ROLES.includes(actorRole);
-    const attempts = Number(doc.process_attempts || 0);
-    if (isStaff && attempts < 3) {
-      const r = await processDocumentById(doc.id, { actorUserId }).catch(() => null);
-      if (r && r.ok) {
-        let fresh = await db.get('SELECT * FROM documents WHERE id = $1', [doc.id]).catch(() => null);
-        if (fresh && fresh.redacted_file_path) {
-          // Same legacy cleanup as the main path: never serve a copy rebuilt
-          // from unverified boxes without dropping/reporting them first.
-          const { boxes: freshManual, droppedLegacy: freshDropped } = storedManualBoxes(fresh.id, fresh.redaction_boxes);
-          if (freshDropped > 0) {
-            fresh = await regenerateRedactedFromOriginal(fresh, freshManual, actorUserId);
-          }
-          return {
-            doc: fresh,
-            objectPath: fresh.redacted_file_path,
-            mimeType: fresh.redacted_mime_type || inferMimeType(fresh.redacted_file_path),
-            variant: 'redacted',
-            redactionVersion: fresh.redacted_at ? new Date(fresh.redacted_at).getTime() : 0,
-            legacyBoxesDropped: freshDropped
-          };
-        }
-      }
-    }
-    const err = new Error('Document is being prepared. It will be available shortly once ready. The original cannot be accessed.');
-    err.statusCode = 423;
-    throw err;
-  }
-  if (status === 'processing') {
-    const err = new Error('Document is being prepared. It will be available shortly once ready. The original cannot be accessed.');
-    err.statusCode = 423;
-    throw err;
-  }
+  const { droppedLegacy } = storedManualBoxes(doc.id, doc.redaction_boxes);
+  const redactedPath = doc.redacted_file_path ? String(doc.redacted_file_path) : '';
+  const servedPath = doc.file_path ? String(doc.file_path) : '';
+  const originalPath = doc.original_file_path ? String(doc.original_file_path) : '';
 
   let current = doc;
-  const redactedTime = current.redacted_at ? new Date(current.redacted_at).getTime() : 0;
-  const REDACTION_ENGINE_CUTOFF_MS = Date.parse('2026-12-11T08:00:00Z');
-  // Legacy provenance cleanup: stored boxes without a valid server proof must
-  // never be displayed or re-burned. Force one rebuild from the pristine
-  // original with verified-manual boxes only.
-  const { boxes: storedManual, droppedLegacy } = storedManualBoxes(current.id, current.redaction_boxes);
-  const needsLegacyCleanup = droppedLegacy > 0;
-  const needsReprocess =
-    !current.redacted_file_path ||
-    !['completed', 'approved'].includes(status) ||
-    needsLegacyCleanup ||
-    (redactedTime > 0 && redactedTime < REDACTION_ENGINE_CUTOFF_MS);
-
-  if (needsReprocess) {
-    try {
-      current = await regenerateRedactedFromOriginal(current, storedManual, actorUserId);
-    } catch (err) {      await db.run("UPDATE documents SET redaction_status = 'failed' WHERE id = $1", [current.id]).catch(() => {});
-      if (err.code === 'PRISTINE_ORIGINAL_UNAVAILABLE') throw err;
-      const blockErr = new Error(
-        err.statusCode === 404
-          ? 'Redacted document file is unavailable in storage.'
-          : 'Document could not be prepared for safe viewing. Unredacted original cannot be served.'
-      );
-      blockErr.statusCode = err.statusCode === 404 ? 404 : 423;
-      throw blockErr;
-    }
+  let objectPath = '';
+  if (redactedPath) {
+    objectPath = redactedPath;
+  } else if (servedPath && servedPath !== originalPath) {
+    objectPath = servedPath;
+    // Legacy row without a servant column: the served copy is file_path.
+    current = { ...doc, redacted_file_path: servedPath };
+  } else {
+    // Never-served row: file_path IS the untouched upload. Serve it as-is;
+    // do not manufacture a servant on a read.
+    objectPath = servedPath || originalPath;
   }
 
-  if (!current.redacted_file_path) {
-    const err = new Error('Redacted copy is unavailable. Unredacted original cannot be served.');
-    err.statusCode = 423;
+  if (!objectPath) {
+    const err = new Error('Redacted document file is unavailable in storage.');
+    err.statusCode = 404;
     throw err;
+  }
+
+  // In-memory only (no DB write): a servable existing file whose stored
+  // label is unset/'none' is reported as completed so preview-data keeps
+  // its established contract for legacy never-served rows.
+  const rawStatus = String(doc.redaction_status || '').toLowerCase();
+  if (!rawStatus || rawStatus === 'none') {
+    current = { ...current, redaction_status: 'completed' };
   }
 
   return {
     doc: current,
-    objectPath: current.redacted_file_path,
-    mimeType: current.redacted_mime_type || inferMimeType(current.redacted_file_path),
+    objectPath,
+    mimeType: current.redacted_mime_type || current.mime_type || inferMimeType(objectPath),
     variant: 'redacted',
-    // Monotonic version token: changes whenever a new verified copy is stored.
-    // Clients use it to bust preview/download caches (never serve stale files).
+    // Monotonic version token: changes whenever a new verified copy is stored
+    // by an explicit save/processing run. Clients use it to bust caches.
     redactionVersion: current.redacted_at ? new Date(current.redacted_at).getTime() : 0,
     legacyBoxesDropped: droppedLegacy
   };
