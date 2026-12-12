@@ -2,6 +2,7 @@ import { readSheet } from 'read-excel-file/browser';
 import writeXlsxFile from 'write-excel-file/browser';
 
 export interface ParsedAIPItem {
+  aip_reference_code?: string;
   title: string;
   department: string;
   category: 'Capital Outlay' | 'MOOE' | 'Personal Services';
@@ -280,11 +281,11 @@ function parseMatrixRows(matrix: unknown[][]): ParsedAIPResult {
 
       const department = inferDepartment(currentSector, refCode, title);
       const descParts: string[] = [];
-      if (refCode) descParts.push(`AIP Ref: ${refCode}`);
       if (output) descParts.push(output);
       if (impl) descParts.push(`Implementing: ${impl}`);
 
       items.push({
+        aip_reference_code: refCode || undefined,
         title,
         department,
         category,
@@ -412,57 +413,57 @@ export function parsePastedAIPText(text: string): ParsedAIPResult {
 
 export const STANDARD_PAGAWAN_AIP_TEMPLATE: ParsedAIPItem[] = [
   // General Services (1000-1 & 1000-2)
-  { title: 'Honorarium (11 Barangay Officials)', department: 'General Administration', category: 'Personal Services', allocated_amount: '1510731.12', funding_source: 'General Fund', description: 'AIP Ref: 1000-1.1 | 11 Barangay Officials | Implementing: Barangay Council' },
-  { title: 'Mid-Year Bonus', department: 'General Administration', category: 'Personal Services', allocated_amount: '125894.25', funding_source: 'General Fund', description: 'AIP Ref: 1000-1.2 | 11 Barangay Officials | Implementing: Barangay Council' },
-  { title: 'Year-End Bonus', department: 'General Administration', category: 'Personal Services', allocated_amount: '125894.25', funding_source: 'General Fund', description: 'AIP Ref: 1000-1.3 | 11 Barangay Officials | Implementing: Barangay Council' },
-  { title: 'Cash Gift', department: 'General Administration', category: 'Personal Services', allocated_amount: '60000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-1.4 | 11 Barangay Officials | Implementing: Barangay Council' },
-  { title: 'Leave Benefits', department: 'General Administration', category: 'Personal Services', allocated_amount: '180565.34', funding_source: 'General Fund', description: 'AIP Ref: 1000-1.5 | 11 Barangay Officials | Implementing: Barangay Council' },
-  { title: 'Traveling Expenses', department: 'General Administration', category: 'MOOE', allocated_amount: '30000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.1 | No. of Travel, trainings and Seminars | Implementing: Barangay Council' },
-  { title: 'Trainings & Seminars', department: 'General Administration', category: 'MOOE', allocated_amount: '37022.51', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.2 | No. of Travel, trainings and Seminars | Implementing: Barangay Council' },
-  { title: 'Supplies and Materials', department: 'General Administration', category: 'MOOE', allocated_amount: '70000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.3 | Office operation | Implementing: Barangay Council' },
-  { title: 'Gasoline, Oil & Lubricants', department: 'General Administration', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.4 | Fast delivery on basic services | Implementing: Barangay Council' },
-  { title: 'Electricity Expenses', department: 'General Administration', category: 'MOOE', allocated_amount: '40000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.5 | Whole year electricity paid | Implementing: Barangay Council' },
-  { title: 'Bond Premium', department: 'General Administration', category: 'MOOE', allocated_amount: '2000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.6 | Implementing: Barangay Council' },
-  { title: 'Auditing Services', department: 'General Administration', category: 'MOOE', allocated_amount: '5000.00', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.7 | Implementing: Barangay Council' },
-  { title: 'Other Expenses', department: 'General Administration', category: 'MOOE', allocated_amount: '114624.86', funding_source: 'General Fund', description: 'AIP Ref: 1000-2.8 | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-1.1', title: 'Honorarium (11 Barangay Officials)', department: 'General Administration', category: 'Personal Services', allocated_amount: '1510731.12', funding_source: 'General Fund', description: '11 Barangay Officials | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-1.2', title: 'Mid-Year Bonus', department: 'General Administration', category: 'Personal Services', allocated_amount: '125894.25', funding_source: 'General Fund', description: '11 Barangay Officials | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-1.3', title: 'Year-End Bonus', department: 'General Administration', category: 'Personal Services', allocated_amount: '125894.25', funding_source: 'General Fund', description: '11 Barangay Officials | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-1.4', title: 'Cash Gift', department: 'General Administration', category: 'Personal Services', allocated_amount: '60000.00', funding_source: 'General Fund', description: '11 Barangay Officials | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-1.5', title: 'Leave Benefits', department: 'General Administration', category: 'Personal Services', allocated_amount: '180565.34', funding_source: 'General Fund', description: '11 Barangay Officials | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.1', title: 'Traveling Expenses', department: 'General Administration', category: 'MOOE', allocated_amount: '30000.00', funding_source: 'General Fund', description: 'No. of Travel, trainings and Seminars | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.2', title: 'Trainings & Seminars', department: 'General Administration', category: 'MOOE', allocated_amount: '37022.51', funding_source: 'General Fund', description: 'No. of Travel, trainings and Seminars | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.3', title: 'Supplies and Materials', department: 'General Administration', category: 'MOOE', allocated_amount: '70000.00', funding_source: 'General Fund', description: 'Office operation | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.4', title: 'Gasoline, Oil & Lubricants', department: 'General Administration', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'General Fund', description: 'Fast delivery on basic services | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.5', title: 'Electricity Expenses', department: 'General Administration', category: 'MOOE', allocated_amount: '40000.00', funding_source: 'General Fund', description: 'Whole year electricity paid | Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.6', title: 'Bond Premium', department: 'General Administration', category: 'MOOE', allocated_amount: '2000.00', funding_source: 'General Fund', description: 'Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.7', title: 'Auditing Services', department: 'General Administration', category: 'MOOE', allocated_amount: '5000.00', funding_source: 'General Fund', description: 'Implementing: Barangay Council' },
+  { aip_reference_code: '1000-2.8', title: 'Other Expenses', department: 'General Administration', category: 'MOOE', allocated_amount: '114624.86', funding_source: 'General Fund', description: 'Implementing: Barangay Council' },
   // Economic & Environmental Services
-  { title: 'Improvement/Rehabilitation of Barangay Road', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '200000.00', funding_source: '20% BDF', description: 'AIP Ref: 8000-1 | Barangay Road rehabilitated | Implementing: Barangay Council' },
-  { title: 'Construction of Concrete Canal', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '355094.80', funding_source: '20% BDF', description: 'AIP Ref: 9000-1 | Canal Concreted | Implementing: Barangay Council' },
+  { aip_reference_code: '8000-1', title: 'Improvement/Rehabilitation of Barangay Road', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '200000.00', funding_source: '20% BDF', description: 'Barangay Road rehabilitated | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-1', title: 'Construction of Concrete Canal', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '355094.80', funding_source: '20% BDF', description: 'Canal Concreted | Implementing: Barangay Council' },
   // Social Services (3000)
-  { title: 'Construction of Perimeter Fence for Multi-Purpose Building (Health Center)', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '150000.00', funding_source: '20% BDF', description: 'AIP Ref: 3000-1 | Perimeter fence constructed at Health Center | Implementing: Barangay Council' },
-  { title: 'Improvement/Rehab of Water System', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '100000.00', funding_source: '20% BDF', description: 'AIP Ref: 3000-2 | Water System Improved | Implementing: Barangay Council' },
-  { title: 'Aid to KALAHI-CIDDS NCDDP', department: 'Social Services', category: 'MOOE', allocated_amount: '36000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-3 | Kalahi Maintenance | Implementing: Barangay Council' },
-  { title: 'Aid to Utility-II', department: 'Social Services', category: 'MOOE', allocated_amount: '60000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-4 | Utility Honorarium | Implementing: Barangay Council' },
-  { title: 'Aid to Education', department: 'Education', category: 'MOOE', allocated_amount: '30000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-5 | Education assistance | Implementing: Barangay Council' },
-  { title: 'Aid to BRK', department: 'Social Services', category: 'MOOE', allocated_amount: '60000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-6 | Brk Honorarium | Implementing: Barangay Council' },
-  { title: 'Aid to Senior Citizen', department: 'Social Services', category: 'MOOE', allocated_amount: '27747.94', funding_source: 'General Fund', description: 'AIP Ref: 3000-7 | 200 senior citizens benefited | Implementing: Barangay Council' },
-  { title: 'Aid to PWD', department: 'Social Services', category: 'MOOE', allocated_amount: '15000.00', funding_source: 'General Fund', description: "AIP Ref: 3000-8 | 30 PWD's assisted | Implementing: Barangay Council" },
-  { title: "Aid to Child Development Workers (2 CDW's)", department: 'Social Services', category: 'MOOE', allocated_amount: '12000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-9 | Assistance to 2 day Care Workers | Implementing: Barangay Council' },
-  { title: "Aid to Child Development Center (CDC's)", department: 'Social Services', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'General Fund', description: "AIP Ref: 3000-10 | Assistance to 2 Child Dev't Centers | Implementing: Barangay Council" },
-  { title: 'Aid to Lupon', department: 'Social Services', category: 'MOOE', allocated_amount: '2000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-11.1 | 4 lupon members | Implementing: Barangay Council' },
-  { title: 'Aid to Tanod', department: 'Social Services', category: 'MOOE', allocated_amount: '90000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-11.2 | Assistance to 18 tanods | Implementing: Barangay Council' },
-  { title: 'Aid to BNS', department: 'Health', category: 'MOOE', allocated_amount: '12000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-12.1 | Assistance to BNS Activities | Implementing: Barangay Council' },
-  { title: 'Aid to BHW', department: 'Health', category: 'MOOE', allocated_amount: '16000.00', funding_source: 'General Fund', description: "AIP Ref: 3000-12.2 | 12 BHW's benefited | Implementing: Barangay Council" },
-  { title: 'Aid to Health Programs', department: 'Health', category: 'MOOE', allocated_amount: '50000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-12.3 | Assistance to health services | Implementing: Barangay Council' },
-  { title: 'Bookkeeper', department: 'General Administration', category: 'MOOE', allocated_amount: '6000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-13 | Implementing: Barangay Council' },
-  { title: 'Road Clearing Program', department: 'Infrastructure', category: 'MOOE', allocated_amount: '36000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-14 | Expenses during road clearing Operations | Implementing: Barangay Council' },
-  { title: 'Aid to Agriculture', department: 'Agriculture', category: 'MOOE', allocated_amount: '30000.00', funding_source: 'General Fund', description: 'AIP Ref: 3000-15 | Implementing: Barangay Council' },
-  { title: 'SOBA (General Assembly Day)', department: 'General Administration', category: 'MOOE', allocated_amount: '20000.00', funding_source: 'General Fund', description: 'AIP Ref: 9000-1 | Meals and snacks for 485 households | Implementing: Barangay Council' },
-  { title: 'Liga ng Barangay', department: 'General Administration', category: 'MOOE', allocated_amount: '4000.00', funding_source: 'General Fund', description: 'AIP Ref: 9000-2 | Brgy Council Attendance | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-1', title: 'Construction of Perimeter Fence for Multi-Purpose Building (Health Center)', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '150000.00', funding_source: '20% BDF', description: 'Perimeter fence constructed at Health Center | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-2', title: 'Improvement/Rehab of Water System', department: 'Infrastructure', category: 'Capital Outlay', allocated_amount: '100000.00', funding_source: '20% BDF', description: 'Water System Improved | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-3', title: 'Aid to KALAHI-CIDDS NCDDP', department: 'Social Services', category: 'MOOE', allocated_amount: '36000.00', funding_source: 'General Fund', description: 'Kalahi Maintenance | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-4', title: 'Aid to Utility-II', department: 'Social Services', category: 'MOOE', allocated_amount: '60000.00', funding_source: 'General Fund', description: 'Utility Honorarium | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-5', title: 'Aid to Education', department: 'Education', category: 'MOOE', allocated_amount: '30000.00', funding_source: 'General Fund', description: 'Education assistance | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-6', title: 'Aid to BRK', department: 'Social Services', category: 'MOOE', allocated_amount: '60000.00', funding_source: 'General Fund', description: 'Brk Honorarium | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-7', title: 'Aid to Senior Citizen', department: 'Social Services', category: 'MOOE', allocated_amount: '27747.94', funding_source: 'General Fund', description: '200 senior citizens benefited | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-8', title: 'Aid to PWD', department: 'Social Services', category: 'MOOE', allocated_amount: '15000.00', funding_source: 'General Fund', description: "30 PWD's assisted | Implementing: Barangay Council" },
+  { aip_reference_code: '3000-9', title: "Aid to Child Development Workers (2 CDW's)", department: 'Social Services', category: 'MOOE', allocated_amount: '12000.00', funding_source: 'General Fund', description: 'Assistance to 2 day Care Workers | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-10', title: "Aid to Child Development Center (CDC's)", department: 'Social Services', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'General Fund', description: "Assistance to 2 Child Dev't Centers | Implementing: Barangay Council" },
+  { aip_reference_code: '3000-11.1', title: 'Aid to Lupon', department: 'Social Services', category: 'MOOE', allocated_amount: '2000.00', funding_source: 'General Fund', description: '4 lupon members | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-11.2', title: 'Aid to Tanod', department: 'Social Services', category: 'MOOE', allocated_amount: '90000.00', funding_source: 'General Fund', description: 'Assistance to 18 tanods | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-12.1', title: 'Aid to BNS', department: 'Health', category: 'MOOE', allocated_amount: '12000.00', funding_source: 'General Fund', description: 'Assistance to BNS Activities | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-12.2', title: 'Aid to BHW', department: 'Health', category: 'MOOE', allocated_amount: '16000.00', funding_source: 'General Fund', description: "12 BHW's benefited | Implementing: Barangay Council" },
+  { aip_reference_code: '3000-12.3', title: 'Aid to Health Programs', department: 'Health', category: 'MOOE', allocated_amount: '50000.00', funding_source: 'General Fund', description: 'Assistance to health services | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-13', title: 'Bookkeeper', department: 'General Administration', category: 'MOOE', allocated_amount: '6000.00', funding_source: 'General Fund', description: 'Implementing: Barangay Council' },
+  { aip_reference_code: '3000-14', title: 'Road Clearing Program', department: 'Infrastructure', category: 'MOOE', allocated_amount: '36000.00', funding_source: 'General Fund', description: 'Expenses during road clearing Operations | Implementing: Barangay Council' },
+  { aip_reference_code: '3000-15', title: 'Aid to Agriculture', department: 'Agriculture', category: 'MOOE', allocated_amount: '30000.00', funding_source: 'General Fund', description: 'Implementing: Barangay Council' },
+  { aip_reference_code: '9000-1', title: 'SOBA (General Assembly Day)', department: 'General Administration', category: 'MOOE', allocated_amount: '20000.00', funding_source: 'General Fund', description: 'Meals and snacks for 485 households | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-2', title: 'Liga ng Barangay', department: 'General Administration', category: 'MOOE', allocated_amount: '4000.00', funding_source: 'General Fund', description: 'Brgy Council Attendance | Implementing: Barangay Council' },
   // BDRRMF (5%)
-  { title: 'BDRRMF: Training and Seminars', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.1 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Purchase of Food and Non-Food Supply', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '37617.80', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.3 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Purchase of Fuel / Lubricants', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.4 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Purchase of Rescue Uniform', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.5 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Tree Planting', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '5000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.6 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Purchase of Construction Materials for Rehabilitation of Damage', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '5000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.7 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Insurance', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '22000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.8 | A resilient barangay | Implementing: Barangay Council' },
-  { title: 'BDRRMF: Purchase of Rescue Equipment', department: 'Disaster Risk Reduction (BDRRMF)', category: 'Capital Outlay', allocated_amount: '50000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-3.1.9 | A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.1', title: 'BDRRMF: Training and Seminars', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.3', title: 'BDRRMF: Purchase of Food and Non-Food Supply', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '37617.80', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.4', title: 'BDRRMF: Purchase of Fuel / Lubricants', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.5', title: 'BDRRMF: Purchase of Rescue Uniform', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.6', title: 'BDRRMF: Tree Planting', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '5000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.7', title: 'BDRRMF: Purchase of Construction Materials for Rehabilitation of Damage', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '5000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.8', title: 'BDRRMF: Insurance', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '22000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-3.1.9', title: 'BDRRMF: Purchase of Rescue Equipment', department: 'Disaster Risk Reduction (BDRRMF)', category: 'Capital Outlay', allocated_amount: '50000.00', funding_source: 'BDRRMF 5%', description: 'A resilient barangay | Implementing: Barangay Council' },
   // Quick Response Fund
-  { title: 'BDRRMF QRF: Purchase of Food and Non-Food Supply', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '54121.91', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-4.1 | Quick Response Fund | Implementing: Barangay Council' },
-  { title: 'BDRRMF QRF: Purchase of Fuel / Lubricants', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'AIP Ref: 9000-4.2 | Quick Response Fund | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-4.1', title: 'BDRRMF QRF: Purchase of Food and Non-Food Supply', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '54121.91', funding_source: 'BDRRMF 5%', description: 'Quick Response Fund | Implementing: Barangay Council' },
+  { aip_reference_code: '9000-4.2', title: 'BDRRMF QRF: Purchase of Fuel / Lubricants', department: 'Disaster Risk Reduction (BDRRMF)', category: 'MOOE', allocated_amount: '10000.00', funding_source: 'BDRRMF 5%', description: 'Quick Response Fund | Implementing: Barangay Council' },
   // Sangguniang Kabataan (SK)
-  { title: 'Appropriation for Sangguniang Kabataan (SK)', department: 'Sangguniang Kabataan (SK)', category: 'Capital Outlay', allocated_amount: '427479.42', funding_source: 'SK Fund 10%', description: 'AIP Ref: 9000-5 | 10% Sangguniang Kabataan Allocation' }
+  { aip_reference_code: '9000-5', title: 'Appropriation for Sangguniang Kabataan (SK)', department: 'Sangguniang Kabataan (SK)', category: 'Capital Outlay', allocated_amount: '427479.42', funding_source: 'SK Fund 10%', description: '10% Sangguniang Kabataan Allocation' }
 ];
 
 export async function downloadOfficialAIPTemplate(year: number) {
@@ -488,7 +489,7 @@ export async function downloadOfficialAIPTemplate(year: number) {
 
   for (const item of STANDARD_PAGAWAN_AIP_TEMPLATE) {
     const refMatch = item.description.match(/AIP Ref:\s*([^\s|]+)/i);
-    const refCode = refMatch ? refMatch[1] : '';
+    const refCode = item.aip_reference_code || (refMatch ? refMatch[1] : '');
     const amt = parseFloat(item.allocated_amount) || 0;
     rows.push([
       refCode,

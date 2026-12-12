@@ -63,6 +63,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (resolvedUser && resolvedUser.id) {
           setUser(resolvedUser);
           setToken(storedToken);
+          setCacheUserScope(resolvedUser.id, resolvedUser.role);
           localStorage.setItem('user', JSON.stringify(resolvedUser));
         } else {
           logout();

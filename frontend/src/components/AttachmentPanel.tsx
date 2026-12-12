@@ -254,15 +254,18 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
           <select
             value={selectedCategory}
             onChange={(e) => setSelectedCategory(e.target.value)}
-            className="px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white focus:outline-none"
+            className="flex-shrink-0 px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs bg-white focus:outline-none"
           >
             {categories.map(c => (
               <option key={c} value={c}>{c}</option>
             ))}
           </select>
-          <label className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-dashed border-gray-300 hover:border-brand-primary rounded-lg text-xs font-semibold text-gray-700 cursor-pointer">
-            <Upload size={13} />
-            <span className="truncate">
+          <label
+            className="flex-1 min-w-0 overflow-hidden inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-white border border-dashed border-gray-300 hover:border-brand-primary rounded-lg text-xs font-semibold text-gray-700 cursor-pointer"
+            title={selectedFiles.length > 0 ? selectedFiles.map(f => f.name).join(', ') : undefined}
+          >
+            <Upload size={13} className="flex-shrink-0" />
+            <span className="min-w-0 truncate">
               {selectedFiles.length > 0
                 ? `${selectedFiles.length} file(s) ready (${selectedFiles.map(f => f.name).join(', ')})`
                 : 'Attach PDF, JPG, JPEG, PNG (multi-file)'}
@@ -281,7 +284,7 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
             type="button"
             disabled={uploading || selectedFiles.length === 0}
             onClick={handleUploadNew}
-            className="px-3.5 py-1.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 disabled:opacity-50"
+            className="flex-shrink-0 whitespace-nowrap px-3.5 py-1.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 disabled:opacity-50"
           >
             {uploading ? (uploadProgress !== null ? `Uploading... ${uploadProgress}%` : 'Uploading...') : 'Upload'}
           </button>

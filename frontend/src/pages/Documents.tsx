@@ -148,13 +148,18 @@ export const Documents: React.FC = () => {
         },
       });
       const newId: number | undefined = res.data?.id || res.data?.document_id;
+      const isBlocked = Boolean(res.data?.security_blocked);
+      const blockedWarn: string | undefined = res.data?.warning;
       setIsUploadOpen(false);
       setSelectedFile(null);
       setUploadProgress(null);
       invalidateModule('documents');
+      if (isBlocked && blockedWarn) {
+        setUploadError(blockedWarn);
+      }
       if (newId) {
         // Show the new document immediately. Manual redaction: the verified copy
-        // is ready at upload (zero boxes), so no processing wait is needed.
+        // is ready at upload (zero boxes), unless blocked by security scan.
         setDocuments(prev => {
           if (prev.some(d => d.id === newId)) return prev;
           const optimistic: Document = {
@@ -163,11 +168,13 @@ export const Documents: React.FC = () => {
             type: data.type,
             file_path: selectedFile.name,
             file_size: selectedFile.size,
-            is_public: data.is_public,
+            is_public: isBlocked ? false : data.is_public,
             department: data.department,
             created_at: new Date().toISOString(),
-            process_status: 'completed',
-            redaction_status: 'completed',
+            process_status: isBlocked ? 'failed' : 'completed',
+            process_error: isBlocked ? blockedWarn : undefined,
+            security_blocked: isBlocked,
+            redaction_status: isBlocked ? 'failed' : 'completed',
           };
           return [optimistic, ...prev];
         });
@@ -541,7 +548,7 @@ export const Documents: React.FC = () => {
                 <input 
                   type="file" 
                   className="hidden" 
-                  accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.rtf,.odt,.ods,.odp,.ppt,.pptx,.png,.jpg,.jpeg,.gif,.webp,.svg,.zip,.rar,.7z,.json,.xml"
+                  accept=".pdf,.docx,.doc,.xlsx,.xls,.csv,.txt,.rtf,.odt,.ods,.odp,.ppt,.pptx,.png,.jpg,.jpeg,.gif,.webp,.svg,.json,.xml"
                   onChange={handleFileChange}
                 />
               </label>

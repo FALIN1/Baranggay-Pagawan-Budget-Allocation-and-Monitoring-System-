@@ -9,7 +9,7 @@ const roleCheck = require('../middleware/roleCheck');
 const { parseChecklist, syncBudgetItemDocumentStatus } = require('../utils/projectDocuments');
 const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const { hasPermission, requirePermission } = require('../config/permissions');
-const { DISALLOWED_EXTS, scanAndValidateUploadedFile } = require('../utils/fileScanner');
+const { DISALLOWED_EXTS, scanAndValidateUploadedFile, securityBlockedProcessError, securityBlockedWarning, isSecurityBlockedDoc } = require('../utils/fileScanner');
 const {
   supportingUpload,
   SUPPORTING_ALLOWED_EXTS,
@@ -31,7 +31,7 @@ const {
   deletePrivateObject,
   DEFAULT_BUCKET
 } = require('../utils/storage');
-const { buildDocumentPreviewPayload } = require('../utils/documentPreview');
+const { buildDocumentPreviewPayload, renderDocxPreviewPdf, resolveDocxPreviewConverter } = require('../utils/documentPreview');
 const {
   normalizeBox,
   generateRedactedCopy,
@@ -51,7 +51,7 @@ const upload = multer({
     if (!DISALLOWED_EXTS.has(ext) && DOC_LIBRARY_ALLOWED_EXTS.has(ext)) {
       cb(null, true);
     } else {
-      cb(new Error('Disallowed file type. Supported formats: PDF, Office/OpenDocument, TXT, RTF, CSV, images (JPG/PNG/GIF/WEBP/SVG), ZIP/RAR/7Z, JSON, and XML.'));
+      cb(new Error('Disallowed file type. Supported formats: PDF, Office/OpenDocument, TXT, RTF, CSV, images (JPG/PNG/GIF/WEBP/SVG), JSON, and XML.'));
     }
   }
 });
@@ -76,10 +76,7 @@ router.get('/', authenticateToken, async (req, res) => {
 
   try {
     let query = `
-      SELECT ${SAFE_DOCUMENT_COLUMNS},
-             (SELECT u.full_name FROM users u WHERE u.id = d.uploaded_by) AS uploaded_by_name,
-             (SELECT b.title FROM budget_items b WHERE b.id = d.budget_item_id) AS budget_item_title,
-             (SELECT b.aip_year FROM budget_items b WHERE b.id = d.budget_item_id) AS budget_item_year
+      SELECT ${SAFE_DOCUMENT_COLUMNS}
       FROM documents d
       WHERE 1=1
     `;
@@ -122,13 +119,30 @@ router.get('/', authenticateToken, async (req, res) => {
     if (search) {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
-      query += ` AND (d.title ILIKE ${p} OR COALESCE(b.title, '') ILIKE ${p})`;
+      query += ` AND (d.title ILIKE ${p} OR d.budget_item_id IN (SELECT b.id FROM budget_items b WHERE b.title ILIKE ${p}))`;
     }
 
     query += ' ORDER BY COALESCE(d.is_archived, FALSE) ASC, d.created_at DESC, d.id DESC';
     const docs = await db.all(query, params);
-    const creatorIds = await getCreatorIdSet(db);
-    res.json(sanitizeDocumentsForClient(docs.map(doc => redactCreatorMetadata(doc, creatorIds, req.user.role))));
+    const uploaderIds = [...new Set(docs.map((d) => Number(d.uploaded_by)).filter((n) => Number.isInteger(n) && n > 0))];
+    const budgetIds = [...new Set(docs.map((d) => Number(d.budget_item_id)).filter((n) => Number.isInteger(n) && n > 0))];
+    const [uploaderRows, budgetRows, creatorIds] = await Promise.all([
+      uploaderIds.length ? db.all('SELECT id, full_name FROM users WHERE id = ANY($1::int[])', [uploaderIds]) : [],
+      budgetIds.length ? db.all('SELECT id, title, aip_year FROM budget_items WHERE id = ANY($1::int[])', [budgetIds]) : [],
+      getCreatorIdSet(db)
+    ]);
+    const uploaderMap = new Map(uploaderRows.map((u) => [Number(u.id), u.full_name]));
+    const budgetMap = new Map(budgetRows.map((b) => [Number(b.id), b]));
+    const hydrated = docs.map((doc) => {
+      const b = doc.budget_item_id ? budgetMap.get(Number(doc.budget_item_id)) : null;
+      return redactCreatorMetadata({
+        ...doc,
+        uploaded_by_name: doc.uploaded_by ? (uploaderMap.get(Number(doc.uploaded_by)) || null) : null,
+        budget_item_title: b?.title || null,
+        budget_item_year: b?.aip_year || null
+      }, creatorIds, req.user.role);
+    });
+    res.json(sanitizeDocumentsForClient(hydrated));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving documents.' });
@@ -219,7 +233,8 @@ router.post(
       // MANUAL REDACTION: attachments are stored completed with zero boxes.
       // Authorized staff place boxes later via the editor; nothing is guessed.
 
-      if (budgetId && requirement_label && String(requirement_label).trim()) {
+      const anyBlocked = saved.some((d) => isSecurityBlockedDoc(d));
+      if (!anyBlocked && budgetId && requirement_label && String(requirement_label).trim()) {
         const proj = await db.get('SELECT required_documents FROM budget_items WHERE id = $1', [budgetId]);
         if (proj) {
           const reqLabelLower = String(requirement_label).trim().toLowerCase();
@@ -233,17 +248,22 @@ router.post(
 
       await logAudit(
         req.user.id,
-        'ATTACHMENT_UPLOAD',
+        anyBlocked ? 'SECURITY_FILE_BLOCKED' : 'ATTACHMENT_UPLOAD',
         'documents',
         saved[0]?.id || null,
-        `Uploaded ${saved.length} private attachment(s) (${docType})`,
+        anyBlocked
+          ? `Quarantined active-content attachment(s) (${docType})`
+          : `Uploaded ${saved.length} private attachment(s) (${docType})`,
         req.ip
       );
 
       res.status(201).json({
-        message: `Uploaded ${saved.length} supporting document(s). Use Edit Redaction to place black boxes.`,
+        message: anyBlocked
+          ? (saved.find((d) => isSecurityBlockedDoc(d))?.process_error || 'Security warning: active content blocked.')
+          : `Uploaded ${saved.length} supporting document(s). Use Edit Redaction to place black boxes.`,
         attachments: saved,
-        ready: true
+        security_blocked: anyBlocked,
+        ready: !anyBlocked
       });
     } catch (err) {
       console.error(err);
@@ -270,6 +290,10 @@ router.post(
       const oldDoc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
       if (!oldDoc) return res.status(404).json({ message: 'Document not found.' });
 
+      const isInternal = Boolean(oldDoc.budget_item_id || oldDoc.income_record_id || oldDoc.expenditure_record_id || oldDoc.revision_id);
+      if (!isInternal && !hasPermission(req.user.role, 'DOCUMENTS_LIBRARY_UPLOAD')) {
+        return res.status(403).json({ message: 'Only Creator, Barangay Captain, or Barangay Secretary can replace Document Library files.' });
+      }
       if ((oldDoc.income_record_id || oldDoc.expenditure_record_id) && !hasPermission(req.user.role, 'DOCUMENTS_FINANCIAL_ATTACH')) {
         return res.status(403).json({ message: 'Only the Creator or Barangay Treasurer can replace financial attachments.' });
       }
@@ -286,14 +310,14 @@ router.post(
         requirementLabel: oldDoc.requirement_label
       });
       const newDoc = createdList[0];
+      const newBlocked = isSecurityBlockedDoc(newDoc);
 
-      await db.run(
-        'UPDATE documents SET is_archived = TRUE, replaced_by_id = $1 WHERE id = $2',
-        [newDoc.id, oldDoc.id]
-      );
-
-      // MANUAL REDACTION: replacement stored completed with zero boxes; staff
-      // place boxes via the editor. Nothing is guessed automatically.
+      if (!newBlocked) {
+        await db.run(
+          'UPDATE documents SET is_archived = TRUE, replaced_by_id = $1 WHERE id = $2',
+          [newDoc.id, oldDoc.id]
+        );
+      }
 
       if (oldDoc.budget_item_id) {
         await syncBudgetItemDocumentStatus(oldDoc.budget_item_id);
@@ -301,17 +325,22 @@ router.post(
 
       await logAudit(
         req.user.id,
-        'DOCUMENT_REPLACE',
+        newBlocked ? 'SECURITY_FILE_BLOCKED' : 'DOCUMENT_REPLACE',
         'documents',
         oldDoc.id,
-        `Replaced document #${oldDoc.id} ("${oldDoc.title}") with #${newDoc.id}`,
+        newBlocked
+          ? `Quarantined active-content replacement #${newDoc.id} for #${oldDoc.id}`
+          : `Replaced document #${oldDoc.id} ("${oldDoc.title}") with #${newDoc.id}`,
         req.ip
       );
 
       res.status(201).json({
-        message: 'Document replaced. Use Edit Redaction to place black boxes on the new version.',
+        message: newBlocked
+          ? (newDoc.process_error || 'Security warning: replacement contains active content and was blocked.')
+          : 'Document replaced. Use Edit Redaction to place black boxes on the new version.',
         document: newDoc,
-        ready: true
+        security_blocked: newBlocked,
+        ready: !newBlocked
       });
     } catch (err) {
       console.error(err);
@@ -336,7 +365,7 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
   }
 
   const scan = scanAndValidateUploadedFile(req.file, { allowedExts: DOC_LIBRARY_ALLOWED_EXTS });
-  if (!scan.safe) {
+  if (!scan.safe && !scan.blocked) {
     await logAudit(req.user.id, 'SECURITY_FILE_REJECTED', 'documents', null, `Blocked document "${path.basename(req.file.originalname || 'unknown')}": ${scan.reason}`, req.ip);
     return res.status(400).json({ message: `Document rejected by security scan: ${scan.reason}` });
   }
@@ -352,6 +381,12 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     const cleanOrig = path.basename(req.file.originalname || 'document');
     const inferredMime = inferMimeType(cleanOrig, req.file.mimetype);
     const finalBuffer = scan.buffer || req.file.buffer;
+    // Exact as-uploaded bytes for the immutable stored original.
+    const uploadedBuffer = scan.originalBuffer || req.file.buffer || finalBuffer;
+    // STRICT ORIGINAL-CONTENT RULE: active-content upload. Preserved privately
+    // as a quarantined, blocked document below — no served copy (sanitized or
+    // otherwise) is generated, and preview/download stay blocked.
+    const securityBlocked = Boolean(scan.blocked);
 
     // Store original privately. MANUAL REDACTION: immediately create a verified
     // ZERO-box servant copy (nothing guessed/burned) so preview/download work
@@ -359,21 +394,31 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     let stored;
     let servant;
     try {
-      // SPEED: storing the original and generating the zero-box servant copy are
-      // independent — run them concurrently, then a single metadata insert.
-      [stored, servant] = await Promise.all([
-        storeOriginalAndRegisterProcessing({
-          buffer: finalBuffer,
+      if (securityBlocked) {
+        stored = await storeOriginalAndRegisterProcessing({
+          buffer: uploadedBuffer,
           originalFilename: cleanOrig,
           mimeType: inferredMime,
           bucket: DEFAULT_BUCKET
-        }),
-        buildInitialServantCopy(
-          finalBuffer, cleanOrig, title,
-          parsedBudgetItemId ? 'attachments' : 'library',
-          DEFAULT_BUCKET
-        )
-      ]);
+        });
+        servant = null;
+      } else {
+        // SPEED: storing the original and generating the zero-box servant copy are
+        // independent — run them concurrently, then a single metadata insert.
+        [stored, servant] = await Promise.all([
+          storeOriginalAndRegisterProcessing({
+            buffer: uploadedBuffer,
+            originalFilename: cleanOrig,
+            mimeType: inferredMime,
+            bucket: DEFAULT_BUCKET
+          }),
+          buildInitialServantCopy(
+            finalBuffer, cleanOrig, title,
+            parsedBudgetItemId ? 'attachments' : 'library',
+            DEFAULT_BUCKET
+          )
+        ]);
+      }
     } catch (storageErr) {
       console.error('Document storage failed:', storageErr.message);
       if (stored?.originalFilePath) {
@@ -386,46 +431,84 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
 
     let result;
     try {
-      result = await db.run(
-        `INSERT INTO documents (
-          title, type, file_path, storage_bucket, file_size, is_public, visibility,
-          department, budget_item_id, requirement_label, original_filename, mime_type,
-          redaction_status, redaction_boxes, original_file_path,
-          redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
-          process_status, process_updated_at,
-          is_archived, uploaded_by
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, CURRENT_TIMESTAMP, $19, $20, CURRENT_TIMESTAMP, FALSE, $21)
-        RETURNING id`,
-        [
-          title,
-          type,
-          servant.key,
-          DEFAULT_BUCKET,
-          servant.buffer.length,
-          isPublicVal,
-          visibilityVal,
-          department,
-          parsedBudgetItemId,
-          requirement_label ? String(requirement_label).trim() : null,
-          cleanOrig,
-          servant.mimeType,
-          'completed',
-          JSON.stringify([]),
-          stored.originalFilePath,
-          servant.key,
-          servant.mimeType,
-          servant.buffer.length,
-          req.user.id,
-          'completed',
-          req.user.id
-        ]
-      );
+      if (securityBlocked) {
+        // Quarantined row: original preserved privately, NO served copy,
+        // status failed + security warning. Retrieval refuses it (see
+        // resolveRedactedOnlyTarget); it never counts as a usable attachment.
+        result = await db.run(
+          `INSERT INTO documents (
+            title, type, file_path, storage_bucket, file_size, is_public, visibility,
+            department, budget_item_id, requirement_label, original_filename, mime_type,
+            redaction_status, redaction_boxes, original_file_path,
+            redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
+            process_status, process_error, process_updated_at,
+            is_archived, uploaded_by
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL, NULL, NULL, NULL, NULL, $16, $17, CURRENT_TIMESTAMP, FALSE, $18)
+          RETURNING id`,
+          [
+            title,
+            type,
+            stored.originalFilePath,
+            DEFAULT_BUCKET,
+            uploadedBuffer.length,
+            false,
+            'internal',
+            department,
+            parsedBudgetItemId,
+            requirement_label ? String(requirement_label).trim() : null,
+            cleanOrig,
+            inferredMime,
+            'failed',
+            JSON.stringify([]),
+            stored.originalFilePath,
+            'failed',
+            securityBlockedProcessError(scan.sanitizedActions),
+            req.user.id
+          ]
+        );
+      } else {
+        result = await db.run(
+          `INSERT INTO documents (
+            title, type, file_path, storage_bucket, file_size, is_public, visibility,
+            department, budget_item_id, requirement_label, original_filename, mime_type,
+            redaction_status, redaction_boxes, original_file_path,
+            redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
+            process_status, process_updated_at,
+            is_archived, uploaded_by
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, CURRENT_TIMESTAMP, $19, $20, CURRENT_TIMESTAMP, FALSE, $21)
+          RETURNING id`,
+          [
+            title,
+            type,
+            servant.key,
+            DEFAULT_BUCKET,
+            servant.buffer.length,
+            isPublicVal,
+            visibilityVal,
+            department,
+            parsedBudgetItemId,
+            requirement_label ? String(requirement_label).trim() : null,
+            cleanOrig,
+            servant.mimeType,
+            'completed',
+            JSON.stringify([]),
+            stored.originalFilePath,
+            servant.key,
+            servant.mimeType,
+            servant.buffer.length,
+            req.user.id,
+            'completed',
+            req.user.id
+          ]
+        );
+      }
     } catch (insertErr) {
       // Metadata insert failed after objects were stored: remove the orphaned
       // private objects so failed uploads never leave misleading storage behind.
       try { await deletePrivateObject(stored.originalFilePath, DEFAULT_BUCKET); } catch {}
-      try { await deletePrivateObject(servant.key, DEFAULT_BUCKET); } catch {}
+      try { if (servant?.key) await deletePrivateObject(servant.key, DEFAULT_BUCKET); } catch {}
       const wrapped = new Error('Error saving document details.');
       wrapped.statusCode = 500;
       wrapped.cause = insertErr;
@@ -437,9 +520,11 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     // MANUAL REDACTION: the verified zero-box copy is already stored and the row
     // is 'completed'. No automatic detection runs. Staff place boxes via the
     // editor (PUT /redactions), which regenerates a new verified copy.
+    // (Blocked uploads skip the checklist completion below: a quarantined
+    // file is not a usable supporting document.)
 
     let projectSummary = null;
-    if (parsedBudgetItemId) {
+    if (parsedBudgetItemId && !securityBlocked) {
       if (requirement_label && String(requirement_label).trim()) {
         const proj = await db.get('SELECT required_documents FROM budget_items WHERE id = $1', [parsedBudgetItemId]);
         if (proj) {
@@ -451,6 +536,20 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
         }
       }
       projectSummary = await syncBudgetItemDocumentStatus(parsedBudgetItemId);
+    }
+
+    if (securityBlocked) {
+      await logAudit(req.user.id, 'SECURITY_FILE_BLOCKED', 'documents', newDocId, `Quarantined active-content upload "${cleanOrig}": ${securityBlockedWarning(scan.sanitizedActions)}`, req.ip);
+      const warn = securityBlockedWarning(scan.sanitizedActions);
+      return res.status(201).json({
+        message: warn,
+        warning: warn,
+        security_blocked: true,
+        id: newDocId,
+        document_id: newDocId,
+        ready: false,
+        projectSummary
+      });
     }
 
     await logAudit(req.user.id, 'DOCUMENT_UPLOAD', 'documents', newDocId, `Uploaded document: ${title} (${type})${parsedBudgetItemId ? ` for project #${parsedBudgetItemId}` : ''}`, req.ip);
@@ -473,6 +572,10 @@ router.put('/:id/publish', authenticateToken, roleCheck([ROLES.CREATOR, ROLES.CA
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id) {
       return res.status(400).json({ message: 'Internal supporting attachments cannot be published to the public Document Library.' });
     }
@@ -832,7 +935,28 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId, prefetche
  * editor saves and the background processor — never as a side effect of
  * viewing or downloading.
  */
+/**
+ * STRICT ORIGINAL-CONTENT RULE (quarantine): a document whose upload
+ * contained active content is preserved privately but NEVER served — not as
+ * the original (would execute active content) and not as a silently
+ * sanitized/modified copy. Keyed on the SECURITY_BLOCKED sentinel in
+ * process_error, NOT on the generic 'failed' label: legacy rows carrying
+ * 'failed' with an existing servable copy must keep serving read-only
+ * (document-retrieval regression R5).
+ */
+function securityBlockedError(doc) {
+  const stored = String((doc && doc.process_error) || '');
+  const warning = stored.startsWith('SECURITY_BLOCKED: ')
+    ? stored.slice('SECURITY_BLOCKED: '.length)
+    : 'This file contains active content and has been blocked.';
+  const err = new Error(`Security warning: preview/download blocked. ${warning}`);
+  err.statusCode = 403;
+  err.code = 'SECURITY_BLOCKED';
+  return err;
+}
+
 async function resolveRedactedOnlyTarget(doc, actorUserId = null, actorRole = null) {
+  if (isSecurityBlockedDoc(doc)) throw securityBlockedError(doc);
   const { droppedLegacy } = storedManualBoxes(doc.id, doc.redaction_boxes);
   const redactedPath = doc.redacted_file_path ? String(doc.redacted_file_path) : '';
   const servedPath = doc.file_path ? String(doc.file_path) : '';
@@ -908,14 +1032,17 @@ router.get('/:id/status', authenticateToken, async (req, res) => {
     }
     const fresh = status === doc.process_status ? doc : await db.get('SELECT process_status, process_error, redaction_status FROM documents WHERE id = $1', [doc.id]).catch(() => doc);
     const finalStatus = String((fresh && fresh.process_status) || status || '').toLowerCase() || (legacyReady ? 'completed' : 'pending');
+    const blocked = isSecurityBlockedDoc(fresh && fresh.process_error ? fresh : doc);
     res.json({
       id: doc.id,
       title: doc.title,
-      process_status: finalStatus,
+      process_status: blocked ? 'failed' : finalStatus,
       redaction_status: (fresh && fresh.redaction_status) || doc.redaction_status,
       process_error: (fresh && fresh.process_error) || doc.process_error || null,
-      ready: finalStatus === 'completed',
-      has_redacted_copy: Boolean(doc.redacted_file_path) || finalStatus === 'completed'
+      ready: blocked ? false : finalStatus === 'completed',
+      security_blocked: blocked,
+      warning: blocked ? securityBlockedWarning([]) : null,
+      has_redacted_copy: blocked ? false : (Boolean(doc.redacted_file_path) || finalStatus === 'completed')
     });
   } catch (err) {
     console.error(err);
@@ -928,6 +1055,10 @@ router.post('/:id/process', authenticateToken, roleCheck(STAFF_ROLES), async (re
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (!authorizeDocAccess(doc, req.user)) return res.status(403).json({ message: 'Access denied.' });
     const result = await processDocumentById(doc.id, { actorUserId: req.user.id, force: req.body?.force === true });
     const fresh = await db.get('SELECT process_status, process_error, redaction_status, redacted_file_path FROM documents WHERE id = $1', [doc.id]);
@@ -950,7 +1081,15 @@ router.post('/:id/retry-processing', authenticateToken, roleCheck(STAFF_ROLES), 
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (!authorizeDocAccess(doc, req.user)) return res.status(403).json({ message: 'Access denied.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     await retryDocument(doc.id);
     await logAudit(req.user.id, 'DOCUMENT_REDACTION_RETRY', 'documents', doc.id, `Queued retry for "${doc.title}"`, req.ip);
     res.json({ message: 'Retry queued. Processing will resume automatically.', process_status: 'pending',  });
@@ -996,6 +1135,10 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (!authorizeDocAccess(doc, req.user)) {
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized preview of "${doc.title}"`, req.ip);
       return res.status(403).json({ message: 'Access denied. You are not authorized to preview this document.' });
@@ -1016,12 +1159,32 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
     if (target.doc.preview_payload) {
       try { preview = JSON.parse(target.doc.preview_payload); } catch { preview = null; }
     }
+    // Legacy cached DOCX HTML payloads (pre-fidelity-fix mammoth output) are
+    // stale by definition: regenerate the faithful PDF derivative once.
+    // (Read-only for storage either way — regeneration writes nothing.)
+    if (preview && preview.kind === 'html' && /\.docx$/i.test(target.objectPath || '')) {
+      preview = null;
+    }
     if (!preview) {
       buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
       preview = await buildDocumentPreviewPayload(buf, target.objectPath, target.mimeType, null);
+      // Cache ONLY the expensive DOCX PDF derivative so repeated previews
+      // reuse it without reconverting (invalidated whenever a new redacted
+      // copy is stored: preview_payload=NULL on save). All other payloads
+      // stay uncached on read — reads must not rewrite the row
+      // (document-retrieval regression contract).
+      if (preview && preview.derivative === 'docx-pdf') {
+        await db.run(
+          'UPDATE documents SET preview_payload = $1, preview_updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+          [JSON.stringify(preview), target.doc.id]
+        ).catch(() => {});
+      }
     }
 
-    const canEditRedaction = !isResident && [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.SECRETARY, ROLES.TREASURER].includes(req.user.role);
+    const canEditRedaction =
+      !isResident &&
+      [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.SECRETARY, ROLES.TREASURER].includes(req.user.role) &&
+      /\.(pdf|png|jpe?g)$/i.test(target.doc.original_filename || target.objectPath || '');
 
     await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Opened redacted preview: ${doc.title}`, req.ip);
     res.json({
@@ -1031,7 +1194,7 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
       file_path: target.objectPath,
       original_filename: target.doc.original_filename || target.doc.title,
       mime_type: target.mimeType,
-      file_size: target.doc.redacted_file_size || buf.length,
+      file_size: target.doc.redacted_file_size || buf?.length || target.doc.file_size || 0,
       is_public: Boolean(target.doc.is_public),
       redaction_status: target.doc.redaction_status || 'completed',
       redaction_boxes: isResident ? [] : publicManualBoxes(boxes),
@@ -1056,8 +1219,25 @@ router.put('/:id/redactions', authenticateToken, roleCheck(STAFF_ROLES), async (
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (!authorizeDocAccess(doc, req.user)) {
       return res.status(403).json({ message: 'Access denied.' });
+    }
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
+    if (!/\.(pdf|png|jpe?g)$/i.test(doc.original_filename || doc.file_path || '')) {
+      return res.status(400).json({ message: 'Manual redaction is supported for PDF, PNG, JPG, and JPEG documents.' });
+    }
+    if (req.user.role === ROLES.TREASURER && !doc.budget_item_id && !doc.income_record_id && !doc.expenditure_record_id && !doc.revision_id && Number(doc.uploaded_by) !== Number(req.user.id)) {
+      return res.status(403).json({ message: 'Barangay Treasurer cannot edit redactions on Document Library files.' });
+    }
+    if (req.user.role === ROLES.SECRETARY && (doc.income_record_id || doc.expenditure_record_id || doc.revision_id)) {
+      return res.status(403).json({ message: 'Barangay Secretary cannot edit redactions on financial or budget revision attachments.' });
     }
     // Strict coordinate validation (reject, never clamp): fractions in [0,1],
     // positive sizes, integral page >= 1, max 200 boxes.
@@ -1109,9 +1289,26 @@ router.get('/:id/editor-source', authenticateToken, roleCheck(STAFF_ROLES), asyn
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (!authorizeDocAccess(doc, req.user)) {
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized editor access to "${doc.title}"`, req.ip);
       return res.status(403).json({ message: 'Access denied.' });
+    }
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
+    if (!/\.(pdf|png|jpe?g)$/i.test(doc.original_filename || doc.file_path || '')) {
+      return res.status(400).json({ message: 'Manual redaction editor is supported for PDF, PNG, JPG, and JPEG documents.' });
+    }
+    if (req.user.role === ROLES.TREASURER && !doc.budget_item_id && !doc.income_record_id && !doc.expenditure_record_id && !doc.revision_id && Number(doc.uploaded_by) !== Number(req.user.id)) {
+      return res.status(403).json({ message: 'Barangay Treasurer cannot open editor source for Document Library files.' });
+    }
+    if (req.user.role === ROLES.SECRETARY && (doc.income_record_id || doc.expenditure_record_id || doc.revision_id)) {
+      return res.status(403).json({ message: 'Barangay Secretary cannot open editor source for financial or budget revision attachments.' });
     }
     const sourcePath = doc.original_file_path || doc.redacted_file_path || doc.file_path;
     if (!sourcePath) return res.status(404).json({ message: 'Document source is unavailable.' });
@@ -1135,17 +1332,44 @@ router.get('/:id/preview', authenticateToken, async (req, res) => {
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
     if (!authorizeDocAccess(doc, req.user)) {
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized preview of private document "${doc.title}"`, req.ip);
       return res.status(403).json({ message: 'Access denied. Internal supporting documents cannot be viewed by unauthorized users.' });
     }
 
     const target = await resolveRedactedOnlyTarget(doc, req.user.id, req.user.role);
-    const buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
+    let buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
+    let previewMimeType = target.mimeType;
+    // DOCX display preview: serve the faithful PDF derivative (cached
+    // preview_payload when present, else render now). This affects ONLY
+    // inline display — /download always returns the exact stored bytes.
+    // Authorization + security-blocked checks above already applied.
+    if (/\.docx$/i.test(target.objectPath || '') || /\.docx$/i.test(target.doc.original_filename || '')) {
+      let derivative = null;
+      if (target.doc.preview_payload) {
+        try {
+          const cached = JSON.parse(target.doc.preview_payload);
+          if (cached && cached.kind === 'pdf' && cached.derivative === 'docx-pdf' && cached.pdfBase64) {
+            derivative = Buffer.from(cached.pdfBase64, 'base64');
+          }
+        } catch { derivative = null; }
+      }
+      if (!derivative && resolveDocxPreviewConverter()) {
+        derivative = await renderDocxPreviewPdf(buf);
+      }
+      if (derivative) {
+        buf = derivative;
+        previewMimeType = 'application/pdf';
+      }
+    }
     await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Previewed redacted document: ${doc.title}`, req.ip);
 
     const previewName = buildSafeDownloadFilename({ ...target.doc, file_path: target.objectPath });
-    res.setHeader('Content-Type', target.mimeType);
+    res.setHeader('Content-Type', previewMimeType);
     res.setHeader('Content-Length', String(buf.length));
     setContentDispositionHeader(res, 'inline', previewName);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -1162,6 +1386,10 @@ router.get('/:id/download', authenticateToken, async (req, res) => {
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (isSecurityBlockedDoc(doc)) {
+      const err = securityBlockedError(doc);
+      return res.status(err.statusCode).json({ message: err.message, code: err.code });
+    }
 
     if (!authorizeDocAccess(doc, req.user)) {
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized download of private document "${doc.title}"`, req.ip);

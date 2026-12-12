@@ -36,7 +36,8 @@ import {
   Eye,
   Target,
   ShieldCheck,
-  FileEdit
+  FileEdit,
+  Hash
 } from 'lucide-react';
 
 const DEPARTMENTS = [
@@ -71,6 +72,7 @@ const PRESET_REQUIRED_DOCS = [
 
 interface BulkRow {
   localId: string;
+  aip_reference_code: string;
   title: string;
   department: string;
   category: 'Capital Outlay' | 'MOOE' | 'Personal Services';
@@ -85,6 +87,7 @@ interface BulkRow {
 function createEmptyBulkRow(defaultDocs: string[]): BulkRow {
   return {
     localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    aip_reference_code: '',
     title: '',
     department: 'Infrastructure',
     category: 'Capital Outlay',
@@ -116,6 +119,10 @@ export const Budget: React.FC = () => {
   // Project Details & Edit Item Modal states (no single-item creation)
   const [viewingItem, setViewingItem] = useState<BudgetItemWithSDGs | null>(null);
   const [editingItem, setEditingItem] = useState<BudgetItemWithSDGs | null>(null);
+  const [refEditItem, setRefEditItem] = useState<BudgetItemWithSDGs | null>(null);
+  const [refEditValue, setRefEditValue] = useState('');
+  const [refEditSaving, setRefEditSaving] = useState(false);
+  const [refEditError, setRefEditError] = useState<string | null>(null);
   const [editReqDocs, setEditReqDocs] = useState<string[]>([]);
   const [editSdgIds, setEditSdgIds] = useState<number[]>([]);
   const [customEditDoc, setCustomEditDoc] = useState('');
@@ -148,6 +155,7 @@ export const Budget: React.FC = () => {
 
   const isAdmin = ['creator', 'barangay_treasurer'].includes(user?.role || '');
   const canManageProjectDocs = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
+  const canEditRefCode = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
 
   useEffect(() => {
     const action = searchParams.get('action');
@@ -160,13 +168,13 @@ export const Budget: React.FC = () => {
 
   const { register, handleSubmit, setValue, formState: { errors } } = useForm({
     defaultValues: {
+      aip_reference_code: '',
       title: '',
       department: 'Health',
       category: 'MOOE',
       allocated_amount: 0,
       funding_source: 'General Fund',
       aip_year: 2025,
-      description: '',
       status: 'pending_documents'
     }
   });
@@ -211,7 +219,7 @@ export const Budget: React.FC = () => {
       const res = await api.get(
         `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&sdg_id=${encodeURIComponent(sdgFilter)}&search=${encodeURIComponent(searchQuery)}`
       );
-      const prioritized: BudgetItemWithSDGs[] = sortByAipPriority(res.data || []);
+      const prioritized: BudgetItemWithSDGs[] = res.data || [];
       setBudgetItems(prioritized);
       setCachedEntry(cacheKey, prioritized, 'budget', yrKey);
       return prioritized;
@@ -254,13 +262,13 @@ export const Budget: React.FC = () => {
         : (item.sdgs ? item.sdgs.map(s => s.id) : [])
     );
     setCustomEditDoc('');
+    setValue('aip_reference_code', item.aip_reference_code || '');
     setValue('title', item.title);
     setValue('department', item.department);
     setValue('category', item.category);
     setValue('allocated_amount', item.allocated_amount);
     setValue('funding_source', item.funding_source);
     setValue('aip_year', item.aip_year);
-    setValue('description', item.description || '');
     setValue('status', item.status === 'pending_documents' ? 'planned' : item.status);
   };
 
@@ -284,6 +292,7 @@ export const Budget: React.FC = () => {
   const mapParsedItemsToBulkRows = (items: ParsedAIPItem[]): BulkRow[] => {
     return items.map((item, idx) => ({
       localId: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      aip_reference_code: item.aip_reference_code || '',
       title: item.title,
       department: DEPARTMENTS.includes(item.department) ? item.department : 'General Administration',
       category: item.category,
@@ -394,7 +403,7 @@ export const Budget: React.FC = () => {
     }
 
     const nonEmptyRows = bulkRows.filter(
-      r => r.title.trim() !== '' || r.allocated_amount.trim() !== '' || r.description.trim() !== ''
+      r => r.aip_reference_code.trim() !== '' || r.title.trim() !== '' || r.allocated_amount.trim() !== ''
     );
 
     if (nonEmptyRows.length === 0) {
@@ -420,6 +429,7 @@ export const Budget: React.FC = () => {
       const payload = {
         aip_year: bulkYear,
         items: nonEmptyRows.map(r => ({
+          aip_reference_code: r.aip_reference_code.trim() || null,
           title: r.title.trim(),
           department: r.department,
           category: r.category,
@@ -503,6 +513,40 @@ export const Budget: React.FC = () => {
       });
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error updating budget item.');
+    }
+  };
+
+  const openRefEditModal = (item: BudgetItemWithSDGs) => {
+    setRefEditItem(item);
+    setRefEditValue(item.aip_reference_code || '');
+    setRefEditError(null);
+  };
+
+  const handleRefEditSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refEditItem) return;
+    setRefEditSaving(true);
+    setRefEditError(null);
+    try {
+      const res = await api.patch(`/budget/${refEditItem.id}/reference-code`, {
+        aip_reference_code: refEditValue.trim() || null
+      });
+      const updatedItem: BudgetItemWithSDGs | null = res.data?.item || null;
+      if (updatedItem) {
+        setBudgetItems(prev => prev.map(p => (p.id === refEditItem.id ? { ...p, ...updatedItem } : p)));
+      } else {
+        setBudgetItems(prev =>
+          prev.map(p => (p.id === refEditItem.id ? { ...p, aip_reference_code: refEditValue.trim() || null } : p))
+        );
+      }
+      invalidateYear(refEditItem.aip_year);
+      setFeedbackBanner({ type: 'success', text: res.data?.message || 'AIP Reference Code updated successfully.' });
+      setRefEditItem(null);
+      setTimeout(() => setFeedbackBanner(null), 5000);
+    } catch (err: any) {
+      setRefEditError(err.response?.data?.message || 'Failed to update AIP Reference Code.');
+    } finally {
+      setRefEditSaving(false);
     }
   };
 
@@ -707,6 +751,11 @@ export const Budget: React.FC = () => {
 
   // Table Columns config
   const columns = [
+    { header: 'AIP Ref. Code', accessor: 'aip_reference_code', render: (row: BudgetItemWithSDGs) => (
+      <span className="font-mono text-xs font-semibold text-gray-700 whitespace-nowrap">
+        {row.aip_reference_code || '—'}
+      </span>
+    )},
     { header: 'Project Title', accessor: 'title', render: (row: BudgetItemWithSDGs) => (
       <div className="font-bold text-gray-850">
         <button
@@ -790,6 +839,16 @@ export const Budget: React.FC = () => {
             >
               <Paperclip size={13} />
               <span>Checklist</span>
+            </button>
+          )}
+          {canEditRefCode && (
+            <button
+              type="button"
+              onClick={() => openRefEditModal(row)}
+              className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors focus:outline-none"
+              title="Edit AIP Reference Code"
+            >
+              <Hash size={15} />
             </button>
           )}
           {isAdmin ? (
@@ -982,7 +1041,7 @@ export const Budget: React.FC = () => {
           data={budgetItems}
           loading={loading}
           searchPlaceholder="Search budget items..."
-          searchKeys={['title', 'funding_source', 'description']}
+          searchKeys={['aip_reference_code', 'title', 'funding_source']}
         />
       </div>
 
@@ -1118,6 +1177,7 @@ export const Budget: React.FC = () => {
               <thead>
                 <tr className="bg-gray-50 border-b border-gray-200 text-[10px] font-bold uppercase tracking-wider text-gray-500">
                   <th className="py-2.5 px-2 w-8 text-center">#</th>
+                  <th className="py-2.5 px-2 w-28">AIP Ref. Code</th>
                   <th className="py-2.5 px-2 w-52">Project / Activity Title *</th>
                   <th className="py-2.5 px-2 w-40">Department *</th>
                   <th className="py-2.5 px-2 w-36">Category *</th>
@@ -1125,7 +1185,6 @@ export const Budget: React.FC = () => {
                   <th className="py-2.5 px-2 w-32">Funding Source</th>
                   <th className="py-2.5 px-2 w-44">Aligned SDGs (Optional)</th>
                   <th className="py-2.5 px-2 w-60">Required Docs Checklist (Unchecked)</th>
-                  <th className="py-2.5 px-2 w-36">Description</th>
                   <th className="py-2.5 px-2 w-10"></th>
                 </tr>
               </thead>
@@ -1133,6 +1192,15 @@ export const Budget: React.FC = () => {
                 {bulkRows.map((row, idx) => (
                   <tr key={row.localId} className="hover:bg-gray-50/70 align-top">
                     <td className="py-2 px-2 text-center font-bold text-gray-400 pt-3">{idx + 1}</td>
+                    <td className="py-2 px-1.5">
+                      <input
+                        type="text"
+                        value={row.aip_reference_code}
+                        onChange={(e) => updateBulkRow(row.localId, { aip_reference_code: e.target.value })}
+                        placeholder="Ex. 1000-1.2"
+                        className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-mono focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                      />
+                    </td>
                     <td className="py-2 px-1.5">
                       <input
                         type="text"
@@ -1245,15 +1313,6 @@ export const Budget: React.FC = () => {
                           </button>
                         </div>
                       </div>
-                    </td>
-                    <td className="py-2 px-1.5">
-                      <input
-                        type="text"
-                        value={row.description}
-                        onChange={(e) => updateBulkRow(row.localId, { description: e.target.value })}
-                        placeholder="Expected output..."
-                        className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs focus:outline-none focus:ring-1 focus:ring-brand-primary"
-                      />
                     </td>
                     <td className="py-2 px-1.5 text-center pt-2.5">
                       <button
@@ -1392,17 +1451,17 @@ export const Budget: React.FC = () => {
                           item.checked ? 'bg-emerald-50/50 border-emerald-200' : 'bg-amber-50/40 border-amber-200'
                         }`}
                       >
-                        <label className={`flex items-start gap-3 flex-1 select-none ${matchedDoc ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
+                        <label className={`flex items-start gap-3 flex-1 min-w-0 select-none ${matchedDoc ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
                           <input
                             type="checkbox"
                             checked={item.checked}
                             disabled={checklistBusy || !matchedDoc}
                             title={!matchedDoc ? 'Attach a supporting file first before checking' : 'Checked (supporting file attached)'}
                             onChange={(e) => handleToggleChecklistItem(item.label, e.target.checked)}
-                            className="mt-0.5 w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary disabled:opacity-50 disabled:cursor-not-allowed"
+                            className="mt-0.5 flex-shrink-0 w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary disabled:opacity-50 disabled:cursor-not-allowed"
                           />
-                          <div>
-                            <p className={`text-xs font-bold ${item.checked ? 'text-emerald-900' : 'text-gray-850'}`}>
+                          <div className="min-w-0 flex-1">
+                            <p className={`text-xs font-bold truncate ${item.checked ? 'text-emerald-900' : 'text-gray-850'}`} title={item.label}>
                               {item.label}
                             </p>
                             {matchedDoc ? (
@@ -1512,7 +1571,7 @@ export const Budget: React.FC = () => {
                       <div className="flex items-center gap-2 min-w-0">
                         <FileText size={15} className="text-brand-primary flex-shrink-0" />
                         <div className="min-w-0">
-                          <p className="font-bold text-gray-800 truncate">{doc.title}</p>
+                          <p className="font-bold text-gray-800 truncate" title={doc.title}>{doc.title}</p>
                           <p className="text-[10px] text-gray-500">
                             {doc.requirement_label || 'General'} • {formatBytes(doc.file_size)} • {formatDate(doc.created_at)}
                           </p>
@@ -1580,7 +1639,17 @@ export const Budget: React.FC = () => {
               </button>
             </div>
           )}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">AIP Reference Code</label>
+              <input
+                type="text"
+                placeholder="Ex. 1000-1.2"
+                {...register('aip_reference_code')}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm font-mono focus:outline-none focus:ring-1 focus:ring-brand-primary"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Project Title</label>
               <input
@@ -1737,15 +1806,6 @@ export const Budget: React.FC = () => {
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">Project Description</label>
-            <textarea
-              {...register('description')}
-              rows={3}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm focus:outline-none focus:ring-1 focus:ring-brand-primary"
-            />
-          </div>
-
           <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 sm:gap-3 pt-4 border-t border-gray-150">
             <button
               type="button"
@@ -1807,6 +1867,71 @@ export const Budget: React.FC = () => {
         project={viewingItem}
         onClose={() => setViewingItem(null)}
       />
+
+      {/* Reference-Code-Only Edit Modal (allowed even on Approved AIPs) */}
+      <Modal
+        isOpen={refEditItem !== null}
+        onClose={() => !refEditSaving && setRefEditItem(null)}
+        title="Edit AIP Reference Code"
+        size="md"
+      >
+        {refEditItem && (
+          <form onSubmit={handleRefEditSave} className="space-y-4">
+            <div className="p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-gray-500 uppercase">Fiscal Year {refEditItem.aip_year}</span>
+                <Badge
+                  text={`AIP: ${(refEditItem as any).approval_status || 'Draft'}`}
+                  variant={(refEditItem as any).approval_status === 'Approved' ? 'green' : 'gray'}
+                />
+              </div>
+              <p className="font-bold text-gray-900 text-sm">{refEditItem.title}</p>
+            </div>
+
+            {refEditError && (
+              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700 font-semibold">
+                {refEditError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-gray-600 mb-1.5">
+                AIP Reference Code
+              </label>
+              <input
+                type="text"
+                value={refEditValue}
+                onChange={(e) => setRefEditValue(e.target.value)}
+                placeholder="Ex. 1000-1.2"
+                maxLength={100}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-base sm:text-sm font-mono focus:outline-none focus:ring-1 focus:ring-brand-primary"
+                autoFocus
+              />
+              <p className="text-[11px] text-gray-500 mt-1.5">
+                Updating the AIP Reference Code does not modify approval status, allocated budget, funding status, or financial totals.
+              </p>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-3 border-t border-gray-150">
+              <button
+                type="button"
+                disabled={refEditSaving}
+                onClick={() => setRefEditItem(null)}
+                className="w-full sm:w-auto px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={refEditSaving}
+                className="w-full sm:w-auto px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 disabled:opacity-50"
+              >
+                {refEditSaving ? 'Saving...' : 'Save Reference Code'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* AIP Submission, Review & Approval Workflow Modal */}
       <AipApprovalModal

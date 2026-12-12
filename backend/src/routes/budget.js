@@ -150,7 +150,7 @@ router.get('/', authenticateToken, async (req, res) => {
     if (search) {
       params.push(`%${search}%`);
       const p = `$${params.length}`;
-      query += ` AND (b.title ILIKE ${p} OR COALESCE(b.description, '') ILIKE ${p} OR COALESCE(b.funding_source, '') ILIKE ${p})`;
+      query += ` AND (COALESCE(b.aip_reference_code, '') ILIKE ${p} OR b.title ILIKE ${p} OR COALESCE(b.description, '') ILIKE ${p} OR COALESCE(b.funding_source, '') ILIKE ${p})`;
     }
     if (sdg_id !== undefined && String(sdg_id).trim() !== '') {
       const sdgStr = String(sdg_id).trim().toLowerCase();
@@ -255,6 +255,7 @@ router.get('/', authenticateToken, async (req, res) => {
 // GET /api/budget/summary
 router.get('/summary', authenticateToken, async (req, res) => {
   const year = parseInt(req.query.year, 10) || new Date().getFullYear();
+  const isResident = req.user.role === ROLES.RESIDENT;
   try {
     const summary = await db.all(
       `SELECT
@@ -266,6 +267,7 @@ router.get('/summary', authenticateToken, async (req, res) => {
          COUNT(id)::int AS project_count
        FROM budget_items
        WHERE aip_year = $1 AND status != 'cancelled'
+         ${isResident ? "AND approval_status = 'Approved'" : ''}
        GROUP BY department`,
       [year]
     );
@@ -471,8 +473,11 @@ router.post('/aip/:year/review', authenticateToken, roleCheck(APPROVE_ROLES), as
     if (header.status === 'Approved') {
       return res.status(400).json({ message: `FY ${aipYear} AIP is already Approved.` });
     }
-    if (header.status === 'Draft' && action === 'approve') {
-      return res.status(400).json({ message: 'Please submit the Draft AIP first before final approval.' });
+    if (header.status === 'Draft') {
+      return res.status(400).json({ message: 'Please submit the Draft AIP first before reviewing or approving.' });
+    }
+    if (header.status === 'Return for Compliance' && action === 'approve') {
+      return res.status(400).json({ message: 'Returned AIP must be resubmitted before it can be approved.' });
     }
 
     const live = await computeAipMissingRequirements(aipYear);
@@ -645,16 +650,54 @@ router.get('/revisions', authenticateToken, async (req, res) => {
       }
     }
 
+    const creatorIds = await getCreatorIdSet(db);
+    const filteredRevs = isResident
+      ? revisions.filter((r) => r.status === 'Approved')
+      : revisions;
+
     const hydrated = [];
-    for (const r of revisions) {
+    for (const r of filteredRevs) {
       const fund = await findFundRow(r.funding_source, r.aip_year);
       const syncedFund = fund ? await syncFundLedger(fund.id) : null;
+      const cleanHist = (histMap.get(r.id) || []).map((h) => {
+        const redacted = redactCreatorMetadata(h, creatorIds, req.user.role);
+        if (creatorIds.has(Number(h.acted_by)) && req.user.role !== ROLES.CREATOR) {
+          redacted.acted_by = null;
+          redacted.acted_by_name = 'System Official';
+          redacted.acted_at = null;
+        }
+        return redacted;
+      });
+      const baseRev = redactCreatorMetadata(r, creatorIds, req.user.role);
+      if (req.user.role !== ROLES.CREATOR) {
+        if (creatorIds.has(Number(r.requested_by))) {
+          baseRev.requested_by = null;
+          baseRev.requested_by_name = 'System Official';
+        }
+        if (creatorIds.has(Number(r.reviewed_by))) {
+          baseRev.reviewed_by = null;
+          baseRev.reviewed_by_name = 'System Official';
+          baseRev.reviewed_at = null;
+        }
+        if (creatorIds.has(Number(r.approved_by))) {
+          baseRev.approved_by = null;
+          baseRev.approved_by_name = 'System Official';
+          baseRev.approved_at = null;
+        }
+        if (creatorIds.has(Number(r.rejected_by))) {
+          baseRev.rejected_by = null;
+          baseRev.rejected_by_name = 'System Official';
+          baseRev.rejected_at = null;
+        }
+      }
       hydrated.push({
-        ...r,
-        fund_available_cash: syncedFund ? syncedFund.available_amount : 0,
-        fund_total_cash: syncedFund ? syncedFund.total_amount : 0,
-        attachments: attMap.get(r.id) || [],
-        history: histMap.get(r.id) || []
+        ...baseRev,
+        ...(isResident ? { reviewer_remarks: null, fund_available_cash: undefined, fund_total_cash: undefined } : {
+          fund_available_cash: syncedFund ? syncedFund.available_amount : 0,
+          fund_total_cash: syncedFund ? syncedFund.total_amount : 0,
+        }),
+        attachments: isResident ? [] : (attMap.get(r.id) || []),
+        history: isResident ? [] : cleanHist
       });
     }
 
@@ -1042,14 +1085,19 @@ async function insertBudgetItemsWithSync(rows, yearNum, userId) {
         checklist = DEFAULT_REQUIRED_DOCUMENTS.map(label => ({ label, checked: false }));
       }
 
+      const refCode = row.aip_reference_code !== undefined && row.aip_reference_code !== null
+        ? (String(row.aip_reference_code).trim() || null)
+        : null;
+
       const result = await tx.run(
         `INSERT INTO budget_items (
-           title, department, category, allocated_amount, original_allocated_amount, used_amount,
+           aip_reference_code, title, department, category, allocated_amount, original_allocated_amount, used_amount,
            status, approval_status, funding_source, aip_year, description, required_documents, created_by
          )
-         VALUES ($1, $2, $3, $4, $5, 0, 'pending_documents', 'Draft', $6, $7, $8, $9, $10)
+         VALUES ($1, $2, $3, $4, $5, $6, 0, 'pending_documents', 'Draft', $7, $8, $9, $10, $11)
          RETURNING id`,
         [
+          refCode,
           String(row.title).trim(),
           row.department,
           row.category,
@@ -1085,7 +1133,7 @@ async function insertBudgetItemsWithSync(rows, yearNum, userId) {
 
 // POST /api/budget
 router.post('/', authenticateToken, roleCheck(FINANCE_ROLES), async (req, res) => {
-  const { title, department, category, allocated_amount, funding_source, aip_year, description, required_documents, sdg_ids } = req.body;
+  const { aip_reference_code, title, department, category, allocated_amount, funding_source, aip_year, description, required_documents, sdg_ids } = req.body;
   const yearNum = parseInt(aip_year, 10);
   if (!yearNum || isNaN(yearNum)) return res.status(400).json({ message: 'Valid Fiscal Year (AIP Year) is required.' });
   if (!title || !String(title).trim()) return res.status(400).json({ message: 'Project title is required.' });
@@ -1103,7 +1151,7 @@ router.post('/', authenticateToken, roleCheck(FINANCE_ROLES), async (req, res) =
     }
 
     const { createdIds } = await insertBudgetItemsWithSync(
-      [{ title, department, category, allocated_amount: amt, funding_source, description, required_documents, _validatedSdgIds: sdgValidation.ids }],
+      [{ aip_reference_code, title, department, category, allocated_amount: amt, funding_source, description, required_documents, _validatedSdgIds: sdgValidation.ids }],
       yearNum,
       req.user.id
     );
@@ -1289,10 +1337,86 @@ router.put('/:id/sdgs', authenticateToken, roleCheck(FINANCE_ROLES), async (req,
   }
 });
 
+// PATCH /api/budget/:id/reference-code
+// Reference-code-only update allowed even after AIP approval without touching financial/approval data.
+router.patch('/:id/reference-code', authenticateToken, requirePermission('AIP_REFERENCE_CODE_EDIT'), async (req, res) => {
+  const { aip_reference_code } = req.body || {};
+  if (aip_reference_code !== undefined && aip_reference_code !== null && typeof aip_reference_code !== 'string') {
+    return res.status(400).json({ message: 'AIP Reference Code must be a text value.' });
+  }
+
+  const nextRefCode = aip_reference_code !== undefined && aip_reference_code !== null
+    ? (aip_reference_code.trim() || null)
+    : null;
+
+  if (nextRefCode && nextRefCode.length > 100) {
+    return res.status(400).json({ message: 'AIP Reference Code must be 100 characters or fewer.' });
+  }
+
+  try {
+    const item = await db.get('SELECT * FROM budget_items WHERE id = $1', [req.params.id]);
+    if (!item) return res.status(404).json({ message: 'Budget item not found.' });
+
+    const prevRefCode = item.aip_reference_code || null;
+
+    await db.run(
+      'UPDATE budget_items SET aip_reference_code = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      [nextRefCode, item.id]
+    );
+
+    const [updatedItem, creatorIds] = await Promise.all([
+      db.get(
+        `SELECT b.*, COALESCE(b.original_allocated_amount, b.allocated_amount) AS original_allocated_amount,
+                COALESCE(b.approval_status, 'Draft') AS approval_status,
+                u.full_name AS created_by_name,
+                u2.full_name AS approved_by_name
+         FROM budget_items b
+         LEFT JOIN users u ON b.created_by = u.id
+         LEFT JOIN users u2 ON b.approved_by = u2.id
+         WHERE b.id = $1`,
+        [item.id]
+      ),
+      getCreatorIdSet(db)
+    ]);
+    const [withSdgs] = await attachSdgsToProjects(updatedItem ? [updatedItem] : []);
+    let hydratedItem = null;
+    if (withSdgs) {
+      const approvalStatus = withSdgs.approval_status || 'Draft';
+      const [docSummary, fundingStatus] = await Promise.all([
+        getProjectDocSummary(withSdgs),
+        computeAipFundingStatus(withSdgs.aip_year, approvalStatus, withSdgs.funding_source)
+      ]);
+      hydratedItem = redactCreatorMetadata({
+        ...withSdgs,
+        ...docSummary,
+        implementation_status: formatImplementationStatus(withSdgs.status),
+        funding_status: fundingStatus
+      }, creatorIds, req.user.role);
+    }
+
+    await logAudit(
+      req.user.id,
+      'BUDGET_REF_CODE_UPDATE',
+      'budget_items',
+      item.id,
+      `Updated AIP Reference Code for "${item.title}" (FY ${item.aip_year}): "${prevRefCode || '—'}" -> "${nextRefCode || '—'}"`,
+      req.ip
+    );
+
+    res.json({
+      message: 'AIP Reference Code updated successfully.',
+      item: hydratedItem
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error updating AIP Reference Code.' });
+  }
+});
+
 // PUT /api/budget/:id
 router.put('/:id', authenticateToken, roleCheck(FINANCE_ROLES), async (req, res) => {
   const {
-    title, department, category, allocated_amount,
+    aip_reference_code, title, department, category, allocated_amount,
     status, funding_source, aip_year, description, required_documents, sdg_ids
   } = req.body;
 
@@ -1346,21 +1470,29 @@ router.put('/:id', authenticateToken, roleCheck(FINANCE_ROLES), async (req, res)
       ? item.allocated_amount
       : (allocated_amount !== undefined ? round2(allocated_amount) : item.allocated_amount);
 
+    const nextRefCode = aip_reference_code !== undefined
+      ? (aip_reference_code !== null ? (String(aip_reference_code).trim() || null) : null)
+      : item.aip_reference_code;
+
+    const nextOriginalAlloc = isApprovedProject
+      ? item.original_allocated_amount
+      : (nextAlloc !== null && nextAlloc !== undefined ? nextAlloc : item.allocated_amount);
+
     await db.withTransaction(async (tx) => {
       await tx.run(
         `UPDATE budget_items
-         SET title = $1, department = $2, category = $3, allocated_amount = $4,
-             original_allocated_amount = CASE WHEN $5 THEN original_allocated_amount ELSE COALESCE($6, allocated_amount) END,
+         SET aip_reference_code = $1, title = $2, department = $3, category = $4, allocated_amount = $5,
+             original_allocated_amount = $6,
              status = $7, funding_source = $8, aip_year = $9, description = $10, required_documents = $11,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $12`,
         [
+          nextRefCode,
           title || item.title,
           department || item.department,
           category || item.category,
           nextAlloc,
-          isApprovedProject,
-          nextAlloc,
+          nextOriginalAlloc,
           requestedStatus,
           isApprovedProject ? item.funding_source : (funding_source || item.funding_source),
           isApprovedProject ? item.aip_year : (aip_year !== undefined ? parseInt(aip_year, 10) : item.aip_year),

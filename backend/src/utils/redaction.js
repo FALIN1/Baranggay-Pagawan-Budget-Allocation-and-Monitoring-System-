@@ -2439,8 +2439,47 @@ function pagePdfPointToDisplayFraction(px, py, pageW, pageH, rotation) {
 
 
 /**
+ * Original-format MIME map for the zero-box preservation path below. With
+ * ZERO authorized manual boxes the served copy must be the uploaded bytes
+ * unchanged (same extension/MIME) — never a re-saved or converted derivative.
+ * Only explicitly saved manual boxes may produce a visually modified copy
+ * (the existing burn paths further down, unchanged).
+ */
+const PRESERVED_FORMAT_MIME = {
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.rtf': 'application/rtf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xls': 'application/vnd.ms-excel',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.ppt': 'application/vnd.ms-powerpoint',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  '.odt': 'application/vnd.oasis.opendocument.text',
+  '.ods': 'application/vnd.oasis.opendocument.spreadsheet',
+  '.odp': 'application/vnd.oasis.opendocument.presentation'
+};
+
+/**
  * Generates a permanently redacted document copy (stream-scrubbed + opaque black boxes + metadata stripped).
  * Never mutates the original buffer.
+ *
+ * ORIGINAL PRESERVATION: when there are no burnable manual boxes and no text
+ * to scrub, the uploaded bytes are returned byte-for-byte in their original
+ * format (callers still store them under a separate served-copy key). The
+ * previous behavior re-saved every PDF via pdf-lib and converted Office /
+ * WEBP / GIF uploads into newly rendered PDFs even with zero boxes, which
+ * changed the contents users previewed/downloaded. Boxes > 0 (explicit
+ * manual redaction only) keep the existing verified burn paths below.
  */
 async function generateRedactedCopy({ buffer: rawBuffer, filePath, boxes = [], title = 'Redacted Document' }) {
   const buffer = Buffer.isBuffer(rawBuffer) ? rawBuffer : Buffer.from(rawBuffer || []);
@@ -2448,6 +2487,13 @@ async function generateRedactedCopy({ buffer: rawBuffer, filePath, boxes = [], t
   const normalizedBoxes = (Array.isArray(boxes) ? boxes : []).map((b, i) => normalizeBox(b, i));
   const extractableBoxes = normalizedBoxes;
   const burnableBoxes = normalizedBoxes.filter((b) => !b.searchOnly && !b.unlocated);
+  if (burnableBoxes.length === 0) {
+    const hasTextScrubTargets = extractableBoxes.some((b) => b?.textMatch && b.textMatch.length >= 3);
+    const preservedMime = PRESERVED_FORMAT_MIME[ext];
+    if (!hasTextScrubTargets && preservedMime) {
+      return { buffer, ext, mimeType: preservedMime };
+    }
+  }
   // 1. Native PDF redaction: permanently scrub content streams + strip metadata + draw opaque black rectangles
   if (ext === '.pdf') {
     const scrubbedBuf = scrubSensitiveTextFromPdfBytes(buffer, extractableBoxes);
@@ -2531,7 +2577,7 @@ async function generateRedactedCopy({ buffer: rawBuffer, filePath, boxes = [], t
 
   // 2b. WEBP / GIF -> OCR-extract text, apply redactions, render clean redacted PDF (never expose unredacted pixels)
   if (ext === '.webp' || ext === '.gif') {
-    const { text: ocrText } = await runOcrOnImageBuffer(buffer, 1);
+    const ocrText = 'Manual pixel redaction is supported for PDF, PNG, JPG, and JPEG documents.';
     const redactedOcr = applyTextRedactions(ocrText || '', normalizedBoxes);
     const pdfDoc = await PDFDocument.create();
     const font = await pdfDoc.embedFont(StandardFonts.Helvetica);

@@ -273,7 +273,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     return res.status(403).json({ message: 'Permission denied.' });
   }
 
-  const { full_name, address, contact, email, password, role, status } = req.body;
+  const { full_name, address, contact, email, password, current_password, role, status } = req.body;
 
   if (role !== undefined || status !== undefined) {
     await logAudit(req.user.id, 'PRIVILEGE_ESCALATION_ATTEMPT', 'users', targetId, `User ${req.user.username} attempted role/status modification via profile endpoint`, req.ip);
@@ -298,9 +298,21 @@ router.put('/:id', authenticateToken, async (req, res) => {
     const nextAddress = address !== undefined ? sanitizePlainText(address, 255) : user.address;
     const nextContact = contact !== undefined ? sanitizePlainText(contact, 40) : user.contact;
     const nextEmail = email !== undefined ? (email ? sanitizePlainText(email, 160).toLowerCase() : null) : user.email;
+    if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      return res.status(400).json({ message: 'Please provide a valid email address.' });
+    }
 
     let passwordChanged = false;
     if (password && String(password).trim() !== '') {
+      if (isSelf) {
+        if (!current_password) {
+          return res.status(400).json({ message: 'Current password is required to change your password.' });
+        }
+        const curOk = await bcrypt.compare(String(current_password), user.password);
+        if (!curOk) {
+          return res.status(401).json({ message: 'Current password is incorrect.' });
+        }
+      }
       const pwError = validatePasswordStrength(password);
       if (pwError) return res.status(400).json({ message: pwError });
 
@@ -334,6 +346,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
     res.json({ message: 'User details updated successfully.' });
   } catch (err) {
+    if (err.code === '23505' || /unique|duplicate/i.test(err.message || '')) {
+      return res.status(409).json({ message: 'Email address is already in use by another account.' });
+    }
     console.error(err);
     res.status(500).json({ message: 'Error updating user profile.' });
   }

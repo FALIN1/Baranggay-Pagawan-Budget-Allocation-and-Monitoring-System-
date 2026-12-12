@@ -29,13 +29,24 @@ export interface RedactionBox {
 }
 
 interface PreviewPayload {
-  kind: 'pdf' | 'image' | 'html' | 'spreadsheet' | 'slides' | 'text' | 'unsupported';
+  kind: 'pdf' | 'image' | 'docx' | 'html' | 'spreadsheet' | 'slides' | 'text' | 'unsupported';
   mimeType?: string;
   html?: string;
   sheets?: { name: string; rows: string[][] }[];
   slides?: { slideNumber: number; title: string; lines: string[] }[];
   text?: string;
   message?: string;
+  // DOCX faithful-preview derivative (LibreOffice-rendered PDF), when present.
+  derivative?: string;
+  pdfBase64?: string;
+  pdfSha256?: string;
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 interface PreviewDataResponse {
@@ -94,6 +105,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
 
   // Image blob URL
   const [imageUrl, setImageUrl] = useState<string | null>(null);
+  // Client-side DOCX buffer & container
+  const [docxBuffer, setDocxBuffer] = useState<ArrayBuffer | null>(null);
+  const docxContainerRef = useRef<HTMLDivElement | null>(null);
   // Spreadsheet active sheet
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [downloading, setDownloading] = useState(false);
@@ -119,6 +133,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     setProcessingStatus(null);
     setProcessError(null);
     setEditMode(false);
+    setDocxBuffer(null);
 
     setImageUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -146,10 +161,14 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           setPdfDoc(cachedEntry.proxy);
           setNumPages(cachedEntry.proxy.numPages || 1);
         } else {
-          const binRes = await api.get(`/documents/${targetId}/preview`, {
-            responseType: 'arraybuffer'
-          });
-          const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(binRes.data) });
+          // DOCX previews carry the faithful PDF derivative inline; native
+          // PDFs (and derivative-less payloads) fetch /preview as before.
+          const pdfData = payload.preview.derivative === 'docx-pdf' && payload.preview.pdfBase64
+            ? base64ToUint8Array(payload.preview.pdfBase64)
+            : new Uint8Array((await api.get(`/documents/${targetId}/preview`, {
+                responseType: 'arraybuffer'
+              })).data);
+          const loadingTask = pdfjsLib.getDocument({ data: pdfData });
           const loadedPdf = await loadingTask.promise;
           pdfCacheRef.current.set(cacheKey, { proxy: loadedPdf, task: loadingTask });
           setPdfDoc(loadedPdf);
@@ -161,6 +180,11 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         });
         const blobUrl = URL.createObjectURL(new Blob([imgRes.data], { type: payload.mime_type || 'image/png' }));
         setImageUrl(blobUrl);
+      } else if (payload.preview.kind === 'docx') {
+        const docxRes = await api.get(`/documents/${targetId}/preview`, {
+          responseType: 'arraybuffer'
+        });
+        setDocxBuffer(docxRes.data);
       }
     } catch (err: any) {
       const statusCode = err?.response?.status;
@@ -250,6 +274,31 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     return () => { cancelled = true; };
   }, [pdfDoc, pageNum, zoom, fitMode, rotation]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const renderDocx = async () => {
+      if (!docxBuffer || !docxContainerRef.current) return;
+      try {
+        const { renderAsync } = await import('docx-preview');
+        if (cancelled || !docxContainerRef.current) return;
+        docxContainerRef.current.innerHTML = '';
+        await renderAsync(docxBuffer, docxContainerRef.current, undefined, {
+          inWrapper: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          breakPages: true
+        });
+      } catch (err) {
+        if (!cancelled) {
+          console.error('DOCX client render error:', err);
+          setError('Unable to render DOCX preview in browser. Please download the file to view it.');
+        }
+      }
+    };
+    renderDocx();
+    return () => { cancelled = true; };
+  }, [docxBuffer]);
+
   if (!docId) return null;
 
   const toggleFullscreen = async () => {
@@ -324,7 +373,10 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {data?.can_edit_redaction && (data.preview.kind === 'pdf' || data.preview.kind === 'image') && !editMode && (
+            {data?.can_edit_redaction &&
+              (data.preview.kind === 'pdf' || data.preview.kind === 'image') &&
+              data.preview.derivative !== 'docx-pdf' &&
+              !editMode && (
               <button
                 type="button"
                 onClick={() => setEditMode(true)}
@@ -500,6 +552,10 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
                   }}
                   className="block origin-center transition-transform"
                 />
+              </div>
+            ) : data?.preview.kind === 'docx' ? (
+              <div className="w-full max-w-5xl bg-white rounded-xl shadow border border-gray-200 overflow-auto p-2 sm:p-4">
+                <div ref={docxContainerRef} className="docx-preview-host" />
               </div>
             ) : data?.preview.kind === 'html' ? (
               <div

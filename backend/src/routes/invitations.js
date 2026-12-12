@@ -22,8 +22,8 @@ function hashInviteToken(raw) {
 function resolveFrontendBaseUrl(req) {
   const envUrl = String(process.env.FRONTEND_URL || '').split(',').map(s => s.trim()).filter(Boolean)[0];
   if (envUrl) return envUrl.replace(/\/+$/, '');
-  const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
-  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost:5173';
+  const proto = req.protocol || 'http';
+  const host = req.headers.host || 'localhost:5173';
   return `${proto}://${host}`;
 }
 

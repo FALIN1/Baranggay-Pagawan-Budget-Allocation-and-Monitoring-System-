@@ -55,6 +55,7 @@ export const Reports: React.FC = () => {
 
   const isCaptain = ['creator', 'barangay_captain'].includes(user?.role || '');
   const isAdmin = ['creator', 'barangay_captain', 'barangay_treasurer', 'barangay_secretary'].includes(user?.role || '');
+  const canDeleteReport = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(user?.role || '');
 
   const { register, handleSubmit, watch, reset, formState: { errors } } = useForm({
     defaultValues: {
@@ -197,7 +198,7 @@ export const Reports: React.FC = () => {
     {
       header: 'Cash Balance',
       render: (row: any) => {
-        const net = row.available_fund_balance ?? ((row.total_income || 0) - (row.total_expenditure || 0));
+        const net = row.available_balance ?? row.available_fund_balance ?? ((row.total_income || 0) - (row.total_expenditure || 0));
         return (
           <span className={`font-bold ${net >= 0 ? 'text-green-700' : 'text-red-700'}`}>
             {formatCurrency(net)}
@@ -232,7 +233,7 @@ export const Reports: React.FC = () => {
             </button>
           )}
 
-          {isAdmin && (
+          {canDeleteReport && (
             <button
               onClick={() => setDeleteConfirmId(row.id)}
               className="p-1.5 bg-gray-50 text-red-600 hover:bg-red-50 rounded-lg transition-colors focus:outline-none"
@@ -736,7 +737,7 @@ export const Reports: React.FC = () => {
                   <div className="flex justify-between border-b pb-1">
                     <span className="text-gray-400 uppercase">Available Cash Balance:</span>
                     <span className="font-bold text-green-700">
-                      {formatCurrency(viewingReport.available_fund_balance ?? ((viewingReport.total_income || 0) - (viewingReport.total_expenditure || 0)))}
+                      {formatCurrency(viewingReport.available_balance ?? viewingReport.available_fund_balance ?? ((viewingReport.total_income || 0) - (viewingReport.total_expenditure || 0)))}
                     </span>
                   </div>
                 </div>

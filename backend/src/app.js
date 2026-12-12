@@ -66,7 +66,7 @@ if (forceHttps) {
 const allowedOrigins = getAllowedCorsOrigins();
 app.use(cors((req, callback) => {
   const origin = req.headers.origin;
-  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+  const reqHost = String(req.headers.host || '').split(',')[0].trim().toLowerCase();
 
   if (!origin) {
     return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
@@ -87,7 +87,7 @@ app.use(cors((req, callback) => {
   if (allowedOrigins.includes(origin)) {
     return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
   }
-  if (!isProductionEnv() && (allowedOrigins.length === 0 || /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHost) || originHost.endsWith('.app.github.dev'))) {
+  if (!isProductionEnv() && (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(originHost) || originHost.endsWith('.app.github.dev'))) {
     return callback(null, { origin: true, credentials: true, exposedHeaders: ['Content-Disposition', 'Content-Length', 'Content-Type', 'X-Total-Count'] });
   }
 
@@ -148,13 +148,23 @@ const bootstrapLimiter = rateLimit({
   legacyHeaders: false,
   message: { message: 'Too many bootstrap attempts. Please try again later.' }
 });
+const inviteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many invitation verification attempts. Please try again later.' }
+});
 
 app.use('/api', apiLimiter);
 app.use('/api/auth/login', loginLimiter);
 app.use('/api/auth/forgot-password', otpLimiter);
 app.use('/api/auth/verify-otp', otpLimiter);
+app.use('/api/auth/reset-password', otpLimiter);
 app.use('/api/auth/register', registerLimiter);
 app.use('/api/auth/creator/bootstrap', bootstrapLimiter);
+app.use('/api/invitations/verify', inviteLimiter);
+app.use('/api/invitations/accept', inviteLimiter);
 
 // Block any direct static /uploads probing
 app.use('/uploads', (req, res) => {

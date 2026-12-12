@@ -18,7 +18,9 @@ router.get('/', authenticateToken, async (req, res) => {
 // GET /api/sdgs/summary
 router.get('/summary', authenticateToken, async (req, res) => {
   try {
-    const summary = await getSdgDashboardSummary(req.query.year || null);
+    const summary = await getSdgDashboardSummary(req.query.year || null, {
+      approvedOnly: req.user.role === 'resident'
+    });
     res.json(summary);
   } catch (err) {
     console.error(err);

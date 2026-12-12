@@ -40,7 +40,11 @@ const SAFE_DOCUMENT_COLUMNS = [
   'd.original_filename', 'd.mime_type', 'd.is_archived', 'd.replaced_by_id',
   'd.uploaded_by', 'd.created_at', 'd.redaction_status', 'd.redacted_mime_type',
   'd.redacted_file_size', 'd.redacted_at', 'd.redacted_by', 'd.process_status',
-  'd.process_attempts', 'd.process_claimed_at', 'd.process_updated_at'
+  'd.process_attempts', 'd.process_claimed_at', 'd.process_updated_at',
+  // Security-blocked (quarantined active-content) documents carry the
+  // SECURITY_BLOCKED sentinel in process_error (which stays forbidden/stripped
+  // above); this derived boolean is the only client-safe signal.
+  `(d.process_error LIKE 'SECURITY_BLOCKED:%') AS security_blocked`
 ].join(', ');
 
 module.exports = {

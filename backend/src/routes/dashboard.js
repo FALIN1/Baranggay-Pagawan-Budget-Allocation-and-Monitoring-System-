@@ -22,22 +22,23 @@ router.get('/stats', authenticateToken, async (req, res) => {
          LIMIT 1`
       )
     ]);
+    const isResident = req.user.role === 'resident';
     res.json({
       year: summary.year,
       latestAipYear: latestYearRow?.aip_year ? Number(latestYearRow.aip_year) : null,
       totalBudget: summary.approvedAipAllocation,
-      totalProposedBudget: summary.totalProposedBudget,
+      totalProposedBudget: isResident ? summary.approvedAipAllocation : summary.totalProposedBudget,
       originalAipAllocation: summary.originalAipAllocation,
       totalIncome: summary.actualIncomeReceived,
       totalReleasedFunds: summary.totalReleasedFunds,
       totalExpenditure: summary.totalActualExpenditures,
       availableFunds: summary.actualAvailableFundBalance,
-      pendingApprovals: summary.pendingVouchersCount,
-      pendingExpenditures: summary.pendingExpenditures,
+      pendingApprovals: isResident ? 0 : summary.pendingVouchersCount,
+      pendingExpenditures: isResident ? 0 : summary.pendingExpenditures,
       remainingProjectAllocation: summary.remainingProjectAllocation,
-      pendingRevisionsCount: summary.pendingRevisionsCount,
+      pendingRevisionsCount: isResident ? 0 : summary.pendingRevisionsCount,
       approvedRevisionsCount: summary.approvedRevisionsCount,
-      aipStatus: summary.aipStatus,
+      aipStatus: isResident ? (summary.aipStatus === 'Approved' ? 'Approved' : null) : summary.aipStatus,
       aipFundingStatus: summary.aipFundingStatus,
       activeProjects: summary.activeProjects
     });
@@ -84,7 +85,9 @@ router.get('/charts', authenticateToken, async (req, res) => {
       db.all(
         `SELECT department AS name, SUM(allocated_amount) AS value
          FROM budget_items
-         WHERE aip_year = $1 AND status != 'cancelled' ${deptCond2}
+         WHERE aip_year = $1 AND status != 'cancelled'
+           ${req.user.role === 'resident' ? "AND approval_status = 'Approved'" : ''}
+           ${deptCond2}
          GROUP BY department`,
         [currentYear, ...deptParam]
       ),
@@ -128,7 +131,9 @@ router.get('/charts', authenticateToken, async (req, res) => {
          LIMIT 10`,
         [currentYear, ...deptParam]
       ),
-      getSdgDashboardSummary(currentYear)
+      getSdgDashboardSummary(currentYear, {
+        approvedOnly: req.user.role === 'resident'
+      })
     ]);
 
     const incByMonth = new Map(monthlyIncRows.map(r => [Number(r.month_num), Number(r.total || 0)]));
@@ -159,7 +164,9 @@ router.get('/charts', authenticateToken, async (req, res) => {
 // GET /api/dashboard/sdg-summary
 router.get('/sdg-summary', authenticateToken, async (req, res) => {
   try {
-    const summary = await getSdgDashboardSummary(req.query.year || null);
+    const summary = await getSdgDashboardSummary(req.query.year || null, {
+      approvedOnly: req.user.role === 'resident'
+    });
     res.json(summary);
   } catch (err) {
     console.error(err);
@@ -184,8 +191,8 @@ router.get('/years', authenticateToken, async (req, res) => {
       'SELECT DISTINCT COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) AS yr FROM expenditure_records WHERE date IS NOT NULL'
     ];
 
-    for (const q of queries) {
-      const rows = await db.all(q);
+    const allResults = await Promise.all(queries.map((q) => db.all(q)));
+    for (const rows of allResults) {
       for (const r of rows) {
         if (r.yr && !isNaN(Number(r.yr))) {
           yearSet.add(Number(r.yr));
@@ -206,10 +213,11 @@ router.get('/aip-context', authenticateToken, async (req, res) => {
   const department = req.query.department ? String(req.query.department).trim() : null;
 
   try {
+    const approvedFilter = req.user.role === 'resident' ? " AND approval_status = 'Approved'" : '';
     const deptRows = await db.all(
       `SELECT DISTINCT department
        FROM budget_items
-       WHERE aip_year = $1 AND status != 'cancelled' AND department IS NOT NULL AND TRIM(department) != ''
+       WHERE aip_year = $1 AND status != 'cancelled' ${approvedFilter} AND department IS NOT NULL AND TRIM(department) != ''
        ORDER BY department ASC`,
       [yr]
     );
@@ -225,7 +233,7 @@ router.get('/aip-context', authenticateToken, async (req, res) => {
       `SELECT id, title, department, category, funding_source, allocated_amount, used_amount,
               COALESCE(approval_status, 'Draft') AS approval_status, status
        FROM budget_items
-       WHERE aip_year = $1 AND status != 'cancelled' ${deptFilter}
+       WHERE aip_year = $1 AND status != 'cancelled' ${approvedFilter} ${deptFilter}
        ORDER BY department ASC, title ASC`,
       projectParams
     );

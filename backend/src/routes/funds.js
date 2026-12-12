@@ -3,7 +3,7 @@ const router = express.Router();
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const roleCheck = require('../middleware/roleCheck');
-const { ROLES } = require('../config/security');
+const { ROLES, getCreatorIdSet, redactCreatorMetadata } = require('../config/security');
 const { getAllowedRoles } = require('../config/permissions');
 const {
   round2,
@@ -33,7 +33,9 @@ router.get('/releases', authenticateToken, async (req, res) => {
       query += ` AND fr.fiscal_year = $${params.length}`;
     }
     query += ' ORDER BY fr.release_date DESC, fr.id DESC';
-    res.json(await db.all(query, params));
+    const creatorIds = await getCreatorIdSet(db);
+    const rows = await db.all(query, params);
+    res.json(rows.map((r) => redactCreatorMetadata(r, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving fund releases.' });
@@ -124,9 +126,11 @@ router.get('/', authenticateToken, async (req, res) => {
     }
     query += ' ORDER BY f.fiscal_year DESC, f.id DESC';
     let funds = await db.all(query, params);
-    if (String(include_unapproved || '').toLowerCase() !== 'true') {
+    const isResident = req.user.role === ROLES.RESIDENT;
+    if (isResident || String(include_unapproved || '').toLowerCase() !== 'true') {
       funds = funds.filter(f => approvedYearSet.has(Number(f.fiscal_year)));
     }
+    const creatorIds = await getCreatorIdSet(db);
 
     const enrichedFunds = await Promise.all(
       funds.map(async (fund) => {
@@ -183,7 +187,7 @@ router.get('/', authenticateToken, async (req, res) => {
       })
     );
 
-    res.json(enrichedFunds);
+    res.json(enrichedFunds.map((f) => redactCreatorMetadata(f, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving fund status.' });

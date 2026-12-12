@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const { maskEmail, sendEmailOTP } = require('../utils/otpDelivery');
-const { scanAndValidateUploadedFile } = require('../utils/fileScanner');
+const { scanAndValidateUploadedFile, securityBlockedWarning } = require('../utils/fileScanner');
 const { DEFAULT_BUCKET } = require('../utils/storage');
 const { processAndStoreRedactedDocument } = require('../utils/attachments');
 const {
@@ -176,13 +176,16 @@ router.post('/login', async (req, res) => {
     const isMatch = await bcrypt.compare(String(password), user.password);
 
     if (!isMatch) {
-      const attempts = Number(user.failed_login_attempts || 0) + 1;
-      const shouldLock = attempts >= 3;
-
-      await db.run(
-        'UPDATE users SET failed_login_attempts = $1, is_locked = $2 WHERE id = $3',
-        [attempts, shouldLock, user.id]
+      const upd = await db.get(
+        `UPDATE users
+         SET failed_login_attempts = COALESCE(failed_login_attempts, 0) + 1,
+             is_locked = (COALESCE(failed_login_attempts, 0) + 1 >= 3)
+         WHERE id = $1
+         RETURNING failed_login_attempts, is_locked`,
+        [user.id]
       );
+      const attempts = Number(upd?.failed_login_attempts || 1);
+      const shouldLock = Boolean(upd?.is_locked) || attempts >= 3;
 
       await logAudit(user.id, 'FAILED_LOGIN', 'users', user.id, `Failed login attempt (${attempts}/3) for "${user.username}"`, req.ip);
 
@@ -288,7 +291,7 @@ router.post('/register', upload.single('valid_id'), async (req, res) => {
   }
 
   const scan = scanAndValidateUploadedFile(req.file, { allowedExts: VALID_ID_ALLOWED_EXTS });
-  if (!scan.safe) {
+  if (!scan.safe && !scan.blocked) {
     await logAudit(null, 'SECURITY_FILE_REJECTED', 'users', null, `Blocked resident ID upload: ${scan.reason}`, req.ip);
     return res.status(400).json({ message: `Valid ID rejected: ${scan.reason}` });
   }
@@ -306,6 +309,11 @@ router.post('/register', upload.single('valid_id'), async (req, res) => {
     const mime = scan.ext === '.pdf' ? 'application/pdf' : scan.ext === '.png' ? 'image/png' : 'image/jpeg';
     const stored = await processAndStoreRedactedDocument({
       buffer: scan.buffer || req.file.buffer,
+      originalBuffer: scan.originalBuffer || req.file.buffer || undefined,
+      // STRICT ORIGINAL-CONTENT RULE: active-content ID preserved privately
+      // as quarantined; no served copy is generated or stored for the user.
+      securityBlocked: Boolean(scan.blocked),
+      securityActions: scan.sanitizedActions || [],
       originalFilename: req.file.originalname || `resident-id${ext}`,
       mimeType: mime,
       title: `Resident Valid ID (${cleanUsername})`,
@@ -313,8 +321,25 @@ router.post('/register', upload.single('valid_id'), async (req, res) => {
       bucket: DEFAULT_BUCKET
     });
 
+    if (stored.securityBlocked) {
+      if (stored.originalFilePath) {
+        const { deletePrivateObject } = require('../utils/storage');
+        await deletePrivateObject(stored.originalFilePath, DEFAULT_BUCKET).catch(() => {});
+      }
+      await logAudit(null, 'SECURITY_FILE_BLOCKED', 'users', null, `Rejected active-content Valid ID for "${cleanUsername}": ${securityBlockedWarning(scan.sanitizedActions)}`, req.ip);
+      return res.status(422).json({
+        message: securityBlockedWarning(scan.sanitizedActions),
+        warning: securityBlockedWarning(scan.sanitizedActions),
+        security_blocked: true
+      });
+    }
+
     if (stored.redactionStatus !== 'completed' || !stored.filePath) {
-      return res.status(422).json({ message: 'Valid ID document failed automatic redaction processing and cannot be stored.' });
+      if (stored.originalFilePath) {
+        const { deletePrivateObject } = require('../utils/storage');
+        await deletePrivateObject(stored.originalFilePath, DEFAULT_BUCKET).catch(() => {});
+      }
+      return res.status(422).json({ message: 'Valid ID document could not be processed and cannot be stored.' });
     }
     const objectKey = stored.filePath;
 
@@ -501,9 +526,9 @@ router.post('/verify-otp', async (req, res) => {
   }
 
   try {
-    const user = await db.get('SELECT id, username FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
-    if (!user) {
-      await logAudit(null, 'OTP_VERIFICATION_FAILED', 'password_reset_codes', null, 'OTP verification failed (unknown email)', req.ip);
+    const user = await db.get('SELECT id, username, status FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
+    if (!user || !['active', 'pending'].includes(String(user.status || '').toLowerCase())) {
+      await logAudit(null, 'OTP_VERIFICATION_FAILED', 'password_reset_codes', null, 'OTP verification failed (unknown or inactive email)', req.ip);
       return res.status(400).json({ message: 'Invalid or expired verification code.' });
     }
 
@@ -535,12 +560,16 @@ router.post('/verify-otp', async (req, res) => {
     const match = timingSafeSecretEqual(candidateHash, record.code_hash);
 
     if (!match) {
-      const nextAttempts = Number(record.attempts || 0) + 1;
-      const exhausted = nextAttempts >= 5;
-      await db.run(
-        'UPDATE password_reset_codes SET attempts = $1, used = $2 WHERE id = $3',
-        [nextAttempts, exhausted, record.id]
+      const upd = await db.get(
+        `UPDATE password_reset_codes
+         SET attempts = COALESCE(attempts, 0) + 1,
+             used = (COALESCE(attempts, 0) + 1 >= 5)
+         WHERE id = $1
+         RETURNING attempts, used`,
+        [record.id]
       );
+      const nextAttempts = Number(upd?.attempts || 1);
+      const exhausted = Boolean(upd?.used) || nextAttempts >= 5;
       await logAudit(user.id, 'OTP_VERIFICATION_FAILED', 'password_reset_codes', record.id, `Incorrect OTP attempt (${nextAttempts}/5)`, req.ip);
       if (exhausted) {
         return res.status(429).json({ message: 'Maximum verification attempts (5) exceeded. Please request a new code.' });
@@ -589,8 +618,8 @@ router.post('/reset-password', async (req, res) => {
   }
 
   try {
-    const user = await db.get('SELECT id, username FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
-    if (!user) {
+    const user = await db.get('SELECT id, username, status FROM users WHERE LOWER(email) = LOWER($1) LIMIT 1', [email]);
+    if (!user || !['active', 'pending'].includes(String(user.status || '').toLowerCase())) {
       return res.status(400).json({ message: 'Invalid or expired password reset session.' });
     }
 

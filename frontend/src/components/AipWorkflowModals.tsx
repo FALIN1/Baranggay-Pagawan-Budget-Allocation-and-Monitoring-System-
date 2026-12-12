@@ -52,7 +52,7 @@ export const AipApprovalModal: React.FC<AipApprovalModalProps> = ({
   const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const isCaptain = ['creator', 'barangay_captain'].includes(userRole);
-  const canSubmit = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(userRole);
+  const canSubmit = ['creator', 'barangay_treasurer'].includes(userRole);
 
   const fetchSubmissions = async () => {
     setLoading(true);
@@ -366,7 +366,7 @@ export const BudgetRevisionsModal: React.FC<BudgetRevisionsModalProps> = ({
   const [expandedRev, setExpandedRev] = useState<number | null>(null);
 
   const isCaptain = ['creator', 'barangay_captain'].includes(userRole);
-  const canRequest = ['creator', 'barangay_captain', 'barangay_treasurer'].includes(userRole);
+  const canRequest = ['creator', 'barangay_treasurer'].includes(userRole);
 
   const fetchRevisions = async () => {
     setLoading(true);

@@ -323,6 +323,42 @@ function scanSuspiciousContent(ext, buf) {
   return { clean: true, buffer: buf, sanitized: false, sanitizedActions: [] };
 }
 
+/**
+ * STRICT ORIGINAL-CONTENT RULE: a file whose active content would have to be
+ * neutralized (PDF JavaScript/OpenAction/etc., SVG script/handlers) is NEVER
+ * silently rewritten into a served copy. The exact upload is preserved
+ * privately, the document row is quarantined (see
+ * securityBlockedProcessError), and preview/download stay blocked with a
+ * clear security warning until the uploader replaces it with a safe file.
+ * The sanitizers above remain exported ONLY as detectors: they report WHICH
+ * active content was found (sanitizedActions); their output buffers are
+ * never stored or served.
+ *
+ * Quarantine marker: a `SECURITY_BLOCKED:` sentinel stored in the existing
+ * `process_error` column (no schema change) together with
+ * process_status/redaction_status = 'failed'. Retrieval checks the sentinel
+ * (not the generic 'failed' label, which legacy rows may carry while still
+ * having a servable copy — see document-retrieval regression R5).
+ */
+const SECURITY_BLOCKED_PREFIX = 'SECURITY_BLOCKED:';
+
+function securityBlockedWarning(sanitizedActions) {
+  const actions = Array.isArray(sanitizedActions) && sanitizedActions.length
+    ? sanitizedActions.join(', ')
+    : 'active content';
+  return `Security warning: this file contains active content (${actions}) and has been blocked. ` +
+    'The original file is preserved privately and is not available for preview or download. ' +
+    'Please remove it and upload a safe copy without scripts, JavaScript, or automatic actions.';
+}
+
+function securityBlockedProcessError(sanitizedActions) {
+  return `${SECURITY_BLOCKED_PREFIX} ${securityBlockedWarning(sanitizedActions)}`.slice(0, 500);
+}
+
+function isSecurityBlockedDoc(doc) {
+  return Boolean(doc) && String(doc.process_error || '').startsWith(SECURITY_BLOCKED_PREFIX);
+}
+
 function scanAndValidateUploadedFile(file, { allowedExts = null } = {}) {
   if (!file) {
     return { safe: false, reason: 'Uploaded file is missing.' };
@@ -355,12 +391,29 @@ function scanAndValidateUploadedFile(file, { allowedExts = null } = {}) {
     return { safe: false, reason: contentCheck.reason };
   }
 
+  // Active content detected (sanitizers ran as detectors only): the file is
+  // NOT safe to serve in any form. Callers must preserve the exact upload
+  // privately as a quarantined, blocked document (see helpers above) —
+  // never store or serve contentCheck.buffer.
+  if (contentCheck.sanitized) {
+    return {
+      safe: false,
+      blocked: true,
+      reason: securityBlockedWarning(contentCheck.sanitizedActions),
+      sanitizedActions: contentCheck.sanitizedActions || [],
+      originalBuffer: buf,
+      ext
+    };
+  }
+
   return {
     safe: true,
-    engine: contentCheck.sanitized ? 'magic-bytes+pdf-sanitizer' : 'magic-bytes+structure',
+    engine: 'magic-bytes+structure',
     buffer: contentCheck.buffer,
-    sanitized: contentCheck.sanitized,
-    sanitizedActions: contentCheck.sanitizedActions || [],
+    // Exact bytes as uploaded.
+    originalBuffer: buf,
+    sanitized: false,
+    sanitizedActions: [],
     ext
   };
 }
@@ -370,5 +423,9 @@ module.exports = {
   verifyMagicBytes,
   sanitizePdfBuffer,
   scanSuspiciousContent,
-  scanAndValidateUploadedFile
+  scanAndValidateUploadedFile,
+  SECURITY_BLOCKED_PREFIX,
+  securityBlockedWarning,
+  securityBlockedProcessError,
+  isSecurityBlockedDoc
 };

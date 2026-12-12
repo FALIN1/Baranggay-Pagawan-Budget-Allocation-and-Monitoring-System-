@@ -2,7 +2,7 @@ const multer = require('multer');
 const path = require('path');
 const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
-const { scanAndValidateUploadedFile } = require('./fileScanner');
+const { scanAndValidateUploadedFile, securityBlockedProcessError } = require('./fileScanner');
 const { uploadPrivateObject, DEFAULT_BUCKET } = require('./storage');
 const { generateRedactedCopy, verifyRedactedOutput } = require('./redaction');
 const { buildDocumentPreviewPayload } = require('./documentPreview');
@@ -137,6 +137,20 @@ async function scanFilesOrReject(files, { allowedExts = SUPPORTING_ALLOWED_EXTS,
   }
   for (const file of files) {
     const scan = scanAndValidateUploadedFile(file, { allowedExts });
+    if (scan.blocked) {
+      // STRICT ORIGINAL-CONTENT RULE: active content is never sanitized into
+      // a served copy. The exact upload is preserved privately as a
+      // quarantined, blocked document (see saveTransactionAttachments) and
+      // preview/download stay blocked with a security warning. Other files
+      // in the batch are NOT silently dropped — the caller stores every
+      // file, marking only the unsafe ones blocked.
+      file.securityBlocked = true;
+      file.securityActions = scan.sanitizedActions || [];
+      file.buffer = scan.originalBuffer;
+      file.originalBuffer = scan.originalBuffer;
+      file.size = scan.originalBuffer.length;
+      continue;
+    }
     if (!scan.safe) {
       await logAudit(
         userId,
@@ -150,6 +164,7 @@ async function scanFilesOrReject(files, { allowedExts = SUPPORTING_ALLOWED_EXTS,
     }
     if (scan.buffer) {
       file.buffer = scan.buffer;
+      file.originalBuffer = scan.originalBuffer || scan.buffer;
       file.size = scan.buffer.length;
     }
   }
@@ -189,6 +204,8 @@ async function storeOriginalAndRegisterProcessing({
     throw err;
   }
   const originalKey = generatePrivateObjectKey('private-originals', cleanOrig);
+  // `buffer` here is the exact as-uploaded bytes for the immutable original
+  // (callers pass the pre-sanitization upload; see scanAndValidateUploadedFile).
   await uploadPrivateObject({ buffer, objectPath: originalKey, contentType: mimeType, bucket });
   return {
     // 'completed' = the servable (redacted) copy exists and is verified. Fresh
@@ -214,6 +231,9 @@ async function storeOriginalAndRegisterProcessing({
  */
 async function processAndStoreRedactedDocument({
   buffer,
+  originalBuffer = null,
+  securityBlocked = false,
+  securityActions = [],
   originalFilename,
   mimeType,
   folderPrefix = 'library',
@@ -228,13 +248,33 @@ async function processAndStoreRedactedDocument({
     throw err;
   }
   const originalKey = generatePrivateObjectKey('private-originals', cleanOrig);
+  // Immutable original = exact as-uploaded bytes (`originalBuffer` when the
+  // caller scanned/sanitized a served-copy source; falls back to `buffer`).
+  const storedOriginalBuffer = originalBuffer || buffer;
 
   await uploadPrivateObject({
-    buffer,
+    buffer: storedOriginalBuffer,
     objectPath: originalKey,
     contentType: mimeType,
     bucket
   });
+
+  // STRICT ORIGINAL-CONTENT RULE: quarantined upload (active content). The
+  // exact original above is the ONLY stored object — no served copy is
+  // generated from it, sanitized or otherwise.
+  if (securityBlocked) {
+    return {
+      redactionStatus: 'failed',
+      redactionBoxes: [],
+      originalFilePath: originalKey,
+      filePath: originalKey,
+      redactedFilePath: null,
+      mimeType,
+      fileSize: storedOriginalBuffer.length,
+      securityBlocked: true,
+      processError: securityBlockedProcessError(securityActions)
+    };
+  }
 
   try {
     // MANUAL REDACTION: zero boxes at upload. The servant copy mirrors the
@@ -280,7 +320,7 @@ async function processAndStoreRedactedDocument({
       filePath: originalKey,
       redactedFilePath: null,
       mimeType,
-      fileSize: buffer.length
+      fileSize: storedOriginalBuffer.length
     };
   }
 }
@@ -306,11 +346,67 @@ async function saveTransactionAttachments(files, {
       ? `${attachmentCategory || cleanOrig}`
       : cleanOrig;
 
+    // STRICT ORIGINAL-CONTENT RULE: a quarantined file (active content) is
+    // stored ONLY as its exact original — no served copy is generated,
+    // sanitized or otherwise — and the row is marked blocked with the
+    // security warning so every preview/download path stays blocked.
+    if (file.securityBlocked) {
+      const stored = await storeOriginalAndRegisterProcessing({
+        buffer: file.originalBuffer || file.buffer,
+        originalFilename: cleanOrig,
+        mimeType: mime,
+        bucket: DEFAULT_BUCKET
+      });
+      const info = await executor.run(
+        `INSERT INTO documents (
+          title, type, file_path, storage_bucket, file_size, is_public, visibility,
+          department, budget_item_id, requirement_label,
+          income_record_id, expenditure_record_id, revision_id,
+          attachment_category, original_filename, mime_type,
+          redaction_status, redaction_boxes, original_file_path,
+          redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
+          process_status, process_error, process_updated_at,
+          is_archived, uploaded_by
+        )
+        VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, CURRENT_TIMESTAMP, FALSE, $25)
+        RETURNING *`,
+        [
+          title,
+          type,
+          stored.originalFilePath,
+          DEFAULT_BUCKET,
+          stored.fileSize,
+          department,
+          budgetItemId,
+          requirementLabel,
+          incomeRecordId,
+          expenditureRecordId,
+          revisionId,
+          attachmentCategory || 'Supporting Document',
+          cleanOrig,
+          mime,
+          'failed',
+          JSON.stringify([]),
+          stored.originalFilePath,
+          null,
+          null,
+          null,
+          null,
+          null,
+          'failed',
+          securityBlockedProcessError(file.securityActions || []),
+          userId
+        ]
+      );
+      created.push(info.rows[0]);
+      continue;
+    }
+
     // SPEED: storing the original and generating the zero-box servant copy are
     // independent — run concurrently (image re-encode dominates serial time).
     const [stored, servant] = await Promise.all([
       storeOriginalAndRegisterProcessing({
-        buffer: file.buffer,
+        buffer: file.originalBuffer || file.buffer,
         originalFilename: cleanOrig,
         mimeType: mime,
         bucket: DEFAULT_BUCKET

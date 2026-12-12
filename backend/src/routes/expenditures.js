@@ -35,7 +35,7 @@ function isProjectEligibleForExpenditure(budgetItem) {
   if (budgetItem.status === 'cancelled') {
     return { ok: false, message: `Project "${budgetItem.title}" is cancelled and cannot be charged.` };
   }
-  const isApproved = budgetItem.approval_status === 'Approved' || ['planned', 'ongoing', 'completed'].includes(budgetItem.status);
+  const isApproved = budgetItem.approval_status === 'Approved';
   if (!isApproved) {
     return {
       ok: false,
@@ -137,6 +137,7 @@ router.get('/', authenticateToken, async (req, res) => {
 // GET /api/expenditures/summary
 router.get('/summary', authenticateToken, async (req, res) => {
   const year = parseInt(req.query.year, 10) || new Date().getFullYear();
+  const isResident = req.user.role === ROLES.RESIDENT;
   try {
     const summary = await db.all(
       `SELECT
@@ -146,6 +147,7 @@ router.get('/summary', authenticateToken, async (req, res) => {
        FROM expenditure_records
        WHERE COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) = $1
          AND COALESCE(is_reversed, FALSE) = FALSE
+         ${isResident ? "AND status = 'approved'" : ''}
        GROUP BY status`,
       [year]
     );
@@ -420,12 +422,14 @@ router.put('/:id/approve', authenticateToken, roleCheck(APPROVE_ROLES), async (r
       }
 
       const freshFund = await syncFundLedger(fund.id, null, tx);
-      const fySummary = await getFiscalYearFinancialSummary(expYear);
-      if (expenditure.amount > freshFund.available_amount && expenditure.amount > fySummary.actualAvailableFundBalance) {
-        throw Object.assign(new Error(`Cannot approve. Available balance in "${fund.fund_name}" is ₱${Math.max(0, freshFund.available_amount).toLocaleString()} and overall FY ${expYear} available cash is ₱${Math.max(0, fySummary.actualAvailableFundBalance).toLocaleString()}.`), { statusCode: 400 });
+      if (expenditure.amount > freshFund.available_amount) {
+        throw Object.assign(
+          new Error(`Cannot approve. Available balance in "${fund.fund_name}" (FY ${expYear}) is ₱${Math.max(0, freshFund.available_amount).toLocaleString()}.`),
+          { statusCode: 400 }
+        );
       }
 
-      await tx.run(
+      const updRes = await tx.run(
         `UPDATE expenditure_records
          SET status = 'approved',
              approved_by = $1,
@@ -435,6 +439,9 @@ router.put('/:id/approve', authenticateToken, roleCheck(APPROVE_ROLES), async (r
          WHERE id = $3 AND status = 'pending'`,
         [req.user.id, req.user.id, expenditure.id]
       );
+      if (!updRes.rowCount) {
+        throw Object.assign(new Error('This expenditure has already been processed.'), { statusCode: 409 });
+      }
 
       const util = await syncBudgetItemUtilization(budgetItem.id, tx);
       const updatedFund = await syncFundLedger(fund.id, req.user.id, tx);

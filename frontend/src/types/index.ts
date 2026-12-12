@@ -44,6 +44,7 @@ export interface ChecklistItem {
 
 export interface BudgetItem {
   id: number;
+  aip_reference_code?: string | null;
   title: string;
   department: string;
   category: 'Capital Outlay' | 'MOOE' | 'Personal Services';
@@ -121,6 +122,7 @@ export interface Document {
   redaction_status?: string;
   process_status?: ProcessStatus | string;
   process_error?: string | null;
+  security_blocked?: boolean;
   redacted_file_path?: string | null;
 }
 

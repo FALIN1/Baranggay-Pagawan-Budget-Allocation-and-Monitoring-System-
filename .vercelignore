@@ -1,0 +1,11 @@
+# Never bundle environment files or secrets into Vercel serverless functions
+**/.env
+**/.env.*
+!.env.example
+!.env.production.example
+
+# Exclude large local OCR traineddata cache, backend test scripts, and local node_modules
+**/eng.traineddata
+backend/scripts/
+frontend/node_modules/
+.git/

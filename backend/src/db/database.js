@@ -28,7 +28,12 @@ function getPool() {
       keepAlive: true,
       keepAliveInitialDelayMillis: 10000,
       allowExitOnIdle: Boolean(process.env.VERCEL),
-      ssl: useSsl ? { rejectUnauthorized: false } : false
+      ssl: useSsl
+        ? {
+            rejectUnauthorized: process.env.PG_SSL_REJECT_UNAUTHORIZED === 'true' || Boolean(process.env.PG_SSL_CA),
+            ...(process.env.PG_SSL_CA ? { ca: process.env.PG_SSL_CA } : {})
+          }
+        : false
     });
     pool.on('error', (err) => {
       console.error('PostgreSQL pool idle client error:', err?.message || 'Unknown pool error');
@@ -197,19 +202,49 @@ const db = {
   }
 };
 
+async function backfillAipReferenceCodesFromDescription() {
+  const rows = await db.all(
+    `SELECT id, description
+     FROM budget_items
+     WHERE (aip_reference_code IS NULL OR TRIM(aip_reference_code) = '')
+       AND description IS NOT NULL
+       AND description ILIKE '%AIP Ref:%'`
+  );
+  for (const row of rows) {
+    const match = String(row.description).match(/AIP\s*Ref:\s*([^|\r\n]+)/i);
+    if (!match) continue;
+    const extracted = match[1].replace(/\s*-\s*/g, '-').trim();
+    if (!extracted) continue;
+    await db.run(
+      'UPDATE budget_items SET aip_reference_code = $1 WHERE id = $2 AND (aip_reference_code IS NULL OR TRIM(aip_reference_code) = \'\')',
+      [extracted, row.id]
+    );
+  }
+}
+
 async function runSchemaInitialization() {
   // Fast-path for already-initialized databases on serverless cold starts.
-  // IMPORTANT: the newest migration (v5) must also be present — otherwise a
-  // pre-v5 database (e.g. production) would silently skip the v5 columns that
-  // document upload/budget queries now reference, failing every upload with
-  // "column process_status does not exist" and every budget list likewise.
+  // IMPORTANT: the newest migration (v6) must also be present — otherwise an
+  // existing database (e.g. production) would silently skip new columns.
   try {
+    const appliedV6 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v6_aip_reference_code' LIMIT 1");
+    if (appliedV6) return;
     const appliedV5 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v5_processing_pipeline' LIMIT 1");
-    if (appliedV5) return;
+    if (appliedV5) {
+      await db.exec(`
+        ALTER TABLE budget_items ADD COLUMN IF NOT EXISTS aip_reference_code TEXT;
+      `);
+      await backfillAipReferenceCodesFromDescription();
+      await db.run(
+        "INSERT INTO schema_migrations (name) VALUES ('v6_aip_reference_code') ON CONFLICT (name) DO NOTHING"
+      );
+      return;
+    }
     const hasV4 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v4_immediate_redaction' LIMIT 1");
     if (hasV4) {
-      // Pre-v5 database: apply only the idempotent v5 delta, then record it.
+      // Pre-v5 database: apply only the idempotent v5+v6 delta, then record them.
       await db.exec(`
+        ALTER TABLE budget_items ADD COLUMN IF NOT EXISTS aip_reference_code TEXT;
         ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_status TEXT DEFAULT 'completed';
         ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_error TEXT;
         ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_attempts INTEGER DEFAULT 0;
@@ -221,8 +256,12 @@ async function runSchemaInitialization() {
       await db.exec(`
         CREATE INDEX IF NOT EXISTS idx_documents_process_status ON documents(process_status, process_updated_at ASC);
       `);
+      await backfillAipReferenceCodesFromDescription();
       await db.run(
         "INSERT INTO schema_migrations (name) VALUES ('v5_processing_pipeline') ON CONFLICT (name) DO NOTHING"
+      );
+      await db.run(
+        "INSERT INTO schema_migrations (name) VALUES ('v6_aip_reference_code') ON CONFLICT (name) DO NOTHING"
       );
       return;
     }
@@ -305,6 +344,7 @@ async function runSchemaInitialization() {
     -- Budget items (Annual Investment Program)
     CREATE TABLE IF NOT EXISTS budget_items (
       id SERIAL PRIMARY KEY,
+      aip_reference_code TEXT,
       title TEXT NOT NULL,
       department TEXT NOT NULL,
       category TEXT NOT NULL,
@@ -590,10 +630,15 @@ async function runSchemaInitialization() {
     CREATE INDEX IF NOT EXISTS idx_revisions_year ON aip_budget_revisions(aip_year);
     CREATE INDEX IF NOT EXISTS idx_invitations_token_hash ON admin_invitations(token_hash);
     CREATE INDEX IF NOT EXISTS idx_otp_user_id ON password_reset_codes(user_id);
+    CREATE INDEX IF NOT EXISTS idx_docs_public_vis ON documents(is_public, visibility, is_archived);
+    CREATE INDEX IF NOT EXISTS idx_docs_uploaded_by ON documents(uploaded_by);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_fund_releases_fund_id ON fund_releases(fund_id);
   `);
 
   await seedSDGs();
   await db.exec(`
+    ALTER TABLE budget_items ADD COLUMN IF NOT EXISTS aip_reference_code TEXT;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redaction_status TEXT DEFAULT 'none';
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redaction_boxes TEXT DEFAULT '[]';
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS original_file_path TEXT;
@@ -613,6 +658,10 @@ async function runSchemaInitialization() {
   await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_documents_process_status ON documents(process_status, process_updated_at ASC);
   `);
+  await backfillAipReferenceCodesFromDescription();
+  await db.run(
+    "INSERT INTO schema_migrations (name) VALUES ('v6_aip_reference_code') ON CONFLICT (name) DO NOTHING"
+  );
   await db.run(
     "INSERT INTO schema_migrations (name) VALUES ('v5_processing_pipeline') ON CONFLICT (name) DO NOTHING"
   );

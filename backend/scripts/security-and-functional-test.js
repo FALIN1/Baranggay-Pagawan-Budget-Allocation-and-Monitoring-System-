@@ -494,11 +494,13 @@ async function runTests() {
       { originalname: 'gov-form.pdf', buffer: activePdf },
       { allowedExts: new Set(['.pdf']) }
     );
-    assert.strictEqual(sanitizedScan.safe, true, 'PDF with /JavaScript should be safely sanitized');
-    assert.strictEqual(sanitizedScan.sanitized, true);
-    assert.strictEqual(sanitizedScan.buffer.length, activePdf.length, 'Byte-length preserved for PDF xref integrity');
-    assert(!sanitizedScan.buffer.toString('latin1').includes('/JavaScript'), '/JavaScript must be neutralized');
-    assert(!sanitizedScan.buffer.toString('latin1').includes('/OpenAction'), '/OpenAction must be neutralized');
+    // STRICT ORIGINAL-CONTENT RULE: active content is quarantined/blocked,
+    // never silently sanitized into a served copy. The exact upload is
+    // preserved (originalBuffer) and must be stored blocked, not served.
+    assert.strictEqual(sanitizedScan.safe, false, 'PDF with /JavaScript must be blocked, not sanitized-and-served');
+    assert.strictEqual(sanitizedScan.blocked, true);
+    assert(sanitizedScan.originalBuffer.equals(activePdf), 'Blocked scan must preserve the exact uploaded bytes');
+    assert(/Security warning/.test(sanitizedScan.reason), 'Blocked scan must carry a clear security warning');
 
     const malformedPdf = scanAndValidateUploadedFile(
       { originalname: 'broken.pdf', buffer: Buffer.from('%PDF-1.4\nnot a real pdf') },
@@ -608,11 +610,11 @@ async function runTests() {
     assert.strictEqual(docxDl.status, 200);
     assert.strictEqual(
       docxDl.headers.get('content-type'),
-      'application/pdf',
-      'DOCX download must serve the converted permanently redacted PDF'
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'DOCX download must preserve the exact uploaded bytes/format (no conversion)'
     );
     const docxDlBuf = Buffer.from(await docxDl.arrayBuffer());
-    assert(docxDlBuf.slice(0, 5).toString('latin1') === '%PDF-', 'Converted redacted DOCX download must be a valid PDF');
+    assert(docxDlBuf.equals(validDocxBuffer), 'DOCX download bytes must equal the exact uploaded DOCX bytes');
     assert(String(docxDl.headers.get('content-disposition') || '').includes('filename*=UTF-8\'\''));
 
     // Unauthenticated download must be blocked
@@ -716,15 +718,19 @@ async function runTests() {
     });
     assert.strictEqual(badXml.safe, false, 'XML with <!ENTITY must be rejected');
 
-    // Upload SVG with XSS payload -> verify sanitized on download
+    // Upload SVG with XSS payload -> STRICT ORIGINAL-CONTENT RULE: the exact
+    // upload is preserved privately as quarantined/blocked; preview/download
+    // are refused with a security warning (never a sanitized-modified copy,
+    // and never the active original).
     const svgForm = new FormData();
-    svgForm.append('title', 'Barangay Seal Sanitized SVG Ñ');
+    svgForm.append('title', 'Barangay Seal Blocked SVG Ñ');
     svgForm.append('type', 'Resolution');
     svgForm.append('department', 'Executive');
     svgForm.append('is_public', 'true');
+    const svgPayload = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle cx="10" cy="10" r="5" onload="alert(2)"/></svg>';
     svgForm.append(
       'file',
-      new Blob(['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><circle cx="10" cy="10" r="5" onload="alert(2)"/></svg>'], { type: 'image/svg+xml' }),
+      new Blob([svgPayload], { type: 'image/svg+xml' }),
       'barangay-seal.svg'
     );
     const svgUploadRes = await fetch(`${baseUrl}/api/documents`, {
@@ -732,17 +738,25 @@ async function runTests() {
       headers: { Authorization: `Bearer ${creatorToken}` },
       body: svgForm
     });
-    assert.strictEqual(svgUploadRes.status, 201, 'Sanitized SVG upload must succeed');
+    assert.strictEqual(svgUploadRes.status, 201, 'Blocked SVG upload must be preserved quarantined');
     const svgDoc = await svgUploadRes.json();
-    await ensureReady(baseUrl, svgDoc.id, creatorToken);
-    const svgDlRes = await fetch(`${baseUrl}/api/documents/${svgDoc.id}/download`, {
-      headers: { Authorization: `Bearer ${residentToken}` }
-    });
-    assert.strictEqual(svgDlRes.status, 200);
-    assert(svgDlRes.headers.get('content-disposition').includes("filename*=UTF-8''"), 'Download must include RFC 5987 UTF-8 filename');
-    assert(Number(svgDlRes.headers.get('content-length')) > 0, 'Download must include Content-Length');
-    const svgBody = await svgDlRes.text();
-    assert(!svgBody.includes('<script') && !svgBody.includes('onload='), 'SVG download must have scripts and event handlers stripped');
+    assert.strictEqual(svgDoc.security_blocked, true, 'Upload response must flag the security block');
+    assert(/Security warning/.test(svgDoc.message || svgDoc.warning || ''), 'Upload response must carry the security warning');
+    const { downloadPrivateObjectBuffer: dlPrivate } = require('../src/utils/storage');
+    const svgRow = await db.get('SELECT original_file_path, redacted_file_path, process_error FROM documents WHERE id = $1', [svgDoc.id]);
+    assert(!svgRow.redacted_file_path, 'No served copy may exist for a blocked SVG');
+    assert(String(svgRow.process_error || '').startsWith('SECURITY_BLOCKED:'), 'Blocked SVG row must carry the quarantine sentinel');
+    const svgStored = await dlPrivate(svgRow.original_file_path);
+    assert.strictEqual(svgStored.toString('utf8'), svgPayload, 'Blocked SVG original must be preserved byte-for-byte');
+    for (const route of ['download', 'preview', 'preview-data']) {
+      const svgBlockedRes = await fetch(`${baseUrl}/api/documents/${svgDoc.id}/${route}`, {
+        headers: { Authorization: `Bearer ${creatorToken}` }
+      });
+      assert.strictEqual(svgBlockedRes.status, 403, `${route} must be blocked for a quarantined SVG`);
+      const svgBlockedBody = await svgBlockedRes.text();
+      assert(svgBlockedBody.includes('Security warning'), `${route} must show the security warning`);
+      assert(!svgBlockedBody.includes('<script'), `${route} must never serve the active SVG`);
+    }
 
     const missingDocRes = await fetch(`${baseUrl}/api/documents/999999/download`, {
       headers: { Authorization: `Bearer ${creatorToken}` }
@@ -903,9 +917,9 @@ async function runTests() {
       });
       assert.strictEqual(dlRes.status, 200);
       const dlBuf = Buffer.from(await dlRes.arrayBuffer());
-      // Zero-box servant copy: content is readable (nothing burned yet) but it is
-      // still the re-generated served copy, never the raw uploaded bytes.
-      assert(!dlBuf.equals(piiPdfBytes), 'All 5 roles must receive the served (redacted) copy, never raw upload bytes');
+      // Zero-box served copy: the exact uploaded bytes, preserved byte-for-byte
+      // (nothing burned yet; manual boxes are saved explicitly via the editor).
+      assert(dlBuf.equals(piiPdfBytes), 'All 5 roles must receive the exact uploaded bytes before any manual redaction');
     }
 
     // Manual save: user-placed boxes covering the 4 sensitive lines (like a human draws).
@@ -1149,7 +1163,7 @@ async function runTests() {
     assert.strictEqual(validIdDl.status, 200);
     const validIdBuf = Buffer.from(await validIdDl.arrayBuffer());
     assert.strictEqual(validIdBuf.slice(0, 5).toString('latin1'), '%PDF-', 'Valid ID must serve a valid PDF copy');
-    assert(!validIdBuf.equals(idPdfBytes), 'Valid ID must serve the re-generated copy, never raw upload bytes');
+    assert(validIdBuf.equals(idPdfBytes), 'Valid ID must serve the exact uploaded bytes (no re-generation)');
 
     // Verify real image upload completes (manual redaction — zero guessed boxes) if sample exists
     const fs = require('fs');
@@ -1196,6 +1210,169 @@ async function runTests() {
     }
 
     pass('System-wide universal redaction across multi-page docs, transparency preservation, and Resident Valid IDs');
+
+    // 15. Security & functional regression guards (search SQL, blocked attachments, Creator-only backups, password current_password, Draft expenditure block, Resident leak prevention)
+    const searchDocRes = await reqJson(baseUrl, 'GET', '/api/documents?search=Multi-Page', { token: creatorToken });
+    assert.strictEqual(searchDocRes.status, 200, `GET /api/documents?search= must not 500, got ${searchDocRes.status}`);
+    assert(Array.isArray(searchDocRes.data) && searchDocRes.data.some((d) => d.title === 'Multi-Page Liquidation Report'));
+
+    const draftProjIns = await db.run(
+      `INSERT INTO budget_items (title, department, category, funding_source, allocated_amount, aip_year, status, approval_status, created_by)
+       VALUES ('Draft Planned Project', 'Infrastructure', 'Capital Outlay', 'General Fund', 50000, 2024, 'planned', 'Draft', $1)
+       RETURNING id`,
+      [creatorId]
+    );
+
+    const activeAttPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /OpenAction 3 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /S /JavaScript /JS (app.alert(1)) >>\nendobj\n4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF',
+      'latin1'
+    );
+    const attForm = new FormData();
+    attForm.append('type', 'Supporting Document');
+    attForm.append('department', 'General Administration');
+    attForm.append('budget_item_id', String(draftProjIns.id));
+    attForm.append('files', new Blob([activeAttPdf], { type: 'application/pdf' }), 'active-att.pdf');
+    const attRes = await fetch(`${baseUrl}/api/documents/attachments`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${creatorToken}` },
+      body: attForm
+    });
+    assert.strictEqual(attRes.status, 201, `Blocked attachment upload must not 500, got ${attRes.status}`);
+    const attData = await attRes.json();
+    assert.strictEqual(attData.security_blocked, true);
+    assert.strictEqual(attData.ready, false);
+    const blockedAttDl = await fetch(`${baseUrl}/api/documents/${attData.attachments[0].id}/download`, {
+      headers: { Authorization: `Bearer ${creatorToken}` }
+    });
+    assert.strictEqual(blockedAttDl.status, 403);
+
+    const capBackupRes = await reqJson(baseUrl, 'GET', '/api/backups', { token: adminTokens.barangay_captain });
+    assert.strictEqual(capBackupRes.status, 403, 'Captain must not access Creator-only backups');
+
+    const selfPwNoCur = await reqJson(baseUrl, 'PUT', `/api/users/${resUserIns.id}`, {
+      token: residentToken,
+      body: { password: 'NewStrongPassword123!' }
+    });
+    assert.strictEqual(selfPwNoCur.status, 400, 'Self password change without current_password must be rejected');
+
+    const draftExpForm = new FormData();
+    draftExpForm.append('budget_item_id', String(draftProjIns.id));
+    draftExpForm.append('description', 'Should fail on Draft project');
+    draftExpForm.append('amount', '1000');
+    draftExpForm.append('date', '2024-05-01');
+    const draftExpRes = await fetch(`${baseUrl}/api/expenditures`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminTokens.barangay_treasurer}` },
+      body: draftExpForm
+    });
+    assert.strictEqual(draftExpRes.status, 400, 'Draft project with status=planned must not accept expenditures');
+
+    const resStats = await reqJson(baseUrl, 'GET', '/api/dashboard/stats?year=2024', { token: residentToken });
+    assert.strictEqual(resStats.status, 200);
+    assert.strictEqual(resStats.data.pendingApprovals, 0);
+    assert.strictEqual(resStats.data.pendingExpenditures, 0);
+    const resLive = await reqJson(baseUrl, 'GET', '/api/reports/live-summary?year=2024', { token: residentToken });
+    assert.strictEqual(resLive.status, 200);
+    assert(!resLive.data.byProject.some((p) => p.title === 'Draft Planned Project'), 'Resident live-summary must exclude Draft projects');
+
+    pass('Audit hardening regressions: search SQL, blocked attachments, Creator-only backups, password guard, Draft gate, and Resident isolation');
+
+    // 16. Dedicated AIP Reference Code persistence & legacy description preservation
+    const refBulk = await reqJson(baseUrl, 'POST', '/api/budget/bulk', {
+      token: adminTokens.barangay_treasurer,
+      body: {
+        aip_year: 2027,
+        items: [
+          {
+            aip_reference_code: '1000-1.2',
+            title: 'Mid-Year Bonus',
+            department: 'General Administration',
+            category: 'Personal Services',
+            allocated_amount: 125894.25,
+            funding_source: 'General Fund',
+            description: 'Legitimate legacy output'
+          },
+          {
+            title: 'No Ref Project',
+            department: 'General Administration',
+            category: 'MOOE',
+            allocated_amount: 5000,
+            funding_source: 'General Fund'
+          }
+        ]
+      }
+    });
+    assert.strictEqual(refBulk.status, 201, `Bulk create with aip_reference_code failed: ${JSON.stringify(refBulk.data)}`);
+    const [midYearId, noRefId] = refBulk.data.ids;
+    const refList = await reqJson(baseUrl, 'GET', '/api/budget?year=2027&search=1000-1.2', { token: adminTokens.barangay_treasurer });
+    assert.strictEqual(refList.status, 200);
+    const midYearRow = refList.data.find((r) => r.id === midYearId);
+    assert(midYearRow, 'Search by AIP Ref Code 1000-1.2 must return Mid-Year Bonus');
+    assert.strictEqual(midYearRow.aip_reference_code, '1000-1.2');
+    assert.strictEqual(midYearRow.title, 'Mid-Year Bonus');
+    assert.strictEqual(midYearRow.description, 'Legitimate legacy output');
+
+    const refEdit = await reqJson(baseUrl, 'PUT', `/api/budget/${midYearId}`, {
+      token: adminTokens.barangay_treasurer,
+      body: {
+        aip_reference_code: '1000-1.2A',
+        title: 'Mid-Year Bonus'
+      }
+    });
+    assert.strictEqual(refEdit.status, 200);
+    const refReload = await reqJson(baseUrl, 'GET', `/api/budget/${midYearId}`, { token: adminTokens.barangay_treasurer });
+    assert.strictEqual(refReload.status, 200);
+    assert.strictEqual(refReload.data.aip_reference_code, '1000-1.2A', 'Edited AIP Reference Code must persist on reload');
+    assert.strictEqual(refReload.data.description, 'Legitimate legacy output', 'Existing DB description must be preserved when omitted');
+
+    const noRefReload = await reqJson(baseUrl, 'GET', `/api/budget/${noRefId}`, { token: adminTokens.barangay_treasurer });
+    assert.strictEqual(noRefReload.status, 200);
+    assert.strictEqual(noRefReload.data.aip_reference_code, null, 'Must not generate fake reference codes');
+    pass('Dedicated AIP Reference Code persistence, search, and legacy description preservation');
+
+    // 17. Reference-code-only edit on already-Approved AIP project + RBAC + Audit Log
+    const approvedProj = await db.get(
+      "SELECT * FROM budget_items WHERE approval_status = 'Approved' ORDER BY id ASC LIMIT 1"
+    );
+    assert(approvedProj, 'Test DB must have an already-Approved project');
+    const unauthRefPatch = await reqJson(baseUrl, 'PATCH', `/api/budget/${approvedProj.id}/reference-code`, {
+      body: { aip_reference_code: '9999-1' }
+    });
+    assert.strictEqual(unauthRefPatch.status, 401, 'Unauthenticated user must not update reference code');
+    const residentRefPatch = await reqJson(baseUrl, 'PATCH', `/api/budget/${approvedProj.id}/reference-code`, {
+      token: residentToken,
+      body: { aip_reference_code: '9999-1' }
+    });
+    assert.strictEqual(residentRefPatch.status, 403, 'Resident must not update reference code');
+
+    const approvedRefPatch = await reqJson(baseUrl, 'PATCH', `/api/budget/${approvedProj.id}/reference-code`, {
+      token: adminTokens.barangay_secretary,
+      body: { aip_reference_code: '1000-1.2' }
+    });
+    assert.strictEqual(approvedRefPatch.status, 200, `Approved project reference code patch failed: ${JSON.stringify(approvedRefPatch.data)}`);
+    assert.strictEqual(approvedRefPatch.data.item.aip_reference_code, '1000-1.2');
+    assert.strictEqual(approvedRefPatch.data.item.approval_status, 'Approved');
+
+    const approvedReload = await reqJson(baseUrl, 'GET', `/api/budget/${approvedProj.id}`, { token: adminTokens.barangay_captain });
+    assert.strictEqual(approvedReload.status, 200);
+    assert.strictEqual(approvedReload.data.aip_reference_code, '1000-1.2');
+    assert.strictEqual(approvedReload.data.approval_status, 'Approved');
+    assert.strictEqual(Number(approvedReload.data.allocated_amount), Number(approvedProj.allocated_amount));
+    assert.strictEqual(Number(approvedReload.data.original_allocated_amount ?? approvedReload.data.allocated_amount), Number(approvedProj.original_allocated_amount ?? approvedProj.allocated_amount));
+    assert.strictEqual(Number(approvedReload.data.used_amount), Number(approvedProj.used_amount));
+    assert.strictEqual(approvedReload.data.funding_source, approvedProj.funding_source);
+    assert.strictEqual(approvedReload.data.department, approvedProj.department);
+    assert.strictEqual(approvedReload.data.category, approvedProj.category);
+    assert.strictEqual(approvedReload.data.status, approvedProj.status);
+    assert.strictEqual(approvedReload.data.description, approvedProj.description);
+
+    const refAudit = await db.get(
+      "SELECT action, user_id, details, created_at FROM audit_log WHERE action = 'BUDGET_REF_CODE_UPDATE' AND record_id = $1 ORDER BY id DESC LIMIT 1",
+      [approvedProj.id]
+    );
+    assert(refAudit && refAudit.created_at, 'Audit log must record BUDGET_REF_CODE_UPDATE with timestamp');
+    assert(refAudit.details.includes('-> "1000-1.2"'), 'Audit log must record previous and new reference code');
+    pass('Reference-code-only edit on Approved AIP project preserves approval/financials and logs audit');
 
     console.log('\n=== SECURITY & FUNCTIONAL VERIFICATION SUMMARY ===');
     for (const r of results) {

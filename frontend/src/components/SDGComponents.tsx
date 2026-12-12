@@ -210,9 +210,6 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({ projec
                 <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">
                   Fiscal Year {project.aip_year} • {project.funding_source || 'General Fund'}
                 </span>
-                <h3 className="text-base sm:text-lg font-bold text-gray-900 mt-0.5">
-                  Project: {project.title}
-                </h3>
               </div>
               <Badge
                 text={formatImplementationStatus(project.status)}
@@ -221,6 +218,16 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({ projec
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 bg-gray-50 rounded-lg border border-gray-100">
+                <span className="block text-[10px] font-bold uppercase text-gray-400">AIP Reference Code</span>
+                <span className="font-mono font-bold text-gray-800 mt-0.5 block">
+                  {project.aip_reference_code || '—'}
+                </span>
+              </div>
+              <div className="p-3 bg-gray-50 rounded-lg border border-gray-100">
+                <span className="block text-[10px] font-bold uppercase text-gray-400">Project Title</span>
+                <span className="font-bold text-gray-900 mt-0.5 block">{project.title}</span>
+              </div>
               <div className="p-3 bg-gray-50 rounded-lg border border-gray-100">
                 <span className="block text-[10px] font-bold uppercase text-gray-400">Department</span>
                 <span className="font-bold text-gray-800 mt-0.5 block">{project.department}</span>
@@ -240,13 +247,6 @@ export const ProjectDetailsModal: React.FC<ProjectDetailsModalProps> = ({ projec
                 <span className="font-bold text-gray-800 mt-0.5 block">{project.funding_source || 'General Fund'}</span>
               </div>
             </div>
-
-            {project.description && (
-              <div className="p-3 bg-gray-50 rounded-lg border border-gray-100 text-xs">
-                <span className="block text-[10px] font-bold uppercase text-gray-400 mb-1">Expected Output / Description</span>
-                <p className="text-gray-700 leading-relaxed">{project.description}</p>
-              </div>
-            )}
           </div>
 
           {/* Aligned SDGs Section */}

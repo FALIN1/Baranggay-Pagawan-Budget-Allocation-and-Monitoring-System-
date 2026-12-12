@@ -195,6 +195,7 @@ async function computeAipFundingStatus(fiscalYear, aipApprovalStatus, fundingSou
 
   if (fundingSource && String(fundingSource).trim()) {
     const src = String(fundingSource).trim();
+    const srcLower = src.toLowerCase();
     const relRow = await executor.get(
       `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
        FROM fund_releases
@@ -221,20 +222,23 @@ async function computeAipFundingStatus(fiscalYear, aipApprovalStatus, fundingSou
       return 'Released';
     }
 
-    const ntaRow = await executor.get(
-      `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
-       FROM income_records
-       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-         AND COALESCE(is_reversed, FALSE) = FALSE
-         AND amount > 0
-         AND (
-           LOWER(TRIM(COALESCE(category, ''))) LIKE '%national tax allotment%'
-           OR LOWER(TRIM(COALESCE(category, ''))) = 'nta'
-           OR LOWER(TRIM(COALESCE(funding_source, ''))) = 'general fund'
-         )`,
-      [yr]
-    );
-    return (ntaRow && Number(ntaRow.cnt) > 0 && Number(ntaRow.total) > 0) ? 'Released' : 'Pending Release';
+    if (srcLower === 'general fund' || srcLower === 'gf') {
+      const ntaRow = await executor.get(
+        `SELECT COUNT(id)::int AS cnt, COALESCE(SUM(amount), 0) AS total
+         FROM income_records
+         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           AND COALESCE(is_reversed, FALSE) = FALSE
+           AND amount > 0
+           AND (
+             LOWER(TRIM(COALESCE(category, ''))) LIKE '%national tax allotment%'
+             OR LOWER(TRIM(COALESCE(category, ''))) = 'nta'
+             OR LOWER(TRIM(COALESCE(funding_source, ''))) = 'general fund'
+           )`,
+        [yr]
+      );
+      return (ntaRow && Number(ntaRow.cnt) > 0 && Number(ntaRow.total) > 0) ? 'Released' : 'Pending Release';
+    }
+    return 'Pending Release';
   }
 
   const yrRelRow = await executor.get(

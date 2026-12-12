@@ -85,17 +85,18 @@ async function attachSdgsToProjects(projects) {
   });
 }
 
-async function getSdgDashboardSummary(year) {
+async function getSdgDashboardSummary(year, { approvedOnly = false } = {}) {
   const parsedYear = year ? parseInt(year, 10) : null;
   const hasYear = Number.isInteger(parsedYear) && parsedYear > 0;
   const yearParams = hasYear ? [parsedYear] : [];
   const biYearFilter = hasYear ? 'AND bi.aip_year = $1' : '';
+  const approvedClause = approvedOnly ? "AND bi.approval_status = 'Approved' AND bi.status != 'cancelled'" : '';
 
   const [projectRows, rawSdgJoins] = await Promise.all([
     db.all(
       `SELECT bi.id, bi.allocated_amount, bi.approval_status, bi.status
        FROM budget_items bi
-       ${hasYear ? 'WHERE bi.aip_year = $1' : ''}`,
+       WHERE 1=1 ${biYearFilter} ${approvedClause}`,
       yearParams
     ),
     db.all(
@@ -103,7 +104,7 @@ async function getSdgDashboardSummary(year) {
               bi.id AS project_id, bi.allocated_amount, bi.approval_status, bi.status
        FROM sdgs s
        LEFT JOIN project_sdgs ps ON ps.sdg_id = s.id
-       LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter}
+       LEFT JOIN budget_items bi ON bi.id = ps.budget_item_id ${biYearFilter} ${approvedClause}
        ORDER BY s.number ASC`,
       yearParams
     )

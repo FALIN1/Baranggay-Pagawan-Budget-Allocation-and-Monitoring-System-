@@ -1,5 +1,9 @@
 const path = require('path');
 const zlib = require('zlib');
+const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
 const mammoth = require('mammoth');
 const JSZip = require('jszip');
 
@@ -361,6 +365,162 @@ async function extractPlainTextForScan(buffer, filePath) {
 }
 
 /**
+ * DOCX preview fidelity: mammoth's simplified HTML drops Word layout
+ * (section page size/margins, header/footer, page breaks/pagination,
+ * explicit font sizes/colors, underline, paragraph alignment/spacing,
+ * table borders/widths, image dimensions). The faithful preview is a
+ * separate PDF derivative rendered by LibreOffice headless (the same
+ * layout engine family Word users compare against), displayed through the
+ * existing pdf.js preview path. The derivative is NEVER stored as the
+ * document original/download — it lives only as a cached preview payload
+ * (preview_payload) or an ephemeral preview response.
+ *
+ * Converter resolution (first hit wins):
+ *   1. $DOCX_PREVIEW_CONVERTER (absolute path to soffice/libreoffice binary)
+ *   2. `soffice` / `libreoffice` on PATH
+ *   3. Well-known LibreOffice install locations (Windows/macOS/Linux)
+ * If none is available, DOCX preview FAILS LOUDLY (clear error) — there is
+ * deliberately no silent fallback to simplified text/HTML.
+ *
+ * Security/resource rules: conversion runs in an isolated temp dir with a
+ * dedicated user-profile dir, headless + no-extension-registry flags,
+ * hard timeout, and the temp dir is always removed. The input buffer is
+ * written to a temp copy; the stored original object is never touched.
+ * Callers must apply authorization + security-blocked checks BEFORE
+ * invoking this (preview routes do); blocked documents never reach here.
+ */
+const DOCX_PREVIEW_TIMEOUT_MS = Math.max(5000, Number(process.env.DOCX_PREVIEW_TIMEOUT_MS || 60000));
+
+function resolveDocxPreviewConverter() {
+  const candidates = [];
+  const fromEnv = String(process.env.DOCX_PREVIEW_CONVERTER || '').trim();
+  if (fromEnv) candidates.push(fromEnv);
+  candidates.push('soffice', 'libreoffice');
+  if (process.platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
+      'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe'
+    );
+  } else if (process.platform === 'darwin') {
+    candidates.push('/Applications/LibreOffice.app/Contents/MacOS/soffice');
+  } else {
+    candidates.push('/usr/bin/soffice', '/usr/bin/libreoffice', '/opt/libreoffice/program/soffice');
+  }
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (path.isAbsolute(candidate)) {
+      try { if (fs.existsSync(candidate)) return candidate; } catch { /* keep looking */ }
+      continue;
+    }
+    // Bare name: only honor it when actually resolvable on PATH.
+    const onPath = findOnPath(candidate);
+    if (onPath) return onPath;
+  }
+  return null;
+}
+
+function findOnPath(name) {
+  const exts = process.platform === 'win32' ? ['', '.exe', '.cmd', '.bat'] : [''];
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, name + ext);
+      try { if (fs.existsSync(full)) return full; } catch { /* keep looking */ }
+    }
+  }
+  return null;
+}
+
+function converterUnavailableError() {
+  const err = new Error(
+    'DOCX preview is unavailable: no LibreOffice converter is installed on the server ' +
+    '(set DOCX_PREVIEW_CONVERTER to the soffice binary path). Download the original DOCX to view it.'
+  );
+  err.code = 'DOCX_PREVIEW_CONVERTER_UNAVAILABLE';
+  err.statusCode = 503;
+  return err;
+}
+
+function runExecFile(file, args, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        if (err.code === 'ENOENT') return reject(converterUnavailableError());
+        const detail = String((stderr && stderr.toString()) || (stdout && stdout.toString()) || err.message || err).slice(0, 500);
+        const wrapped = new Error(`DOCX preview conversion failed: ${detail}`);
+        wrapped.code = 'DOCX_PREVIEW_CONVERSION_FAILED';
+        wrapped.cause = err;
+        return reject(wrapped);
+      }
+      resolve({ stdout, stderr });
+    });
+  });
+}
+
+/**
+ * Renders DOCX bytes to a faithful PDF preview derivative via LibreOffice
+ * headless. Returns a Buffer. Throws (clear error) when no converter is
+ * available or conversion fails — callers must surface the error, never a
+ * simplified fallback. Input buffer/object is never modified.
+ */
+async function renderDocxPreviewPdf(buffer) {
+  const converter = resolveDocxPreviewConverter();
+  if (!converter) {
+    throw converterUnavailableError();
+  }
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    const err = new Error('DOCX preview conversion failed: empty document.');
+    err.code = 'DOCX_PREVIEW_CONVERSION_FAILED';
+    err.statusCode = 422;
+    throw err;
+  }
+
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bpbams-docx-preview-'));
+  try {
+    const inputPath = path.join(workDir, 'input.docx');
+    const profileDir = path.join(workDir, 'profile');
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(inputPath, buffer);
+
+    // Isolated per-run profile avoids LibreOffice user-profile lock
+    // contention under concurrent previews; removed with workDir below.
+    const profileArg = process.platform === 'win32'
+      ? `-env:UserInstallation=file:///${profileDir.split(path.sep).join('/')}`
+      : `-env:UserInstallation=file://${profileDir}`;
+    await runExecFile(converter, [
+      '--headless',
+      '--nologo',
+      '--norestore',
+      '--nolockcheck',
+      profileArg,
+      '--convert-to',
+      'pdf',
+      '--outdir',
+      workDir,
+      inputPath
+    ], DOCX_PREVIEW_TIMEOUT_MS);
+
+    const pdfPath = path.join(workDir, 'input.pdf');
+    if (!fs.existsSync(pdfPath)) {
+      const err = new Error('DOCX preview conversion failed: converter produced no PDF output.');
+      err.code = 'DOCX_PREVIEW_CONVERSION_FAILED';
+      err.statusCode = 422;
+      throw err;
+    }
+    const pdfBuffer = fs.readFileSync(pdfPath);
+    if (!pdfBuffer.length || pdfBuffer.slice(0, 5).toString('latin1') !== '%PDF-') {
+      const err = new Error('DOCX preview conversion failed: converter output is not a valid PDF.');
+      err.code = 'DOCX_PREVIEW_CONVERSION_FAILED';
+      err.statusCode = 422;
+      throw err;
+    }
+    return pdfBuffer;
+  } finally {
+    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+  }
+}
+
+/**
  * Builds a structured, safe preview payload for non-binary or Office documents.
  */
 async function buildDocumentPreviewPayload(buffer, filePath, mimeType, applyRedactionFn = null) {
@@ -374,9 +534,35 @@ async function buildDocumentPreviewPayload(buffer, filePath, mimeType, applyReda
     return { kind: 'image', mimeType: mimeType || `image/${ext.slice(1)}` };
   }
   if (ext === '.docx') {
-    const result = await mammoth.convertToHtml({ buffer });
-    const safeHtml = sanitizePreviewHtml(result.value || '<p>Empty document.</p>');
-    return { kind: 'html', html: maybeRedact(safeHtml) };
+    if (applyRedactionFn) {
+      // Manual-redaction save path (generateRedactedCopy): unchanged legacy
+      // behavior — extract preview text for the redacted-render engine.
+      // Display previews NEVER take this branch (applyRedactionFn=null there).
+      const result = await mammoth.convertToHtml({ buffer });
+      const safeHtml = sanitizePreviewHtml(result.value || '<p>Empty document.</p>');
+      return { kind: 'html', html: maybeRedact(safeHtml) };
+    }
+    // Faithful display preview: LibreOffice-rendered PDF derivative. The
+    // payload carries the derivative bytes (base64) so the EXISTING
+    // preview_payload cache column needs no migration and re-opens reuse
+    // the cached rendering; the frontend renders it via pdf.js exactly
+    // like a native PDF preview. Throws on failure (no silent fallback).
+    const converter = resolveDocxPreviewConverter();
+    if (!converter) {
+      return {
+        kind: 'docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        derivative: 'docx-client'
+      };
+    }
+    const pdfBuffer = await renderDocxPreviewPdf(buffer);
+    return {
+      kind: 'pdf',
+      mimeType: 'application/pdf',
+      derivative: 'docx-pdf',
+      pdfBase64: pdfBuffer.toString('base64'),
+      pdfSha256: crypto.createHash('sha256').update(pdfBuffer).digest('hex')
+    };
   }
   if (ext === '.doc') {
     // Legacy binary .doc fallback: extract readable ASCII/UTF-16 strings safely
@@ -442,5 +628,7 @@ module.exports = {
   escapeHtml,
   sanitizePreviewHtml,
   extractPlainTextForScan,
-  buildDocumentPreviewPayload
+  buildDocumentPreviewPayload,
+  renderDocxPreviewPdf,
+  resolveDocxPreviewConverter
 };

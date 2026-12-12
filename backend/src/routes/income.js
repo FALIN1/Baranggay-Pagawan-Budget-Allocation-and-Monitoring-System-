@@ -156,24 +156,18 @@ router.get('/summary', authenticateToken, async (req, res) => {
       db.get(
         `SELECT COALESCE(SUM(amount), 0) AS total
          FROM income_records
-         WHERE (
-           COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-           OR EXTRACT(YEAR FROM date)::int = $2
-         )
-           AND EXTRACT(MONTH FROM date)::int = $3
+         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           AND EXTRACT(MONTH FROM date)::int = $2
            AND COALESCE(is_reversed, FALSE) = FALSE`,
-        [targetYear, calYear, currentMonth]
+        [targetYear, currentMonth]
       ),
       db.get(
         `SELECT COALESCE(SUM(amount), 0) AS total
          FROM income_records
-         WHERE (
-           COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-           OR EXTRACT(YEAR FROM date)::int = $2
-         )
-           AND EXTRACT(MONTH FROM date)::int BETWEEN $3 AND $4
+         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+           AND EXTRACT(MONTH FROM date)::int BETWEEN $2 AND $3
            AND COALESCE(is_reversed, FALSE) = FALSE`,
-        [targetYear, calYear, startM, endM]
+        [targetYear, startM, endM]
       )
     ]);
 

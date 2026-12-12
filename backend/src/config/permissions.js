@@ -26,6 +26,7 @@ const PERMISSIONS = {
   // AIP & Projects
   AIP_VIEW: ALL_ROLES, // Resident sees Approved + non-cancelled only
   AIP_DRAFT_MANAGE: [ROLES.CREATOR, ROLES.TREASURER], // Create/edit/delete projects, bulk import, SDGs, submit AIP, propose/edit revisions
+  AIP_REFERENCE_CODE_EDIT: OFFICIAL_ROLES, // Authorized barangay officials may add/correct AIP Reference Code even after approval
   AIP_REVIEW_APPROVE: [ROLES.CREATOR, ROLES.CAPTAIN], // Review, return for compliance, approve AIP & revisions
   PROJECT_CHECKLIST_MANAGE: OFFICIAL_ROLES,
 
@@ -59,7 +60,7 @@ const PERMISSIONS = {
   ADMIN_INVITATIONS_MANAGE: [ROLES.CREATOR],
   AUDIT_LOG_VIEW: [ROLES.CREATOR, ROLES.CAPTAIN],
   AUDIT_LOG_VIEW_CREATOR: [ROLES.CREATOR],
-  BACKUPS_MANAGE: [ROLES.CREATOR, ROLES.CAPTAIN],
+  BACKUPS_MANAGE: [ROLES.CREATOR],
   SYSTEM_SETTINGS_MANAGE: [ROLES.CREATOR]
 };
 

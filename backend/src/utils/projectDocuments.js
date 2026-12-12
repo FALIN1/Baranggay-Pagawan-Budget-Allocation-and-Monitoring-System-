@@ -52,6 +52,10 @@ function parseChecklist(raw, forceUnchecked = false) {
 
 function buildDocSummaryFromDocs(budgetItem, attachedDocs) {
   const checklist = parseChecklist(budgetItem.required_documents, false);
+  // STRICT ORIGINAL-CONTENT RULE: a quarantined (active-content) attachment
+  // is preserved privately but is NOT a usable supporting document, so it
+  // cannot satisfy a checklist item. (Safe documents are unaffected.)
+  const usableDocs = (attachedDocs || []).filter((d) => !d.security_blocked);
 
   if (checklist.length === 0) {
     return {
@@ -68,7 +72,7 @@ function buildDocSummaryFromDocs(budgetItem, attachedDocs) {
 
   const hydratedChecklist = checklist.map(item => {
     const targetLower = item.label.toLowerCase();
-    const attached = attachedDocs.find(
+    const attached = usableDocs.find(
       d => d.requirement_label && d.requirement_label.trim().toLowerCase() === targetLower
     );
     const isChecked = Boolean(attached);

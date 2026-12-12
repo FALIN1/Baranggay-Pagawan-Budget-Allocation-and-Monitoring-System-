@@ -19,7 +19,7 @@ async function authenticateToken(req, res, next) {
 
   let decodedUser;
   try {
-    decodedUser = jwt.verify(token, secret);
+    decodedUser = jwt.verify(token, secret, { algorithms: ['HS256'] });
   } catch {
     return res.status(403).json({ message: 'Invalid or expired token.' });
   }

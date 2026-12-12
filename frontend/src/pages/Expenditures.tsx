@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { ExpenditureRecord, BudgetItem } from '../types';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate } from '../utils/formatters';
-import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear, invalidateModule } from '../utils/aipCache';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -139,7 +139,7 @@ export const Expenditures: React.FC = () => {
 
     const filterEligibleProjects = (list: BudgetProjectChoice[]) =>
       (list || []).filter((item: BudgetProjectChoice) =>
-        (item.approval_status === 'Approved' || ['planned', 'ongoing', 'completed'].includes(item.status)) &&
+        item.approval_status === 'Approved' &&
         item.status !== 'pending_documents' &&
         item.status !== 'cancelled'
       );
@@ -269,7 +269,9 @@ export const Expenditures: React.FC = () => {
       }
       setIsModalOpen(false);
       setModalFiles([]);
-      fetchData();
+      invalidateYear(yearFilter || 'all');
+      invalidateModule('expenditures');
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error recording expenditure.');
     } finally {
@@ -288,7 +290,9 @@ export const Expenditures: React.FC = () => {
         rejection_reason: action === 'rejected' ? rejectionReason.trim() : undefined
       });
       setRejectionReason('');
-      fetchData();
+      invalidateYear(yearFilter || 'all');
+      invalidateModule('expenditures');
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || `Failed to process expenditure ${action}.`);
     } finally {
@@ -301,7 +305,9 @@ export const Expenditures: React.FC = () => {
     try {
       await api.delete(`/expenditures/${deleteConfirmId}`);
       setDeleteConfirmId(null);
-      fetchData();
+      invalidateYear(yearFilter || 'all');
+      invalidateModule('expenditures');
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to delete expenditure.');
       setDeleteConfirmId(null);
@@ -315,7 +321,9 @@ export const Expenditures: React.FC = () => {
       setReverseTarget(null);
       setReverseReason('');
       setViewingExp(null);
-      fetchData();
+      invalidateYear(yearFilter || 'all');
+      invalidateModule('expenditures');
+      fetchData(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to reverse expenditure.');
     }
@@ -487,7 +495,7 @@ export const Expenditures: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
-          {(isTreasurer || isCaptain) && (
+          {(isTreasurer || user?.role === 'creator') && (
             <button
               onClick={handleAddClick}
               className="flex items-center justify-center gap-2 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px] flex-1 sm:flex-none"

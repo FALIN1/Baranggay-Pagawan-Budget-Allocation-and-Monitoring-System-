@@ -50,6 +50,10 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     incParams.push(`%${filters.income_source}%`);
     incExtra += ` AND (source ILIKE $${incParams.length} OR category ILIKE $${incParams.length})`;
   }
+  if (filters.funding_source) {
+    incParams.push(filters.funding_source);
+    incExtra += ` AND LOWER(COALESCE(NULLIF(TRIM(funding_source), ''), category, '')) = LOWER($${incParams.length})`;
+  }
 
   const byIncomeSource = await db.all(
     `SELECT source, category, COALESCE(NULLIF(TRIM(funding_source), ''), category) AS funding_source,
@@ -71,6 +75,10 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     deptBudgetParams.push(filters.funding_source);
     bDeptFilter += ` AND LOWER(COALESCE(funding_source, '')) = LOWER($${deptBudgetParams.length})`;
   }
+  if (filters.approval_status) {
+    deptBudgetParams.push(filters.approval_status);
+    bDeptFilter += ` AND LOWER(COALESCE(approval_status, 'Draft')) = LOWER($${deptBudgetParams.length})`;
+  }
 
   const byDepartment = await db.all(
     `SELECT department,
@@ -87,13 +95,19 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     deptBudgetParams
   );
 
+  const fundParams = [yr];
+  let fundFilter = '';
+  if (filters.funding_source) {
+    fundParams.push(filters.funding_source);
+    fundFilter = ` AND LOWER(fund_name) = LOWER($${fundParams.length})`;
+  }
   const byFundingSource = await db.all(
     `SELECT fund_name, funding_type, opening_balance, received_amount, released_amount,
             total_amount, used_amount, available_amount
      FROM fund_status
-     WHERE fiscal_year = $1
+     WHERE fiscal_year = $1 ${fundFilter}
      ORDER BY total_amount DESC, fund_name ASC`,
-    [yr]
+    fundParams
   );
 
   let expExtra = '';
@@ -110,7 +124,7 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
   }
   if (filters.approval_status) {
     expParams.push(filters.approval_status);
-    expExtra += ` AND e.status = $${expParams.length}`;
+    expExtra += ` AND LOWER(COALESCE(e.status, '')) = LOWER($${expParams.length})`;
   }
   if (filters.startDate) {
     expParams.push(filters.startDate);
@@ -142,6 +156,14 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
   if (filters.funding_source) {
     projParams.push(filters.funding_source);
     pExtra += ` AND LOWER(COALESCE(b.funding_source, '')) = LOWER($${projParams.length})`;
+  }
+  if (filters.expense_category) {
+    projParams.push(filters.expense_category);
+    pExtra += ` AND LOWER(COALESCE(b.category, '')) = LOWER($${projParams.length})`;
+  }
+  if (filters.approval_status) {
+    projParams.push(filters.approval_status);
+    pExtra += ` AND LOWER(COALESCE(b.approval_status, 'Draft')) = LOWER($${projParams.length})`;
   }
 
   const rawProjects = await db.all(
@@ -175,8 +197,25 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     [yr]
   );
 
+  const hasSubFilters = Boolean(
+    filters.funding_source || filters.income_source || filters.expense_category || filters.startDate || filters.endDate
+  );
+  const filteredIncomeTotal = round2(byIncomeSource.reduce((s, r) => s + Number(r.total_amount || 0), 0));
+  const filteredApprovedExpTotal = round2(
+    byExpenseCategory
+      .filter((r) => r.approval_status === 'approved')
+      .reduce((s, r) => s + Number(r.total_amount || 0), 0)
+  );
+  const finalSummary = hasSubFilters
+    ? {
+        ...summary,
+        actualIncomeReceived: filteredIncomeTotal,
+        totalActualExpenditures: filteredApprovedExpTotal
+      }
+    : summary;
+
   return {
-    summary,
+    summary: finalSummary,
     byIncomeSource,
     byDepartment,
     byFundingSource,
@@ -189,16 +228,32 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
 // GET /api/reports/live-summary
 router.get('/live-summary', authenticateToken, async (req, res) => {
   const { year, quarter, department, funding_source, income_source, expense_category, approval_status, startDate, endDate } = req.query;
+  const isResident = req.user.role === ROLES.RESIDENT;
   try {
     const data = await buildLiveBreakdown(year, quarter, {
       department,
       funding_source,
       income_source,
       expense_category,
-      approval_status,
+      approval_status: isResident ? 'Approved' : approval_status,
       startDate,
-      endDate
+      endDate,
+      approvedOnly: isResident
     });
+    if (isResident) {
+      data.summary = {
+        ...data.summary,
+        totalProposedBudget: data.summary.approvedAipAllocation,
+        pendingExpenditures: 0,
+        pendingVouchersCount: 0,
+        pendingRevisionsCount: 0,
+        aipStatus: data.summary.aipStatus === 'Approved' ? 'Approved' : null
+      };
+      data.byProject = (data.byProject || []).filter((p) => p.approval_status === 'Approved' && p.status !== 'cancelled');
+      data.revisions = (data.revisions || [])
+        .filter((r) => r.status === 'Approved')
+        .map((r) => ({ ...r, reviewer_remarks: null }));
+    }
     res.json(data);
   } catch (err) {
     console.error(err);

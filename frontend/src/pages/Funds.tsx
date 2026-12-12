@@ -4,7 +4,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
 import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
-import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear, invalidateModule } from '../utils/aipCache';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import {
@@ -204,7 +204,9 @@ export const Funds: React.FC = () => {
         setSelectedYear(String(data.fiscal_year));
       }
       setIsModalOpen(false);
-      fetchFunds();
+      invalidateYear(data.fiscal_year || selectedYear || 'all');
+      invalidateModule('funds');
+      fetchFunds(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error saving fund.');
     }
@@ -215,7 +217,9 @@ export const Funds: React.FC = () => {
     try {
       await api.delete(`/funds/${deleteConfirmId}`);
       setDeleteConfirmId(null);
-      fetchFunds();
+      invalidateYear(selectedYear || 'all');
+      invalidateModule('funds');
+      fetchFunds(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to delete fund.');
       setDeleteConfirmId(null);
@@ -244,7 +248,9 @@ export const Funds: React.FC = () => {
         reference_number: '',
         remarks: ''
       });
-      fetchFunds();
+      invalidateYear(releaseForm.fiscal_year || selectedYear || 'all');
+      invalidateModule('funds');
+      fetchFunds(true);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Error recording fund release.');
     } finally {
