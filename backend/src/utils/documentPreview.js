@@ -520,6 +520,14 @@ async function renderDocxPreviewPdf(buffer) {
   }
 }
 
+function previewRequiresBuffer(filePath, applyRedactionFn = null) {
+  const ext = path.extname(filePath || '').toLowerCase();
+  if (ext === '.pdf') return false;
+  if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg'].includes(ext)) return false;
+  if (ext === '.docx' && !applyRedactionFn && !resolveDocxPreviewConverter()) return false;
+  return true;
+}
+
 /**
  * Builds a structured, safe preview payload for non-binary or Office documents.
  */
@@ -629,6 +637,7 @@ module.exports = {
   sanitizePreviewHtml,
   extractPlainTextForScan,
   buildDocumentPreviewPayload,
+  previewRequiresBuffer,
   renderDocxPreviewPdf,
   resolveDocxPreviewConverter
 };

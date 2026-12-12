@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import api from '../api';
+import { useAuth } from '../context/AuthContext';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { pollDocumentStatus } from '../utils/documentProcessing';
 import { X, ZoomIn, ZoomOut, RotateCw, Maximize2, Minimize2, ChevronLeft, ChevronRight, Download, RefreshCw, AlertTriangle, FileText, PenTool } from 'lucide-react';
@@ -117,10 +118,38 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   // rendering a stale PDF proxy (e.g. a legacy copy with burned automatic
   // rectangles) even after the server rebuilt the document cleanly. The
   // loading task is kept alongside the proxy (pdfjs v6 destroys via task).
+  const { user } = useAuth();
   const pdfCacheRef = useRef<Map<string, { proxy: pdfjsLib.PDFDocumentProxy; task?: pdfjsLib.PDFDocumentLoadingTask }>>(new Map());
+  const docxCacheRef = useRef<Map<string, ArrayBuffer>>(new Map());
+  const imageCacheRef = useRef<Map<string, Blob>>(new Map());
+  const inFlightBytesRef = useRef<Map<string, Promise<ArrayBuffer>>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
   const [processingStatus, setProcessingStatus] = useState<string | null>(null);
   const [processError, setProcessError] = useState<string | null>(null);
+
+  useEffect(() => {
+    // Isolate cached previews by authenticated user/role
+    for (const entry of pdfCacheRef.current.values()) {
+      entry?.task?.destroy?.()?.catch(() => {});
+    }
+    pdfCacheRef.current.clear();
+    docxCacheRef.current.clear();
+    imageCacheRef.current.clear();
+    inFlightBytesRef.current.clear();
+  }, [user?.id]);
+
+  const fetchPreviewBytesDeduped = useCallback((targetId: number, cacheKey: string) => {
+    const existing = inFlightBytesRef.current.get(cacheKey);
+    if (existing) return existing;
+    const req = api
+      .get(`/documents/${targetId}/preview`, { responseType: 'arraybuffer' })
+      .then((res) => res.data as ArrayBuffer)
+      .finally(() => {
+        inFlightBytesRef.current.delete(cacheKey);
+      });
+    inFlightBytesRef.current.set(cacheKey, req);
+    return req;
+  }, []);
 
   const loadDocumentPreview = useCallback(async (targetId: number) => {
     setLoading(true);
@@ -165,26 +194,47 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           // PDFs (and derivative-less payloads) fetch /preview as before.
           const pdfData = payload.preview.derivative === 'docx-pdf' && payload.preview.pdfBase64
             ? base64ToUint8Array(payload.preview.pdfBase64)
-            : new Uint8Array((await api.get(`/documents/${targetId}/preview`, {
-                responseType: 'arraybuffer'
-              })).data);
+            : new Uint8Array(await fetchPreviewBytesDeduped(targetId, cacheKey));
           const loadingTask = pdfjsLib.getDocument({ data: pdfData });
           const loadedPdf = await loadingTask.promise;
+          if (pdfCacheRef.current.size >= 15) {
+            const oldestKey = pdfCacheRef.current.keys().next().value;
+            if (oldestKey) {
+              const oldest = pdfCacheRef.current.get(oldestKey);
+              pdfCacheRef.current.delete(oldestKey);
+              oldest?.task?.destroy?.()?.catch(() => {});
+            }
+          }
           pdfCacheRef.current.set(cacheKey, { proxy: loadedPdf, task: loadingTask });
           setPdfDoc(loadedPdf);
           setNumPages(loadedPdf.numPages || 1);
         }
       } else if (payload.preview.kind === 'image') {
-        const imgRes = await api.get(`/documents/${targetId}/preview`, {
-          responseType: 'blob'
-        });
-        const blobUrl = URL.createObjectURL(new Blob([imgRes.data], { type: payload.mime_type || 'image/png' }));
+        const cacheKey = `${targetId}:${payload.redaction_version || 0}`;
+        let blob = imageCacheRef.current.get(cacheKey);
+        if (!blob) {
+          const imgBuf = await fetchPreviewBytesDeduped(targetId, cacheKey);
+          blob = new Blob([imgBuf], { type: payload.mime_type || 'image/png' });
+          if (imageCacheRef.current.size >= 15) {
+            const oldestKey = imageCacheRef.current.keys().next().value;
+            if (oldestKey) imageCacheRef.current.delete(oldestKey);
+          }
+          imageCacheRef.current.set(cacheKey, blob);
+        }
+        const blobUrl = URL.createObjectURL(blob);
         setImageUrl(blobUrl);
       } else if (payload.preview.kind === 'docx') {
-        const docxRes = await api.get(`/documents/${targetId}/preview`, {
-          responseType: 'arraybuffer'
-        });
-        setDocxBuffer(docxRes.data);
+        const cacheKey = `${targetId}:${payload.redaction_version || 0}`;
+        let buf = docxCacheRef.current.get(cacheKey);
+        if (!buf) {
+          buf = await fetchPreviewBytesDeduped(targetId, cacheKey);
+          if (docxCacheRef.current.size >= 15) {
+            const oldestKey = docxCacheRef.current.keys().next().value;
+            if (oldestKey) docxCacheRef.current.delete(oldestKey);
+          }
+          docxCacheRef.current.set(cacheKey, buf);
+        }
+        setDocxBuffer(buf);
       }
     } catch (err: any) {
       const statusCode = err?.response?.status;
@@ -219,7 +269,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchPreviewBytesDeduped]);
 
   useEffect(() => {
     if (!docId) return;
@@ -322,6 +372,12 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
           pdfCacheRef.current.delete(key);
           stale?.task?.destroy?.()?.catch(() => {});
         }
+      }
+      for (const key of [...docxCacheRef.current.keys()]) {
+        if (key.startsWith(`${data.id}:`)) docxCacheRef.current.delete(key);
+      }
+      for (const key of [...imageCacheRef.current.keys()]) {
+        if (key.startsWith(`${data.id}:`)) imageCacheRef.current.delete(key);
       }
     }
     setImageUrl((prev) => {

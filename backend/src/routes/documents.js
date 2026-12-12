@@ -31,7 +31,7 @@ const {
   deletePrivateObject,
   DEFAULT_BUCKET
 } = require('../utils/storage');
-const { buildDocumentPreviewPayload, renderDocxPreviewPdf, resolveDocxPreviewConverter } = require('../utils/documentPreview');
+const { buildDocumentPreviewPayload, previewRequiresBuffer, renderDocxPreviewPdf, resolveDocxPreviewConverter } = require('../utils/documentPreview');
 const {
   normalizeBox,
   generateRedactedCopy,
@@ -861,7 +861,7 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId, prefetche
     bucket: doc.storage_bucket || DEFAULT_BUCKET
   });
 
-  await db.run(
+  const updatedRow = await db.get(
     `UPDATE documents
      SET file_path = $1,
          mime_type = $2,
@@ -879,13 +879,13 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId, prefetche
          process_status = 'completed',
          process_error = NULL,
          process_claimed_at = NULL
-     WHERE id = $7`,
+     WHERE id = $7
+     RETURNING *`,
     [redactedKey, redacted.mimeType, redacted.buffer.length, originalKey, JSON.stringify(normalized), actorUserId || null, doc.id]
   );
 
-  const freshRow = await db.get('SELECT * FROM documents WHERE id = $1', [doc.id]).catch(() => null);
   return {
-    ...(freshRow || doc),
+    ...(updatedRow || doc),
     file_path: redactedKey,
     mime_type: redacted.mimeType,
     file_size: redacted.buffer.length,
@@ -1166,7 +1166,9 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
       preview = null;
     }
     if (!preview) {
-      buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
+      buf = previewRequiresBuffer(target.objectPath, null)
+        ? await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET)
+        : null;
       preview = await buildDocumentPreviewPayload(buf, target.objectPath, target.mimeType, null);
       // Cache ONLY the expensive DOCX PDF derivative so repeated previews
       // reuse it without reconverting (invalidated whenever a new redacted
@@ -1225,10 +1227,6 @@ router.put('/:id/redactions', authenticateToken, roleCheck(STAFF_ROLES), async (
     }
     if (!authorizeDocAccess(doc, req.user)) {
       return res.status(403).json({ message: 'Access denied.' });
-    }
-    if (isSecurityBlockedDoc(doc)) {
-      const err = securityBlockedError(doc);
-      return res.status(err.statusCode).json({ message: err.message, code: err.code });
     }
     if (!/\.(pdf|png|jpe?g)$/i.test(doc.original_filename || doc.file_path || '')) {
       return res.status(400).json({ message: 'Manual redaction is supported for PDF, PNG, JPG, and JPEG documents.' });
