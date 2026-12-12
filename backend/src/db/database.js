@@ -198,10 +198,34 @@ const db = {
 };
 
 async function runSchemaInitialization() {
-  // Fast-path for already-initialized databases on serverless cold starts
+  // Fast-path for already-initialized databases on serverless cold starts.
+  // IMPORTANT: the newest migration (v5) must also be present — otherwise a
+  // pre-v5 database (e.g. production) would silently skip the v5 columns that
+  // document upload/budget queries now reference, failing every upload with
+  // "column process_status does not exist" and every budget list likewise.
   try {
-    const applied = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v4_immediate_redaction' LIMIT 1");
-    if (applied) return;
+    const appliedV5 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v5_processing_pipeline' LIMIT 1");
+    if (appliedV5) return;
+    const hasV4 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v4_immediate_redaction' LIMIT 1");
+    if (hasV4) {
+      // Pre-v5 database: apply only the idempotent v5 delta, then record it.
+      await db.exec(`
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_status TEXT DEFAULT 'completed';
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_error TEXT;
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_attempts INTEGER DEFAULT 0;
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_claimed_at TIMESTAMPTZ;
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_payload TEXT;
+        ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_updated_at TIMESTAMPTZ;
+      `);
+      await db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_documents_process_status ON documents(process_status, process_updated_at ASC);
+      `);
+      await db.run(
+        "INSERT INTO schema_migrations (name) VALUES ('v5_processing_pipeline') ON CONFLICT (name) DO NOTHING"
+      );
+      return;
+    }
   } catch {
     // schema_migrations does not exist yet — proceed with full schema setup
   }
@@ -578,7 +602,20 @@ async function runSchemaInitialization() {
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redacted_file_size INTEGER;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redacted_at TIMESTAMPTZ;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS redacted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_status TEXT DEFAULT 'completed';
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_error TEXT;
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_attempts INTEGER DEFAULT 0;
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_claimed_at TIMESTAMPTZ;
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_payload TEXT;
+    ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_updated_at TIMESTAMPTZ;
   `);
+  await db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_documents_process_status ON documents(process_status, process_updated_at ASC);
+  `);
+  await db.run(
+    "INSERT INTO schema_migrations (name) VALUES ('v5_processing_pipeline') ON CONFLICT (name) DO NOTHING"
+  );
   await db.run(
     "INSERT INTO schema_migrations (name) VALUES ('v2_perf_indexes') ON CONFLICT (name) DO NOTHING"
   );

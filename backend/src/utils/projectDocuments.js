@@ -1,4 +1,5 @@
 const { db } = require('../db/database');
+const { sanitizeDocumentsForClient, SAFE_DOCUMENT_COLUMNS } = require('./documentSerializer');
 
 const DEFAULT_REQUIRED_DOCUMENTS = [
   'Project Proposal',
@@ -96,14 +97,14 @@ function buildDocSummaryFromDocs(budgetItem, attachedDocs) {
 
 async function getProjectDocSummary(budgetItem) {
   const attachedDocs = await db.all(
-    `SELECT d.*, u.full_name AS uploaded_by_name
+    `SELECT ${SAFE_DOCUMENT_COLUMNS}, u.full_name AS uploaded_by_name
      FROM documents d
      LEFT JOIN users u ON d.uploaded_by = u.id
      WHERE d.budget_item_id = $1 AND COALESCE(d.is_archived, FALSE) = FALSE
      ORDER BY d.created_at DESC`,
     [budgetItem.id]
   );
-  return buildDocSummaryFromDocs(budgetItem, attachedDocs);
+  return buildDocSummaryFromDocs(budgetItem, sanitizeDocumentsForClient(attachedDocs));
 }
 
 /**
@@ -114,16 +115,20 @@ async function getProjectDocSummaryMap(budgetItems) {
   const map = new Map();
   if (!Array.isArray(budgetItems) || budgetItems.length === 0) return map;
 
-  const ids = budgetItems.map(b => b.id).filter(Boolean);
+  const ids = [...new Set(budgetItems.map(b => Number(b.id)).filter(Number.isFinite))].sort((a, b) => a - b);
+  // Parameterized IN-list instead of `= ANY($1::int[])`: identical semantics
+  // on PostgreSQL, and it also works under the pg-mem harness used by the
+  // test suites (whose ANY(array) handling returns no rows). Values stay
+  // bound parameters; only the $n placeholders are generated.
   const docs = ids.length > 0
-    ? await db.all(
-        `SELECT d.*, u.full_name AS uploaded_by_name
+    ? sanitizeDocumentsForClient(await db.all(
+        `SELECT ${SAFE_DOCUMENT_COLUMNS}, u.full_name AS uploaded_by_name
          FROM documents d
          LEFT JOIN users u ON d.uploaded_by = u.id
-         WHERE d.budget_item_id = ANY($1::int[]) AND COALESCE(d.is_archived, FALSE) = FALSE
+         WHERE d.budget_item_id IN (${ids.map((_, idx) => `$${idx + 1}`).join(', ')}) AND COALESCE(d.is_archived, FALSE) = FALSE
          ORDER BY d.created_at DESC`,
-        [ids]
-      )
+        ids
+      ))
     : [];
 
   const docsByItem = new Map();

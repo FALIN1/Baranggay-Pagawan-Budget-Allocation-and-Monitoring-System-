@@ -35,7 +35,29 @@ const startServer = (port, remainingAttempts = 10) => {
 };
 
 initDatabase()
-  .then(() => startServer(PORT))
+  .then(() => {
+    startServer(PORT);
+    // Standalone queue worker (local `npm start`): automatically drains pending
+    // redaction jobs without any user action and without depending on Vercel
+    // Cron. Claims are atomic in PostgreSQL, so this never duplicates work with
+    // the upload-triggered processing, staff lazy-claims, or (on Vercel) Cron.
+    // Vercel deployments skip this loop entirely (see vercel.json crons).
+    if (!process.env.VERCEL) {
+      const { processPendingJobs } = require('./utils/documentProcessor');
+      const drain = async () => {
+        try {
+          const results = await processPendingJobs(2);
+          const done = results.filter((r) => r && r.ok).length;
+          if (done > 0) console.log(`[worker] processed ${done} document(s)`);
+        } catch (e) {
+          console.error('[worker] drain error:', e.message);
+        }
+      };
+      console.log('[worker] standalone redaction queue worker started');
+      drain();
+      setInterval(drain, 15000).unref?.();
+    }
+  })
   .catch(async (err) => {
     const diag = await diagnoseDatabaseConnection(err).catch(() => null);
     console.error('Fatal database startup error:', err?.message || 'Database connection failed.');

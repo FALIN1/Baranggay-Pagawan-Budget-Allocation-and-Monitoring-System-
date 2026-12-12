@@ -18,6 +18,7 @@
     "express": "^4.22.3",
     "express-rate-limit": "^8.7.5",
     "helmet": "^8.3.0",
+    "jpeg-js": "^0.4.4",
     "jsonwebtoken": "^9.0.3",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",
@@ -26,7 +27,6 @@
     "pdf-lib": "^1.17.1",
     "pg": "^8.20.0",
     "tesseract.js": "^7.0.0",
-    "xlsx": "^0.18.5",
     "yazl": "^3.3.1"
   },
   "devDependencies": {

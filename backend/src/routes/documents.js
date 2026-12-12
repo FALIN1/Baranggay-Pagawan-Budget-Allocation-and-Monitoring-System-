@@ -15,10 +15,16 @@ const {
   SUPPORTING_ALLOWED_EXTS,
   scanFilesOrReject,
   processAndStoreRedactedDocument,
+  buildInitialServantCopy,
+  storeOriginalAndRegisterProcessing,
+  processingStageLabel,
   saveTransactionAttachments,
   generatePrivateObjectKey,
   inferMimeType
 } = require('../utils/attachments');
+const { processDocumentById, processPendingJobs, retryDocument } = require('../utils/documentProcessor');
+const { SAFE_DOCUMENT_COLUMNS, sanitizeDocumentsForClient } = require('../utils/documentSerializer');
+const STAFF_PROCESS_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
 const {
   uploadPrivateObject,
   downloadPrivateObjectBuffer,
@@ -28,10 +34,10 @@ const {
 const { buildDocumentPreviewPayload } = require('../utils/documentPreview');
 const {
   normalizeBox,
-  detectSensitiveData,
-  applyTextRedactions,
-  generateRedactedCopy
+  generateRedactedCopy,
+  verifyRedactedOutput
 } = require('../utils/redaction');
+const { stampManualBox, verifiedManualBoxes } = require('../utils/manualProvenance');
 
 const DOC_LIBRARY_ALLOWED_EXTS = SUPPORTING_ALLOWED_EXTS;
 const STAFF_ROLES = [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.TREASURER, ROLES.SECRETARY];
@@ -70,17 +76,17 @@ router.get('/', authenticateToken, async (req, res) => {
 
   try {
     let query = `
-      SELECT d.*, u.full_name AS uploaded_by_name,
-             b.title AS budget_item_title, b.aip_year AS budget_item_year
+      SELECT ${SAFE_DOCUMENT_COLUMNS},
+             (SELECT u.full_name FROM users u WHERE u.id = d.uploaded_by) AS uploaded_by_name,
+             (SELECT b.title FROM budget_items b WHERE b.id = d.budget_item_id) AS budget_item_title,
+             (SELECT b.aip_year FROM budget_items b WHERE b.id = d.budget_item_id) AS budget_item_year
       FROM documents d
-      LEFT JOIN users u ON d.uploaded_by = u.id
-      LEFT JOIN budget_items b ON d.budget_item_id = b.id
       WHERE 1=1
     `;
     const params = [];
 
     if (String(include_archived) !== '1' && String(include_archived) !== 'true') {
-      query += ' AND COALESCE(d.is_archived, FALSE) = FALSE';
+      query += ' AND (d.is_archived IS NULL OR d.is_archived = FALSE)';
     }
 
     if (isResident) {
@@ -122,7 +128,7 @@ router.get('/', authenticateToken, async (req, res) => {
     query += ' ORDER BY COALESCE(d.is_archived, FALSE) ASC, d.created_at DESC, d.id DESC';
     const docs = await db.all(query, params);
     const creatorIds = await getCreatorIdSet(db);
-    res.json(docs.map(doc => redactCreatorMetadata(doc, creatorIds, req.user.role)));
+    res.json(sanitizeDocumentsForClient(docs.map(doc => redactCreatorMetadata(doc, creatorIds, req.user.role))));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving documents.' });
@@ -210,6 +216,9 @@ router.post(
         requirementLabel: requirement_label ? String(requirement_label).trim() : null
       });
 
+      // MANUAL REDACTION: attachments are stored completed with zero boxes.
+      // Authorized staff place boxes later via the editor; nothing is guessed.
+
       if (budgetId && requirement_label && String(requirement_label).trim()) {
         const proj = await db.get('SELECT required_documents FROM budget_items WHERE id = $1', [budgetId]);
         if (proj) {
@@ -232,8 +241,9 @@ router.post(
       );
 
       res.status(201).json({
-        message: `Uploaded ${saved.length} supporting document(s).`,
-        attachments: saved
+        message: `Uploaded ${saved.length} supporting document(s). Use Edit Redaction to place black boxes.`,
+        attachments: saved,
+        ready: true
       });
     } catch (err) {
       console.error(err);
@@ -282,6 +292,9 @@ router.post(
         [newDoc.id, oldDoc.id]
       );
 
+      // MANUAL REDACTION: replacement stored completed with zero boxes; staff
+      // place boxes via the editor. Nothing is guessed automatically.
+
       if (oldDoc.budget_item_id) {
         await syncBudgetItemDocumentStatus(oldDoc.budget_item_id);
       }
@@ -296,8 +309,9 @@ router.post(
       );
 
       res.status(201).json({
-        message: 'Document replaced cleanly. Previous version preserved in history.',
-        document: newDoc
+        message: 'Document replaced. Use Edit Redaction to place black boxes on the new version.',
+        document: newDoc,
+        ready: true
       });
     } catch (err) {
       console.error(err);
@@ -339,50 +353,90 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     const inferredMime = inferMimeType(cleanOrig, req.file.mimetype);
     const finalBuffer = scan.buffer || req.file.buffer;
 
-    const stored = await processAndStoreRedactedDocument({
-      buffer: finalBuffer,
-      originalFilename: cleanOrig,
-      mimeType: inferredMime,
-      folderPrefix: 'library',
-      title,
-      bucket: DEFAULT_BUCKET
-    });
+    // Store original privately. MANUAL REDACTION: immediately create a verified
+    // ZERO-box servant copy (nothing guessed/burned) so preview/download work
+    // instantly; the original is never served. Fail closed if generation fails.
+    let stored;
+    let servant;
+    try {
+      // SPEED: storing the original and generating the zero-box servant copy are
+      // independent — run them concurrently, then a single metadata insert.
+      [stored, servant] = await Promise.all([
+        storeOriginalAndRegisterProcessing({
+          buffer: finalBuffer,
+          originalFilename: cleanOrig,
+          mimeType: inferredMime,
+          bucket: DEFAULT_BUCKET
+        }),
+        buildInitialServantCopy(
+          finalBuffer, cleanOrig, title,
+          parsedBudgetItemId ? 'attachments' : 'library',
+          DEFAULT_BUCKET
+        )
+      ]);
+    } catch (storageErr) {
+      console.error('Document storage failed:', storageErr.message);
+      if (stored?.originalFilePath) {
+        try { await deletePrivateObject(stored.originalFilePath, DEFAULT_BUCKET); } catch {}
+      }
+      const e = new Error('Document storage is currently unavailable. Please try again later.');
+      e.statusCode = 503;
+      return res.status(503).json({ message: e.message });
+    }
 
-    const result = await db.run(
-      `INSERT INTO documents (
-        title, type, file_path, storage_bucket, file_size, is_public, visibility,
-        department, budget_item_id, requirement_label, original_filename, mime_type,
-        redaction_status, redaction_boxes, original_file_path,
-        redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
-        is_archived, uploaded_by
-      )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, CURRENT_TIMESTAMP, $19, FALSE, $20)
-      RETURNING id`,
-      [
-        title,
-        type,
-        stored.filePath,
-        DEFAULT_BUCKET,
-        stored.fileSize,
-        isPublicVal,
-        visibilityVal,
-        department,
-        parsedBudgetItemId,
-        requirement_label ? String(requirement_label).trim() : null,
-        cleanOrig,
-        stored.mimeType,
-        stored.redactionStatus,
-        JSON.stringify(stored.redactionBoxes || []),
-        stored.originalFilePath,
-        stored.redactedFilePath,
-        stored.redactedFilePath ? stored.mimeType : null,
-        stored.redactedFilePath ? stored.fileSize : null,
-        req.user.id,
-        req.user.id
-      ]
-    );
+    let result;
+    try {
+      result = await db.run(
+        `INSERT INTO documents (
+          title, type, file_path, storage_bucket, file_size, is_public, visibility,
+          department, budget_item_id, requirement_label, original_filename, mime_type,
+          redaction_status, redaction_boxes, original_file_path,
+          redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
+          process_status, process_updated_at,
+          is_archived, uploaded_by
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, CURRENT_TIMESTAMP, $19, $20, CURRENT_TIMESTAMP, FALSE, $21)
+        RETURNING id`,
+        [
+          title,
+          type,
+          servant.key,
+          DEFAULT_BUCKET,
+          servant.buffer.length,
+          isPublicVal,
+          visibilityVal,
+          department,
+          parsedBudgetItemId,
+          requirement_label ? String(requirement_label).trim() : null,
+          cleanOrig,
+          servant.mimeType,
+          'completed',
+          JSON.stringify([]),
+          stored.originalFilePath,
+          servant.key,
+          servant.mimeType,
+          servant.buffer.length,
+          req.user.id,
+          'completed',
+          req.user.id
+        ]
+      );
+    } catch (insertErr) {
+      // Metadata insert failed after objects were stored: remove the orphaned
+      // private objects so failed uploads never leave misleading storage behind.
+      try { await deletePrivateObject(stored.originalFilePath, DEFAULT_BUCKET); } catch {}
+      try { await deletePrivateObject(servant.key, DEFAULT_BUCKET); } catch {}
+      const wrapped = new Error('Error saving document details.');
+      wrapped.statusCode = 500;
+      wrapped.cause = insertErr;
+      throw wrapped;
+    }
 
     const newDocId = result.id;
+
+    // MANUAL REDACTION: the verified zero-box copy is already stored and the row
+    // is 'completed'. No automatic detection runs. Staff place boxes via the
+    // editor (PUT /redactions), which regenerates a new verified copy.
 
     let projectSummary = null;
     if (parsedBudgetItemId) {
@@ -402,10 +456,10 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
     await logAudit(req.user.id, 'DOCUMENT_UPLOAD', 'documents', newDocId, `Uploaded document: ${title} (${type})${parsedBudgetItemId ? ` for project #${parsedBudgetItemId}` : ''}`, req.ip);
 
     res.status(201).json({
-      message: projectSummary && projectSummary.status === 'planned' && projectSummary.documents_complete
-        ? 'Document uploaded! All supporting documents are now complete and project status updated to "Not Yet Started".'
-        : 'Document uploaded successfully.',
+      message: 'Document uploaded. Use Edit Redaction to place black boxes before sharing.',
       id: newDocId,
+      document_id: newDocId,
+      ready: true,
       projectSummary
     });
   } catch (err) {
@@ -502,14 +556,154 @@ function parseRedactionBoxes(raw) {
   }
 }
 
-async function regenerateRedactedFromOriginal(doc, boxes, actorUserId) {
+/**
+ * STRICT MANUAL-ONLY provenance: a box is burnable/displayable ONLY when it
+ * carries a server HMAC proof (manualProvenance) issued by the save endpoint
+ * for THIS document/actor/geometry. `category: 'manual'` alone is NOT
+ * trusted — legacy automatic boxes have been found stored with that category,
+ * and trusting it would display/re-burn rectangles nobody drew. Everything
+ * without a valid proof (legacy OCR categories, manual-stamped legacy boxes,
+ * tampered/copied boxes) is excluded from the editor and from burning;
+ * `droppedLegacy` counts excluded boxes so first-read cleanup can rewrite
+ * the row and rebuild the served copy from the pristine original.
+ */
+function storedManualBoxes(docId, raw) {
+  return verifiedManualBoxes(docId, parseRedactionBoxes(raw));
+}
+
+function manualBoxesOnly(docId, boxes) {
+  return verifiedManualBoxes(docId, Array.isArray(boxes) ? boxes : []);
+}
+
+/**
+ * Strips server provenance (`proof`, `placedBy`, ...) from boxes before they
+ * are returned to clients. The proof is a server secret derivative and must
+ * never be exposed; the editor only needs geometry. DB storage keeps them.
+ */
+function publicManualBoxes(boxes) {
+  return (Array.isArray(boxes) ? boxes : []).map(({ proof, placedBy, source, provenanceVersion, ...rest }) => rest);
+}
+
+/**
+ * A row has a usable PRISTINE source only when `original_file_path` exists
+ * and is distinct from the served servant (`redacted_file_path`/`file_path`).
+ * Historical rows frequently have `original_file_path === file_path` (or no
+ * original at all) because the old pipeline persisted the already-burned
+ * servant as the "original" — regenerating from it can never remove the
+ * burned rectangles. The single safe exception is a never-served pre-v4 row
+ * (`redaction_status` unset/'none' with no servant ever created): its
+ * `file_path` is the untouched upload, so first-read regeneration is safe.
+ */
+function isPristineSourceRow(doc) {
+  if (!doc) return false;
+  const original = doc.original_file_path ? String(doc.original_file_path) : '';
+  const servant = doc.redacted_file_path ? String(doc.redacted_file_path) : '';
+  const served = doc.file_path ? String(doc.file_path) : '';
+  if (original && original !== servant && original !== served) return true;
+  // Never-served rows (freshly stored original awaiting first processing, or
+  // pre-v4 rows): no servant exists yet, so nothing has ever been burned or
+  // served from `file_path` — it is still the untouched upload. Once a
+  // servant exists (completed/approved), aliasing means poisoned bytes.
+  const status = String(doc.redaction_status || 'none').toLowerCase();
+  return !servant && !['completed', 'approved'].includes(status);
+}
+
+function pristineOriginalUnavailableError() {
+  const err = new Error(
+    'A pristine original is unavailable for this document, so automatic rectangles burned by the legacy pipeline cannot be removed safely. ' +
+    'Please re-upload the document; no automatic boxes will be created.'
+  );
+  err.statusCode = 423;
+  err.code = 'PRISTINE_ORIGINAL_UNAVAILABLE';
+  return err;
+}
+
+async function resolvePristineOriginalBuffer(doc, prefetchedBuffer = null) {
+  if (!isPristineSourceRow(doc)) throw pristineOriginalUnavailableError();
+  if (prefetchedBuffer) return { buffer: prefetchedBuffer, sourcePath: doc.original_file_path || doc.file_path };
   const sourcePath = doc.original_file_path || doc.file_path;
-  const originalBuf = await downloadPrivateObjectBuffer(sourcePath, doc.storage_bucket || DEFAULT_BUCKET);
+  if (!sourcePath) throw pristineOriginalUnavailableError();
+  const buffer = await downloadPrivateObjectBuffer(sourcePath, doc.storage_bucket || DEFAULT_BUCKET);
+  return { buffer, sourcePath };
+}
+
+/**
+ * Strict validation for USER-PLACED manual redaction boxes.
+ * Rejects (never silently clamps) anything out of bounds or non-finite, strips
+ * detection-only fields (textMatch etc.), and forces solid full coverage.
+ * Returns { boxes } or { error }.
+ */
+const MANUAL_BOX_LIMIT = 200;
+function validateManualBoxes(rawBoxes, docId, actorUserId) {
+  if (!Array.isArray(rawBoxes)) return { error: 'Expected an array of redaction boxes.' };
+  if (rawBoxes.length > MANUAL_BOX_LIMIT) return { error: `Too many redaction boxes (max ${MANUAL_BOX_LIMIT}).` };
+  const out = [];
+  for (let i = 0; i < rawBoxes.length; i++) {
+    const b = rawBoxes[i] || {};
+    const page = Number(b.page);
+    const x = Number(b.x), y = Number(b.y), width = Number(b.width), height = Number(b.height);
+    if (!Number.isInteger(page) || page < 1) return { error: `Box ${i + 1}: invalid page.` };
+    if (![x, y, width, height].every(Number.isFinite)) return { error: `Box ${i + 1}: coordinates must be numbers.` };
+    if (x < 0 || y < 0 || width <= 0 || height <= 0) return { error: `Box ${i + 1}: coordinates must be within the page.` };
+    if (x + width > 1.0001 || y + height > 1.0001) return { error: `Box ${i + 1}: extends beyond the page edge.` };
+    if (width < 0.001 || height < 0.001) return { error: `Box ${i + 1}: box is too small.` };
+    // Stamp server-verifiable provenance. Only boxes carrying this proof are
+    // honored on later reads/regeneration; the client-supplied category or
+    // any detection fields (`textMatch`, `searchOnly`, ...) are discarded.
+    out.push(stampManualBox(docId, actorUserId, {
+      id: b.id ? String(b.id).slice(0, 80) : `manual-${i + 1}`,
+      page,
+      x: Number(x.toFixed(6)), y: Number(y.toFixed(6)),
+      width: Number(width.toFixed(6)), height: Number(height.toFixed(6)),
+      category: 'manual',
+      label: 'Manual Redaction',
+      confidence: 1,
+      uncertain: false,
+      mode: 'full',
+      textMatch: '',
+      replacement: '[REDACTED]',
+      placedBy: actorUserId != null ? Number(actorUserId) : null
+    }));
+  }
+  return { boxes: out };
+}
+
+/**
+ * Page bound check for manual boxes: PDFs must have enough pages; images are
+ * single-page (page 1 only). Downloads the original to count PDF pages.
+ */
+async function validateBoxPages(doc, boxes) {
+  if (!boxes.length) return { boxes };
+  const ext = path.extname(doc.original_filename || doc.original_file_path || doc.file_path || '').toLowerCase();
+  if (ext !== '.pdf') {
+    if (boxes.some((b) => b.page !== 1)) return { error: 'Image documents only have page 1 for redactions.' };
+    return { boxes };
+  }
+  // Never validate (or later burn) against a servant copy: only a pristine
+  // original may be the regeneration source.
+  const { buffer: buf } = await resolvePristineOriginalBuffer(doc);
+  const { PDFDocument } = require('pdf-lib');
+  const pdfDoc = await PDFDocument.load(buf, { ignoreEncryption: true });
+  const pageCount = pdfDoc.getPageCount();
+  const bad = boxes.find((b) => b.page > pageCount);
+  if (bad) return { error: `Box references page ${bad.page}, but the document has ${pageCount} page(s).` };
+  // SPEED: return the already-downloaded buffer so regenerate does not re-download.
+  return { boxes, originalBuffer: buf };
+}
+
+async function regenerateRedactedFromOriginal(doc, boxes, actorUserId, prefetchedBuffer = null) {
+  // ROOT-CAUSE GUARD: regeneration must start from the pristine private
+  // original. Falling back to `file_path` here previously treated an
+  // already-burned servant as the original (and persisted it back as
+  // `original_file_path`), permanently preserving legacy automatic
+  // rectangles. Fail closed instead when no pristine source exists.
+  const { buffer: originalBuf, sourcePath } = await resolvePristineOriginalBuffer(doc, prefetchedBuffer);
   const origName = doc.original_filename || path.basename(sourcePath);
 
-  // Preserve original privately if this was a pre-v4 legacy record
+  // Preserve original privately if this was a pre-v4 legacy record whose
+  // untouched upload is still only referenced by `file_path`.
   let originalKey = doc.original_file_path;
-  if (!originalKey) {
+  if (!originalKey || originalKey === doc.redacted_file_path || originalKey === doc.file_path) {
     originalKey = generatePrivateObjectKey('private-originals', origName);
     await uploadPrivateObject({
       buffer: originalBuf,
@@ -519,13 +713,38 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId) {
     });
   }
 
-  const normalized = (Array.isArray(boxes) ? boxes : []).slice(0, 100).map((b, i) => normalizeBox(b, i));
+  // Burn ONLY proof-verified manual boxes. Legacy automatic boxes — including
+  // any incorrectly stamped category:'manual' without a valid server proof —
+  // are dropped here and never re-burned or reclassified.
+  const verified = manualBoxesOnly(doc.id, Array.isArray(boxes) ? boxes : []).boxes;
+  // Persist the EXACT stamped geometry: normalizeBox() rounds to 4 decimals,
+  // which would invalidate the HMAC (computed over 6-decimal geometry) and
+  // cause genuine boxes to be dropped on reopen. Burn/verify normalize
+  // internally (identically in both), so permanence checks still agree.
+  const normalized = verified.slice(0, 200).map((b) => ({
+    id: b.id,
+    page: b.page,
+    x: Number(b.x), y: Number(b.y), width: Number(b.width), height: Number(b.height),
+    category: 'manual',
+    label: 'Manual Redaction',
+    confidence: 1,
+    uncertain: false,
+    mode: 'full',
+    textMatch: '',
+    replacement: '[REDACTED]',
+    source: b.source,
+    provenanceVersion: b.provenanceVersion,
+    placedBy: b.placedBy,
+    proof: b.proof,
+  }));
   const redacted = await generateRedactedCopy({
     buffer: originalBuf,
     filePath: origName,
     boxes: normalized,
     title: doc.title
   });
+  // Permanent-redaction verification gate: never store an unverified copy.
+  await verifyRedactedOutput({ boxes: normalized, redactedBuffer: redacted.buffer, redactedExt: redacted.ext });
   const baseName = path.basename(origName, path.extname(origName)) || 'document';
   const redactedKey = generatePrivateObjectKey(
     doc.budget_item_id || doc.income_record_id || doc.expenditure_record_id || doc.revision_id ? 'attachments' : 'library',
@@ -551,13 +770,19 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId) {
          redaction_boxes = $5,
          redaction_status = 'completed',
          redacted_at = CURRENT_TIMESTAMP,
-         redacted_by = $6
+         redacted_by = $6,
+         preview_payload = NULL,
+         preview_updated_at = NULL,
+         process_status = 'completed',
+         process_error = NULL,
+         process_claimed_at = NULL
      WHERE id = $7`,
     [redactedKey, redacted.mimeType, redacted.buffer.length, originalKey, JSON.stringify(normalized), actorUserId || null, doc.id]
   );
 
+  const freshRow = await db.get('SELECT * FROM documents WHERE id = $1', [doc.id]).catch(() => null);
   return {
-    ...doc,
+    ...(freshRow || doc),
     file_path: redactedKey,
     mime_type: redacted.mimeType,
     file_size: redacted.buffer.length,
@@ -572,29 +797,79 @@ async function regenerateRedactedFromOriginal(doc, boxes, actorUserId) {
 
 /**
  * Enforces that EVERY preview and download across ALL 5 roles serves ONLY the permanently
- * redacted copy, automatically processing legacy pre-v4 records and never falling back to original.
+ * redacted copy. STRICT MANUAL-ONLY: a missing/stale copy is rebuilt from VERIFIED
+ * MANUAL boxes only (category='manual'). Legacy AUTOMATIC boxes stored by the old
+ * OCR pipeline are NEVER honored, displayed, or re-burned — when present they are
+ * dropped (and the row is rewritten with manual-only boxes via regenerate).
  */
-async function resolveRedactedOnlyTarget(doc, actorUserId = null) {
+async function resolveRedactedOnlyTarget(doc, actorUserId = null, actorRole = null) {
   const status = String(doc.redaction_status || 'none').toLowerCase();
-  if (status === 'failed' || status === 'processing') {
-    const err = new Error('Document is processing or failed automatic redaction. Unredacted original cannot be accessed.');
+  const pStatus = String(doc.process_status || '').toLowerCase();
+  if (status === 'failed') {
+    const err = new Error('Document preparation failed. It will be retried automatically; the original cannot be accessed.');
+    err.statusCode = 423;
+    throw err;
+  }
+  if (['pending', 'processing', 'redacting', 'verifying'].includes(pStatus)) {
+    // Staff views resume processing inline (bounded); once verified, this same
+    // request serves the redacted copy. Residents never trigger processing.
+    const isStaff = !actorRole || STAFF_PROCESS_ROLES.includes(actorRole);
+    const attempts = Number(doc.process_attempts || 0);
+    if (isStaff && attempts < 3) {
+      const r = await processDocumentById(doc.id, { actorUserId }).catch(() => null);
+      if (r && r.ok) {
+        let fresh = await db.get('SELECT * FROM documents WHERE id = $1', [doc.id]).catch(() => null);
+        if (fresh && fresh.redacted_file_path) {
+          // Same legacy cleanup as the main path: never serve a copy rebuilt
+          // from unverified boxes without dropping/reporting them first.
+          const { boxes: freshManual, droppedLegacy: freshDropped } = storedManualBoxes(fresh.id, fresh.redaction_boxes);
+          if (freshDropped > 0) {
+            fresh = await regenerateRedactedFromOriginal(fresh, freshManual, actorUserId);
+          }
+          return {
+            doc: fresh,
+            objectPath: fresh.redacted_file_path,
+            mimeType: fresh.redacted_mime_type || inferMimeType(fresh.redacted_file_path),
+            variant: 'redacted',
+            redactionVersion: fresh.redacted_at ? new Date(fresh.redacted_at).getTime() : 0,
+            legacyBoxesDropped: freshDropped
+          };
+        }
+      }
+    }
+    const err = new Error('Document is being prepared. It will be available shortly once ready. The original cannot be accessed.');
+    err.statusCode = 423;
+    throw err;
+  }
+  if (status === 'processing') {
+    const err = new Error('Document is being prepared. It will be available shortly once ready. The original cannot be accessed.');
     err.statusCode = 423;
     throw err;
   }
 
   let current = doc;
-  if (!current.redacted_file_path || !['completed', 'approved'].includes(status)) {
+  const redactedTime = current.redacted_at ? new Date(current.redacted_at).getTime() : 0;
+  const REDACTION_ENGINE_CUTOFF_MS = Date.parse('2026-12-11T08:00:00Z');
+  // Legacy provenance cleanup: stored boxes without a valid server proof must
+  // never be displayed or re-burned. Force one rebuild from the pristine
+  // original with verified-manual boxes only.
+  const { boxes: storedManual, droppedLegacy } = storedManualBoxes(current.id, current.redaction_boxes);
+  const needsLegacyCleanup = droppedLegacy > 0;
+  const needsReprocess =
+    !current.redacted_file_path ||
+    !['completed', 'approved'].includes(status) ||
+    needsLegacyCleanup ||
+    (redactedTime > 0 && redactedTime < REDACTION_ENGINE_CUTOFF_MS);
+
+  if (needsReprocess) {
     try {
-      const sourcePath = current.original_file_path || current.file_path;
-      const buf = await downloadPrivateObjectBuffer(sourcePath, current.storage_bucket || DEFAULT_BUCKET);
-      const scan = await detectSensitiveData(buf, current.original_filename || sourcePath);
-      current = await regenerateRedactedFromOriginal(current, scan.boxes, actorUserId);
-    } catch (err) {
-      await db.run("UPDATE documents SET redaction_status = 'failed' WHERE id = $1", [current.id]).catch(() => {});
+      current = await regenerateRedactedFromOriginal(current, storedManual, actorUserId);
+    } catch (err) {      await db.run("UPDATE documents SET redaction_status = 'failed' WHERE id = $1", [current.id]).catch(() => {});
+      if (err.code === 'PRISTINE_ORIGINAL_UNAVAILABLE') throw err;
       const blockErr = new Error(
         err.statusCode === 404
           ? 'Redacted document file is unavailable in storage.'
-          : 'Document failed automatic redaction processing. Unredacted original cannot be served.'
+          : 'Document could not be prepared for safe viewing. Unredacted original cannot be served.'
       );
       blockErr.statusCode = err.statusCode === 404 ? 404 : 423;
       throw blockErr;
@@ -611,9 +886,126 @@ async function resolveRedactedOnlyTarget(doc, actorUserId = null) {
     doc: current,
     objectPath: current.redacted_file_path,
     mimeType: current.redacted_mime_type || inferMimeType(current.redacted_file_path),
-    variant: 'redacted'
+    variant: 'redacted',
+    // Monotonic version token: changes whenever a new verified copy is stored.
+    // Clients use it to bust preview/download caches (never serve stale files).
+    redactionVersion: current.redacted_at ? new Date(current.redacted_at).getTime() : 0,
+    legacyBoxesDropped: droppedLegacy
   };
 }
+
+// GET /api/documents/:id/status - lightweight processing status for polling (no file access)
+router.get('/:id/status', authenticateToken, async (req, res) => {
+  try {
+    const doc = await db.get(
+      'SELECT id, title, redaction_status, process_status, process_error, process_attempts, process_updated_at, redacted_file_path, is_public, budget_item_id, income_record_id, expenditure_record_id, revision_id, uploaded_by, is_archived FROM documents WHERE id = $1',
+      [req.params.id]
+    );
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) {
+      return res.status(403).json({ message: 'Access denied.' });
+    }
+    let status = String(doc.process_status || '').toLowerCase();
+    const legacyReady = !status && ['completed', 'approved'].includes(String(doc.redaction_status || '').toLowerCase()) && Boolean(doc.redacted_file_path);
+    if (legacyReady) status = 'completed';
+    // Lazy claim (H-3): ONLY staff may trigger processing. Residents get a pure
+    // read-only status — a Resident poll must never invoke OCR/redaction/claims.
+    // Attempt cap (H-2): exhausted jobs are never re-claimed by polling.
+    const isStaff = STAFF_PROCESS_ROLES.includes(req.user.role);
+    const attempts = Number(doc.process_attempts || 0);
+    const exhausted = attempts >= 3;
+    if (isStaff && !exhausted && (['pending'].includes(status) || (['processing', 'redacting', 'verifying'].includes(status) && doc.process_updated_at && (Date.now() - new Date(doc.process_updated_at).getTime() > 10 * 60 * 1000)))) {
+      const r = await processDocumentById(doc.id, { actorUserId: req.user.id }).catch(() => null);
+      if (r && r.ok) status = 'completed';
+      else if (r && r.reason === 'failed') status = 'failed';
+      else if (r && r.reason === 'attempts_exhausted') status = 'failed';
+    } else if (exhausted && status !== 'completed') {
+      status = 'failed';
+    }
+    const fresh = status === doc.process_status ? doc : await db.get('SELECT process_status, process_error, redaction_status FROM documents WHERE id = $1', [doc.id]).catch(() => doc);
+    const finalStatus = String((fresh && fresh.process_status) || status || '').toLowerCase() || (legacyReady ? 'completed' : 'pending');
+    res.json({
+      id: doc.id,
+      title: doc.title,
+      process_status: finalStatus,
+      redaction_status: (fresh && fresh.redaction_status) || doc.redaction_status,
+      process_error: (fresh && fresh.process_error) || doc.process_error || null,
+      ready: finalStatus === 'completed',
+      has_redacted_copy: Boolean(doc.redacted_file_path) || finalStatus === 'completed'
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error loading document status.' });
+  }
+});
+
+// POST /api/documents/:id/process - claim + process this document now (worker trigger)
+router.post('/:id/process', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  try {
+    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) return res.status(403).json({ message: 'Access denied.' });
+    const result = await processDocumentById(doc.id, { actorUserId: req.user.id, force: req.body?.force === true });
+    const fresh = await db.get('SELECT process_status, process_error, redaction_status, redacted_file_path FROM documents WHERE id = $1', [doc.id]);
+    res.json({
+      id: doc.id,
+      result,
+      process_status: fresh?.process_status || 'pending',
+      redaction_status: fresh?.redaction_status,
+      process_error: fresh?.process_error || null,
+      ready: fresh?.process_status === 'completed'
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error processing document.' });
+  }
+});
+
+// POST /api/documents/:id/retry-processing - reset failed job to pending for safe retry
+router.post('/:id/retry-processing', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  try {
+    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
+    if (!doc) return res.status(404).json({ message: 'Document not found.' });
+    if (!authorizeDocAccess(doc, req.user)) return res.status(403).json({ message: 'Access denied.' });
+    await retryDocument(doc.id);
+    await logAudit(req.user.id, 'DOCUMENT_REDACTION_RETRY', 'documents', doc.id, `Queued retry for "${doc.title}"`, req.ip);
+    res.json({ message: 'Retry queued. Processing will resume automatically.', process_status: 'pending',  });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error queuing retry.' });
+  }
+});
+
+// POST /api/documents/process-next - worker entrypoint: process claimable queued jobs.
+// Auth: staff JWT, OR Vercel Cron via `Authorization: Bearer <CRON_SECRET>` header
+// (verified timing-safely server-side; the secret is never exposed to clients).
+const cryptoMod = require('crypto');
+function requireCronOrStaff(req, res, next) {
+  const cronSecret = String(process.env.CRON_SECRET || '');
+  const authHeader = String(req.headers.authorization || '');
+  if (cronSecret && authHeader.startsWith('Bearer ')) {
+    const presented = Buffer.from(authHeader.slice(7));
+    const expected = Buffer.from(cronSecret);
+    if (presented.length === expected.length && cryptoMod.timingSafeEqual(presented, expected)) {
+      return next();
+    }
+  }
+  return authenticateToken(req, res, () => roleCheck(STAFF_ROLES)(req, res, next));
+}
+async function drainProcessingQueue(req, res) {
+  try {
+    const rawLimit = (req.method === 'GET' ? req.query?.limit : req.body?.limit);
+    const limit = Math.max(1, Math.min(10, parseInt(rawLimit, 10) || 5));
+    const results = await processPendingJobs(limit);
+    res.json({ processed: results.length, results });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error processing queued documents.' });
+  }
+}
+router.post('/process-next', requireCronOrStaff, drainProcessingQueue);
+// Vercel Cron invokes GET with the CRON_SECRET bearer — same gate, same drain.
+router.get('/process-next', requireCronOrStaff, drainProcessingQueue);
 
 // GET /api/documents/:id/preview-data - redacted-only structured preview & redaction metadata
 router.get('/:id/preview-data', authenticateToken, async (req, res) => {
@@ -626,21 +1018,28 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
     }
 
     const isResident = req.user.role === ROLES.RESIDENT;
-    const target = await resolveRedactedOnlyTarget(doc, req.user.id);
-    const buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
-    const boxes = parseRedactionBoxes(target.doc.redaction_boxes);
+    const target = await resolveRedactedOnlyTarget(doc, req.user.id, req.user.role);
+    // STRICT MANUAL-ONLY: editor/preview metadata exposes ONLY boxes with a
+    // valid server proof for this document. Legacy automatic boxes (incl.
+    // manual-stamped fakes) are never shown as manual.
+    const { boxes: manualOnlyBoxes } = storedManualBoxes(target.doc.id, target.doc.redaction_boxes);
+    const boxes = manualOnlyBoxes;
+    const droppedLegacy = target.legacyBoxesDropped || 0;
 
-    const preview = await buildDocumentPreviewPayload(
-      buf,
-      target.objectPath,
-      target.mimeType,
-      null
-    );
+    // Reuse prebuilt cached preview payload when available (no re-download/re-parse).
+    let preview = null;
+    let buf = null;
+    if (target.doc.preview_payload) {
+      try { preview = JSON.parse(target.doc.preview_payload); } catch { preview = null; }
+    }
+    if (!preview) {
+      buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
+      preview = await buildDocumentPreviewPayload(buf, target.objectPath, target.mimeType, null);
+    }
 
     const canEditRedaction = !isResident && [ROLES.CREATOR, ROLES.CAPTAIN, ROLES.SECRETARY, ROLES.TREASURER].includes(req.user.role);
 
     await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Opened redacted preview: ${doc.title}`, req.ip);
-
     res.json({
       id: target.doc.id,
       title: target.doc.title,
@@ -651,11 +1050,15 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
       file_size: target.doc.redacted_file_size || buf.length,
       is_public: Boolean(target.doc.is_public),
       redaction_status: target.doc.redaction_status || 'completed',
-      redaction_boxes: isResident ? [] : boxes,
+      redaction_boxes: isResident ? [] : publicManualBoxes(boxes),
       has_redacted_copy: true,
       can_view_original: false,
       can_edit_redaction: canEditRedaction,
+      redaction_version: target.redactionVersion || 0,
+      legacy_auto_boxes_dropped: droppedLegacy,
       variant: 'redacted',
+      process_status: target.doc.process_status || 'completed',
+      ready: true,
       preview
     });
   } catch (err) {
@@ -664,7 +1067,7 @@ router.get('/:id/preview-data', authenticateToken, async (req, res) => {
   }
 });
 
-// PUT /api/documents/:id/redactions - save edited boxes and immediately regenerate permanently redacted copy
+// PUT /api/documents/:id/redactions - save user-placed boxes, burn permanently, verify
 router.put('/:id/redactions', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
@@ -672,74 +1075,74 @@ router.put('/:id/redactions', authenticateToken, roleCheck(STAFF_ROLES), async (
     if (!authorizeDocAccess(doc, req.user)) {
       return res.status(403).json({ message: 'Access denied.' });
     }
-    const rawBoxes = Array.isArray(req.body?.boxes) ? req.body.boxes : [];
-    const updated = await regenerateRedactedFromOriginal(doc, rawBoxes, req.user.id);
+    // Strict coordinate validation (reject, never clamp): fractions in [0,1],
+    // positive sizes, integral page >= 1, max 200 boxes.
+    const validated = validateManualBoxes(req.body?.boxes, doc.id, req.user.id);
+    if (validated.error) {
+      return res.status(400).json({ message: `Invalid redaction boxes: ${validated.error}` });
+    }
+    // Page bound: boxes must reference existing pages (PDFs); images are page 1.
+    const checked = await validateBoxPages(doc, validated.boxes);
+    if (checked.error) {
+      return res.status(400).json({ message: `Invalid redaction boxes: ${checked.error}` });
+    }
+    const updated = await regenerateRedactedFromOriginal(doc, checked.boxes, req.user.id, checked.originalBuffer || null);
     const normalized = parseRedactionBoxes(updated.redaction_boxes);
-    await logAudit(req.user.id, 'DOCUMENT_REDACTION_EDIT', 'documents', doc.id, `Updated ${normalized.length} redaction box(es) and regenerated redacted copy for "${doc.title}"`, req.ip);
+    const redactionVersion = updated.redacted_at ? new Date(updated.redacted_at).getTime() : 0;
+    await logAudit(req.user.id, 'DOCUMENT_REDACTION_EDIT', 'documents', doc.id, `Saved ${normalized.length} manual redaction box(es) and burned verified copy for "${doc.title}"`, req.ip);
 
     res.json({
-      message: 'Redaction corrections applied permanently to the default document copy.',
+      message: 'Redactions saved and burned permanently into the document.',
       redaction_status: updated.redaction_status,
-      redaction_boxes: normalized,
+      redaction_boxes: publicManualBoxes(normalized),
+      redaction_version: redactionVersion,
       has_redacted_copy: true
     });
   } catch (err) {
     console.error(err);
-    res.status(err.statusCode || 500).json({ message: err.message || 'Error updating redactions.' });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error saving redactions.' });
   }
 });
 
-// POST /api/documents/:id/redactions/rescan - re-run automatic OCR/PII detection & regenerate redacted copy
+// POST /api/documents/:id/redactions/rescan - RETIRED (manual redaction only).
+// Automatic OCR guessing was removed; this endpoint no longer detects anything.
 router.post('/:id/redactions/rescan', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
-  try {
-    const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
-    if (!doc) return res.status(404).json({ message: 'Document not found.' });
-    if (!authorizeDocAccess(doc, req.user)) {
-      return res.status(403).json({ message: 'Access denied.' });
-    }
-    const sourcePath = doc.original_file_path || doc.file_path;
-    const buf = await downloadPrivateObjectBuffer(sourcePath, doc.storage_bucket || DEFAULT_BUCKET);
-    const scanResult = await detectSensitiveData(buf, doc.original_filename || sourcePath);
-    const updated = await regenerateRedactedFromOriginal(doc, scanResult.boxes, req.user.id);
-    await logAudit(req.user.id, 'DOCUMENT_REDACTION_SCAN', 'documents', doc.id, `Re-scanned "${doc.title}": ${scanResult.boxes.length} sensitive item(s) redacted`, req.ip);
-
-    res.json({
-      message: `Scan complete and permanently applied: ${scanResult.boxes.length} sensitive item(s) detected.`,
-      redaction_status: updated.redaction_status,
-      redaction_boxes: scanResult.boxes,
-      uncertain_count: scanResult.uncertainCount
-    });
-  } catch (err) {
-    console.error(err);
-    res.status(err.statusCode || 500).json({ message: err.message || 'Error scanning document.' });
-  }
+  res.status(410).json({ message: 'Automatic scanning has been removed. Place redaction boxes manually in the editor and save.' });
 });
 
-// POST /api/documents/:id/redactions/approve - regenerate permanently redacted copy with submitted boxes
+// POST /api/documents/:id/redactions/approve - RETIRED (superseded by PUT /redactions).
 router.post('/:id/redactions/approve', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
+  res.status(410).json({ message: 'This endpoint is retired. Save redactions with PUT /api/documents/:id/redactions.' });
+});
+
+// GET /api/documents/:id/editor-source - staff-only editing rendition.
+// Serves the better-quality source (original bytes, falling back to the current
+// redacted copy) so staff can place boxes precisely. STRICTLY gated:
+// STAFF_ROLES + authorizeDocAccess + audit + private/no-store. Residents: 403.
+// NEVER reachable through preview/download routes, which always serve the
+// verified redacted copy only.
+router.get('/:id/editor-source', authenticateToken, roleCheck(STAFF_ROLES), async (req, res) => {
   try {
     const doc = await db.get('SELECT * FROM documents WHERE id = $1', [req.params.id]);
     if (!doc) return res.status(404).json({ message: 'Document not found.' });
     if (!authorizeDocAccess(doc, req.user)) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCESS_ATTEMPT', 'documents', doc.id, `Blocked unauthorized editor access to "${doc.title}"`, req.ip);
       return res.status(403).json({ message: 'Access denied.' });
     }
-
-    const rawBoxes = Array.isArray(req.body?.boxes) ? req.body.boxes : parseRedactionBoxes(doc.redaction_boxes);
-    const updated = await regenerateRedactedFromOriginal(doc, rawBoxes, req.user.id);
-    const normalized = parseRedactionBoxes(updated.redaction_boxes);
-
-    await logAudit(req.user.id, 'DOCUMENT_REDACTION_APPROVED', 'documents', doc.id, `Regenerated permanent redacted copy for "${doc.title}" (${normalized.length} box(es))`, req.ip);
-
-    res.json({
-      message: 'Permanent redacted document copy updated.',
-      redaction_status: updated.redaction_status,
-      redaction_boxes: normalized,
-      redacted_file_path: updated.redacted_file_path,
-      has_redacted_copy: true
-    });
+    const sourcePath = doc.original_file_path || doc.redacted_file_path || doc.file_path;
+    if (!sourcePath) return res.status(404).json({ message: 'Document source is unavailable.' });
+    const buf = await downloadPrivateObjectBuffer(sourcePath, doc.storage_bucket || DEFAULT_BUCKET);
+    await logAudit(req.user.id, 'DOCUMENT_EDITOR_OPEN', 'documents', doc.id, `Opened redaction editor for "${doc.title}"`, req.ip);
+    const mimeType = (doc.original_file_path ? inferMimeType(doc.original_filename || sourcePath, doc.mime_type) : null)
+      || doc.redacted_mime_type || inferMimeType(sourcePath);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(buf);
   } catch (err) {
     console.error(err);
-    res.status(err.statusCode || 500).json({ message: err.message || 'Error generating redacted copy.' });
+    res.status(err.statusCode || 500).json({ message: err.message || 'Error loading editor source.' });
   }
 });
 
@@ -753,7 +1156,7 @@ router.get('/:id/preview', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Internal supporting documents cannot be viewed by unauthorized users.' });
     }
 
-    const target = await resolveRedactedOnlyTarget(doc, req.user.id);
+    const target = await resolveRedactedOnlyTarget(doc, req.user.id, req.user.role);
     const buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
     await logAudit(req.user.id, 'DOCUMENT_PREVIEW', 'documents', doc.id, `Previewed redacted document: ${doc.title}`, req.ip);
 
@@ -781,7 +1184,7 @@ router.get('/:id/download', authenticateToken, async (req, res) => {
       return res.status(403).json({ message: 'Access denied. Document is not public.' });
     }
 
-    const target = await resolveRedactedOnlyTarget(doc, req.user.id);
+    const target = await resolveRedactedOnlyTarget(doc, req.user.id, req.user.role);
     const buf = await downloadPrivateObjectBuffer(target.objectPath, target.doc.storage_bucket || DEFAULT_BUCKET);
     await logAudit(req.user.id, 'DOCUMENT_DOWNLOAD', 'documents', doc.id, `Downloaded redacted document: ${doc.title}`, req.ip);
 
@@ -842,7 +1245,19 @@ router.delete('/:id', authenticateToken, roleCheck(STAFF_ROLES), async (req, res
       return res.json({ message: 'Supporting document removed from active list (preserved in document history).' });
     }
 
-    await deletePrivateObject(doc.file_path, doc.storage_bucket || DEFAULT_BUCKET);
+    // Library document: delete BOTH stored objects (servant copy + private
+    // original) so nothing sensitive remains in storage. Shared keys are never
+    // deleted: each save generates a unique key, and we only remove keys that
+    // belong to THIS row and differ from each other.
+    const bucket = doc.storage_bucket || DEFAULT_BUCKET;
+    const objectsToDelete = Array.from(new Set(
+      [doc.file_path, doc.redacted_file_path, doc.original_file_path].filter(Boolean)
+    ));
+    for (const key of objectsToDelete) {
+      try { await deletePrivateObject(key, bucket); } catch (e) {
+        console.warn(`Storage cleanup warning for doc ${doc.id} (${key}): ${e.message}`);
+      }
+    }
     await db.run('DELETE FROM documents WHERE id = $1', [req.params.id]);
 
     await logAudit(req.user.id, 'DOCUMENT_DELETE', 'documents', req.params.id, `Deleted document: ${doc.title}`, req.ip);
@@ -876,7 +1291,7 @@ router.get('/export-zip', authenticateToken, roleCheck(STAFF_ROLES), async (req,
       let buf;
       let targetPath = doc.file_path;
       try {
-        const target = await resolveRedactedOnlyTarget(doc, req.user.id);
+        const target = await resolveRedactedOnlyTarget(doc, req.user.id, req.user.role);
         targetPath = target.objectPath;
         buf = await downloadPrivateObjectBuffer(target.objectPath, doc.storage_bucket || DEFAULT_BUCKET);
       } catch {

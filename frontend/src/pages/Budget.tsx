@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
+import { sortByAipPriority } from '../utils/aipPriority';
 import {
   parseOfficialAIPFile,
   ParsedAIPItem
@@ -191,10 +192,13 @@ export const Budget: React.FC = () => {
     if (!forceRefresh) {
       const cached = getCachedEntry<BudgetItemWithSDGs[]>(cacheKey);
       if (cached) {
-        setBudgetItems(cached.data);
+        // Keep the AIP priority arrangement even for cached lists that may
+        // predate it; fresh API responses already arrive in this order.
+        const prioritized = sortByAipPriority(cached.data);
+        setBudgetItems(prioritized);
         setLoading(false);
         if (cached.isFresh) {
-          return cached.data;
+          return prioritized;
         }
       }
     }
@@ -207,9 +211,10 @@ export const Budget: React.FC = () => {
       const res = await api.get(
         `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&sdg_id=${encodeURIComponent(sdgFilter)}&search=${encodeURIComponent(searchQuery)}`
       );
-      setBudgetItems(res.data);
-      setCachedEntry(cacheKey, res.data, 'budget', yrKey);
-      return res.data;
+      const prioritized: BudgetItemWithSDGs[] = sortByAipPriority(res.data || []);
+      setBudgetItems(prioritized);
+      setCachedEntry(cacheKey, prioritized, 'budget', yrKey);
+      return prioritized;
     } catch (err: any) {
       setError(err.response?.data?.message || 'Failed to fetch budget items.');
       return [];
@@ -479,7 +484,9 @@ export const Budget: React.FC = () => {
           if (!matchesSdg || !matchesDept || !matchesStatus || !matchesYear) {
             return prev.filter(p => p.id !== editedId);
           }
-          return prev.map(p => (p.id === editedId ? updatedItem : p));
+          // Re-apply the AIP priority arrangement after the in-place edit so
+          // a status/documents change moves the row instead of sticking.
+          return sortByAipPriority(prev.map(p => (p.id === editedId ? updatedItem : p)));
         });
       } else {
         await fetchBudgetItems({ silent: true, forceRefresh: true });

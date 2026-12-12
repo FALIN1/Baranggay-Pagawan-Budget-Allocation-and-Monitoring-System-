@@ -100,6 +100,9 @@ export interface ExpenditureRecord {
   created_at: string;
 }
 
+// Internal processing state (not rendered as a user-facing status feature).
+export type ProcessStatus = 'pending' | 'processing' | 'redacting' | 'verifying' | 'completed' | 'failed';
+
 export interface Document {
   id: number;
   title: string;
@@ -115,6 +118,10 @@ export interface Document {
   uploaded_by?: number;
   uploaded_by_name?: string;
   created_at: string;
+  redaction_status?: string;
+  process_status?: ProcessStatus | string;
+  process_error?: string | null;
+  redacted_file_path?: string | null;
 }
 
 export interface BudgetReport {

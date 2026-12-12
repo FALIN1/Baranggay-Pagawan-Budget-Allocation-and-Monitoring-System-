@@ -20,6 +20,9 @@ export interface TransactionAttachment {
   archived_by_name?: string | null;
   uploaded_by_name?: string;
   created_at: string;
+  process_status?: string;
+  process_error?: string | null;
+  redaction_status?: string;
 }
 
 export interface AipApprovalHistoryEntry {

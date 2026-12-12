@@ -3,6 +3,12 @@
   "version": 2,
   "buildCommand": "npm --prefix frontend install --no-fund && npm --prefix frontend run build && npm --prefix backend install --no-fund",
   "outputDirectory": "frontend/dist",
+  "crons": [
+    {
+      "path": "/api/documents/process-next",
+      "schedule": "*/5 * * * *"
+    }
+  ],
   "functions": {
     "api/index.js": {
       "maxDuration": 30,

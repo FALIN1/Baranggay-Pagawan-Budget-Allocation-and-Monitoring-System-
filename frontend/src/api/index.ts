@@ -10,12 +10,15 @@ const api = axios.create({
   },
 });
 
-// Interceptor to add JWT authorization headers on every request
+// Interceptor to add JWT authorization headers and generous timeout for multipart OCR uploads
 api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+    }
+    if (config.data instanceof FormData) {
+      config.timeout = Math.max(Number(config.timeout) || 0, 180000);
     }
     return config;
   },

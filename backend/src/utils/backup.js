@@ -91,7 +91,14 @@ async function createSystemBackup() {
   let ext = 'json';
 
   const key = getBackupEncryptionKey();
-  if (key) {
+  if (!key) {
+    // Fail closed in production: snapshots contain PII (names, boxes, payloads);
+    // a plaintext backup in private storage is itself a credential-grade asset.
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('BACKUP_ENCRYPTION_KEY is required in production; refusing to create a plaintext backup.');
+    }
+    console.warn('WARNING: creating UNENCRYPTED backup (BACKUP_ENCRYPTION_KEY not configured).');
+  } else {
     payloadBuf = encryptBufferAes256Gcm(payloadBuf, key);
     encrypted = true;
     ext = 'json.enc';

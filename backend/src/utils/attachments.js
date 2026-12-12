@@ -4,14 +4,33 @@ const crypto = require('crypto');
 const { db, logAudit } = require('../db/database');
 const { scanAndValidateUploadedFile } = require('./fileScanner');
 const { uploadPrivateObject, DEFAULT_BUCKET } = require('./storage');
-const { detectSensitiveData, generateRedactedCopy } = require('./redaction');
+const { generateRedactedCopy, verifyRedactedOutput } = require('./redaction');
+const { buildDocumentPreviewPayload } = require('./documentPreview');
 
+/**
+ * Builds the initial verified servant copy (zero manual boxes) for a freshly
+ * stored original and uploads it privately. Throws on failure (fail closed).
+ */
+async function buildInitialServantCopy(buffer, origName, title, folder, bucket) {
+  const baseName = path.basename(origName, path.extname(origName)) || 'document';
+  const redacted = await generateRedactedCopy({ buffer, filePath: origName, boxes: [], title });
+  await verifyRedactedOutput({ boxes: [], redactedBuffer: redacted.buffer, redactedExt: redacted.ext });
+  const redactedKey = generatePrivateObjectKey(folder, `${baseName}${redacted.ext}`);
+  await uploadPrivateObject({
+    buffer: redacted.buffer, objectPath: redactedKey,
+    contentType: redacted.mimeType, bucket
+  });
+  return { buffer: redacted.buffer, ext: redacted.ext, mimeType: redacted.mimeType, key: redactedKey };
+}
+const { SAFE_DOCUMENT_COLUMNS, sanitizeDocumentsForClient } = require('./documentSerializer');
+
+const ARCHIVE_EXTS = new Set(['.zip', '.rar', '.7z']);
 const SUPPORTING_ALLOWED_EXTS = new Set([
   '.pdf', '.doc', '.docx', '.txt', '.rtf', '.odt',
   '.xls', '.xlsx', '.csv', '.ods',
   '.ppt', '.pptx', '.odp',
   '.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg',
-  '.zip', '.rar', '.7z', '.json', '.xml'
+  '.json', '.xml'
 ]);
 const SUPPORTING_ALLOWED_MIMES = new Set([
   'application/pdf',
@@ -53,8 +72,11 @@ const supportingUpload = multer({
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname || '').toLowerCase();
     const mime = String(file.mimetype || '').toLowerCase();
+    if (ARCHIVE_EXTS.has(ext)) {
+      return cb(new Error('Archive uploads (ZIP/RAR/7Z) are not accepted because archive contents cannot be safely inspected and redacted. Upload the documents individually.'));
+    }
     if (!SUPPORTING_ALLOWED_EXTS.has(ext)) {
-      return cb(new Error('Invalid supporting document type. Allowed formats: PDF, Office/OpenDocument, TXT, RTF, CSV, images (JPG/PNG/GIF/WEBP/SVG), ZIP/RAR/7Z, JSON, and XML.'));
+      return cb(new Error('Invalid supporting document type. Allowed formats: PDF, Office/OpenDocument, TXT, RTF, CSV, images (JPG/PNG/GIF/WEBP/SVG), JSON, and XML.'));
     }
     if (mime && mime !== 'application/octet-stream' && !SUPPORTING_ALLOWED_MIMES.has(mime)) {
       return cb(new Error('Invalid file MIME type for the selected document extension.'));
@@ -134,6 +156,62 @@ async function scanFilesOrReject(files, { allowedExts = SUPPORTING_ALLOWED_EXTS,
   return { ok: true };
 }
 
+/** Maps process_status to the user-facing stage label. */
+function processingStageLabel(status) {
+  switch (String(status || '').toLowerCase()) {
+    case 'pending': return 'Uploaded';
+    case 'processing': return 'Processing';
+    case 'redacting': return 'Redacting';
+    case 'verifying': return 'Verifying';
+    case 'completed': return 'Ready';
+    case 'failed': return 'Failed';
+    default: return 'Processing';
+  }
+}
+
+/**
+ * Stores the original privately and registers it as a completed manual-redaction
+ * row with ZERO boxes. The redacted copy is generated immediately at insert time
+ * (see routes/documents.js upload handlers) — this helper only stores the
+ * original and returns the initial metadata. Nothing is guessed or burned here.
+ */
+async function storeOriginalAndRegisterProcessing({
+  buffer,
+  originalFilename,
+  mimeType,
+  bucket = DEFAULT_BUCKET
+}) {
+  const cleanOrig = path.basename(originalFilename || 'document');
+  const ext = path.extname(cleanOrig).toLowerCase();
+  if (ARCHIVE_EXTS.has(ext)) {
+    const err = new Error('Archive uploads cannot be safely inspected and redacted.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const originalKey = generatePrivateObjectKey('private-originals', cleanOrig);
+  await uploadPrivateObject({ buffer, objectPath: originalKey, contentType: mimeType, bucket });
+  return {
+    // 'completed' = the servable (redacted) copy exists and is verified. Fresh
+    // uploads insert with zero boxes, so completion is immediate and truthful.
+    redactionStatus: 'completed',
+    processStatus: 'completed',
+    redactionBoxes: [],
+    originalFilePath: originalKey,
+    filePath: originalKey,
+    redactedFilePath: null,
+    mimeType,
+    fileSize: buffer.length
+  };
+}
+
+/**
+ * Stores the original privately and creates a verified servant copy with ZERO
+ * boxes (manual redaction: nothing is guessed or burned at upload time).
+ * Used for Resident Valid IDs, where no editor workflow exists — the creator
+ * can still edit boxes later via the documents editor if the file is also
+ * registered as a document. Fails closed (status 'failed') when generation or
+ * verification fails so no unverified copy is ever served.
+ */
 async function processAndStoreRedactedDocument({
   buffer,
   originalFilename,
@@ -143,6 +221,12 @@ async function processAndStoreRedactedDocument({
   bucket = DEFAULT_BUCKET
 }) {
   const cleanOrig = path.basename(originalFilename || 'document');
+  const ext = path.extname(cleanOrig).toLowerCase();
+  if (ARCHIVE_EXTS.has(ext)) {
+    const err = new Error('Archive uploads cannot be safely inspected and redacted.');
+    err.statusCode = 400;
+    throw err;
+  }
   const originalKey = generatePrivateObjectKey('private-originals', cleanOrig);
 
   await uploadPrivateObject({
@@ -153,13 +237,19 @@ async function processAndStoreRedactedDocument({
   });
 
   try {
-    const scanResult = await detectSensitiveData(buffer, cleanOrig);
+    // MANUAL REDACTION: zero boxes at upload. The servant copy mirrors the
+    // original format with metadata stripped; users burn boxes via the editor.
     const baseName = path.basename(cleanOrig, path.extname(cleanOrig)) || 'document';
     const redacted = await generateRedactedCopy({
       buffer,
       filePath: cleanOrig,
-      boxes: scanResult.boxes,
+      boxes: [],
       title
+    });
+    await verifyRedactedOutput({
+      boxes: [],
+      redactedBuffer: redacted.buffer,
+      redactedExt: redacted.ext
     });
     const redactedKey = generatePrivateObjectKey(folderPrefix, `${baseName}${redacted.ext}`);
 
@@ -172,7 +262,7 @@ async function processAndStoreRedactedDocument({
 
     return {
       redactionStatus: 'completed',
-      redactionBoxes: scanResult.boxes || [],
+      redactionBoxes: [],
       originalFilePath: originalKey,
       filePath: redactedKey,
       redactedFilePath: redactedKey,
@@ -180,7 +270,9 @@ async function processAndStoreRedactedDocument({
       fileSize: redacted.buffer.length
     };
   } catch (err) {
-    console.error('Immediate redaction failed for upload:', err.message);
+    console.error('Initial servant-copy generation failed for upload:', err.message);
+    // Fail closed: status 'failed' blocks preview/download (423). file_path must stay
+    // non-null (schema), but redactedFilePath stays null so no unverified copy is served.
     return {
       redactionStatus: 'failed',
       redactionBoxes: [],
@@ -214,14 +306,17 @@ async function saveTransactionAttachments(files, {
       ? `${attachmentCategory || cleanOrig}`
       : cleanOrig;
 
-    const stored = await processAndStoreRedactedDocument({
-      buffer: file.buffer,
-      originalFilename: cleanOrig,
-      mimeType: mime,
-      folderPrefix: 'attachments',
-      title,
-      bucket: DEFAULT_BUCKET
-    });
+    // SPEED: storing the original and generating the zero-box servant copy are
+    // independent — run concurrently (image re-encode dominates serial time).
+    const [stored, servant] = await Promise.all([
+      storeOriginalAndRegisterProcessing({
+        buffer: file.buffer,
+        originalFilename: cleanOrig,
+        mimeType: mime,
+        bucket: DEFAULT_BUCKET
+      }),
+      buildInitialServantCopy(file.buffer, cleanOrig, title, 'attachments', DEFAULT_BUCKET)
+    ]);
 
     const info = await executor.run(
       `INSERT INTO documents (
@@ -231,16 +326,17 @@ async function saveTransactionAttachments(files, {
         attachment_category, original_filename, mime_type,
         redaction_status, redaction_boxes, original_file_path,
         redacted_file_path, redacted_mime_type, redacted_file_size, redacted_at, redacted_by,
+        process_status, process_updated_at,
         is_archived, uploaded_by
       )
-      VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, CURRENT_TIMESTAMP, $21, FALSE, $22)
+      VALUES ($1, $2, $3, $4, $5, FALSE, 'internal', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, CURRENT_TIMESTAMP, $21, $22, CURRENT_TIMESTAMP, FALSE, $23)
       RETURNING *`,
       [
         title,
         type,
-        stored.filePath,
+        servant.key,
         DEFAULT_BUCKET,
-        stored.fileSize,
+        servant.buffer.length,
         department,
         budgetItemId,
         requirementLabel,
@@ -249,14 +345,15 @@ async function saveTransactionAttachments(files, {
         revisionId,
         attachmentCategory || 'Supporting Document',
         cleanOrig,
-        stored.mimeType,
-        stored.redactionStatus,
-        JSON.stringify(stored.redactionBoxes || []),
+        servant.mimeType,
+        'completed',
+        JSON.stringify([]),
         stored.originalFilePath,
-        stored.redactedFilePath,
-        stored.redactedFilePath ? stored.mimeType : null,
-        stored.redactedFilePath ? stored.fileSize : null,
+        servant.key,
+        servant.mimeType,
+        servant.buffer.length,
         userId,
+        'completed',
         userId
       ]
     );
@@ -274,14 +371,14 @@ async function loadAttachmentsMap(fkColumn, ids, includeArchived = false) {
   if (uniqueIds.length === 0) return new Map();
 
   const archivedClause = includeArchived ? '' : 'AND COALESCE(d.is_archived, FALSE) = FALSE';
-  const rows = await db.all(
-    `SELECT d.*, u.full_name AS uploaded_by_name
+  const rows = sanitizeDocumentsForClient(await db.all(
+    `SELECT ${SAFE_DOCUMENT_COLUMNS}, u.full_name AS uploaded_by_name
      FROM documents d
      LEFT JOIN users u ON d.uploaded_by = u.id
      WHERE d.${fkColumn} = ANY($1::int[]) ${archivedClause}
      ORDER BY d.is_archived ASC, d.created_at DESC, d.id DESC`,
     [uniqueIds]
-  );
+  ));
 
   const map = new Map();
   for (const row of rows) {
@@ -300,6 +397,9 @@ module.exports = {
   generatePrivateObjectKey,
   scanFilesOrReject,
   processAndStoreRedactedDocument,
+  buildInitialServantCopy,
+  storeOriginalAndRegisterProcessing,
+  processingStageLabel,
   saveTransactionAttachments,
   loadAttachmentsMap
 };

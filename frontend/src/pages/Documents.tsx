@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { Document } from '../types';
 import { formatDate, formatBytes } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
+import { pollDocumentStatus } from '../utils/documentProcessing';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateModule } from '../utils/aipCache';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -43,6 +44,8 @@ export const Documents: React.FC = () => {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [previewDoc, setPreviewDoc] = useState<{ id: number; title: string } | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -96,6 +99,30 @@ export const Documents: React.FC = () => {
     }
   };
 
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
+  const patchDocStatus = (id: number, patch: Partial<Document>) => {
+    setDocuments(prev => prev.map(d => (d.id === id ? { ...d, ...patch } : d)));
+  };
+
+  const watchProcessing = async (docId: number) => {
+    // Legacy documents may still be preparing (423 path). Poll briefly, then refresh.
+    try {
+      const final = await pollDocumentStatus(docId, {
+        intervalMs: 3000,
+        maxWaitMs: 60000,
+        onUpdate: (s) => patchDocStatus(docId, { process_status: s.process_status, redaction_status: s.redaction_status, process_error: s.process_error }),
+      });
+      patchDocStatus(docId, { process_status: final.process_status, redaction_status: final.redaction_status, process_error: final.process_error });
+      if (final.process_status === 'completed') {
+        invalidateModule('documents');
+        fetchDocuments(true);
+      }
+    } catch {
+      // Polling aborted/failed: keep last known status; user can retry via buttons.
+    }
+  };
+
   const onUploadSubmit = async (data: any) => {
     if (!selectedFile) {
       setUploadError('Please select a file to upload.');
@@ -104,6 +131,7 @@ export const Documents: React.FC = () => {
 
     setIsSubmitting(true);
     setUploadError(null);
+    setUploadProgress(0);
 
     const formData = new FormData();
     formData.append('title', data.title);
@@ -113,17 +141,44 @@ export const Documents: React.FC = () => {
     formData.append('file', selectedFile);
 
     try {
-      await api.post('/documents', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+      const res = await api.post('/documents', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e: any) => {
+          if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100));
+        },
       });
+      const newId: number | undefined = res.data?.id || res.data?.document_id;
       setIsUploadOpen(false);
       setSelectedFile(null);
+      setUploadProgress(null);
       invalidateModule('documents');
-      fetchDocuments(true);
+      if (newId) {
+        // Show the new document immediately. Manual redaction: the verified copy
+        // is ready at upload (zero boxes), so no processing wait is needed.
+        setDocuments(prev => {
+          if (prev.some(d => d.id === newId)) return prev;
+          const optimistic: Document = {
+            id: newId,
+            title: data.title,
+            type: data.type,
+            file_path: selectedFile.name,
+            file_size: selectedFile.size,
+            is_public: data.is_public,
+            department: data.department,
+            created_at: new Date().toISOString(),
+            process_status: 'completed',
+            redaction_status: 'completed',
+          };
+          return [optimistic, ...prev];
+        });
+      } else {
+        fetchDocuments(true);
+      }
     } catch (err: any) {
       setUploadError(err.response?.data?.message || 'Failed to upload document.');
     } finally {
       setIsSubmitting(false);
+      setUploadProgress(null);
     }
   };
 
@@ -151,14 +206,41 @@ export const Documents: React.FC = () => {
   };
 
   const handleDeleteConfirm = async () => {
-    if (!deleteConfirmId) return;
+    if (!deleteConfirmId || deleteBusy) return;
+    const targetId = deleteConfirmId;
+    // Optimistic removal: instant UI update, preview close, cache purge.
+    // On backend failure the item is restored exactly where it was.
+    let removedIndex = -1;
+    let removedDoc: Document | undefined;
+    setDocuments(prev => {
+      removedIndex = prev.findIndex(d => d.id === targetId);
+      removedDoc = removedIndex >= 0 ? prev[removedIndex] : undefined;
+      return prev.filter(d => d.id !== targetId);
+    });
+    if (previewDoc?.id === targetId) setPreviewDoc(null);
+    setDeleteBusy(true);
+    setNotice(null);
+    setDeleteConfirmId(null);
     try {
-      await api.delete(`/documents/${deleteConfirmId}`);
-      setDeleteConfirmId(null);
-      fetchDocuments();
+      await api.delete(`/documents/${targetId}`);
+      // Success: purge cached lists so the deleted doc can never resurrect
+      // from stale cache, then background-refetch (forced, bypasses cache).
+      invalidateModule('documents');
+      setNotice({ type: 'success', text: 'Document deleted.' });
+      void fetchDocuments(true);
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to delete document.');
-      setDeleteConfirmId(null);
+      // Failure: restore the item (preserved in interface) and report.
+      if (removedDoc) {
+        setDocuments(prev => {
+          if (prev.some(d => d.id === targetId)) return prev;
+          const next = [...prev];
+          next.splice(Math.max(0, removedIndex), 0, removedDoc as Document);
+          return next;
+        });
+      }
+      setNotice({ type: 'error', text: err.response?.data?.message || 'Failed to delete document. The document was kept.' });
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
@@ -230,6 +312,15 @@ export const Documents: React.FC = () => {
           )}
         </div>
       </div>
+
+      {notice && (
+        <div className={`px-4 py-2.5 rounded-lg border text-xs font-semibold flex items-center justify-between gap-3 ${
+          notice.type === 'success' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-red-50 text-red-700 border-red-200'
+        }`} role="status">
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-bold hover:opacity-70" aria-label="Dismiss">×</button>
+        </div>
+      )}
 
       {/* Filters bar */}
       <div className="bg-white p-3 sm:p-4 rounded-xl border border-gray-200 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
@@ -487,7 +578,7 @@ export const Documents: React.FC = () => {
               {isSubmitting ? (
                 <>
                   <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                  <span>Uploading...</span>
+                  <span>{uploadProgress !== null ? `Uploading... ${uploadProgress}%` : 'Uploading...'}</span>
                 </>
               ) : (
                 <span>Upload Document</span>
@@ -519,7 +610,7 @@ export const Documents: React.FC = () => {
         onClose={() => setPreviewDoc(null)}
         onUpdated={() => {
           invalidateModule('documents');
-          fetchDocuments();
+          fetchDocuments(true);
         }}
       />
     </div>

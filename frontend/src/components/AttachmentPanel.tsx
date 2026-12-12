@@ -3,6 +3,7 @@ import api from '../api';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatBytes, formatDate } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
+
 import DocumentPreviewModal from './DocumentPreviewModal';
 import { FileText, Image, Eye, Download, Upload, Trash2, RefreshCw, History, Lock } from 'lucide-react';
 
@@ -33,17 +34,21 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
   const [previewDocId, setPreviewDocId] = useState<number | null>(null);
   const [previewTitle, setPreviewTitle] = useState<string>('');
 
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+
   const handleUploadNew = async () => {
     if (selectedFiles.length === 0) return;
     setUploading(true);
     setError(null);
+    setUploadProgress(0);
     try {
       const formData = new FormData();
       formData.append(targetType, String(targetId));
       formData.append('attachment_category', selectedCategory);
       selectedFiles.forEach(f => formData.append('files', f));
       await api.post('/documents/attachments', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (e: any) => { if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100)); },
       });
       setSelectedFiles([]);
       onChanged();
@@ -51,8 +56,11 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
       setError(err.response?.data?.message || 'Failed to upload supporting file(s).');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
+
+
 
   const handleReplace = async (docId: number, file: File) => {
     setUploading(true);
@@ -148,6 +156,7 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
                     {doc.attachment_category || 'Supporting Document'} • {formatBytes(doc.file_size)} • {formatDate(doc.created_at)}
                     {doc.uploaded_by_name ? ` • ${doc.uploaded_by_name}` : ''}
                   </p>
+
                 </div>
               </div>
               <div className="flex items-center gap-1.5 flex-shrink-0">
@@ -274,7 +283,7 @@ export const AttachmentPanel: React.FC<AttachmentPanelProps> = ({
             onClick={handleUploadNew}
             className="px-3.5 py-1.5 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 disabled:opacity-50"
           >
-            {uploading ? 'Uploading...' : 'Upload'}
+            {uploading ? (uploadProgress !== null ? `Uploading... ${uploadProgress}%` : 'Uploading...') : 'Upload'}
           </button>
         </div>
       )}

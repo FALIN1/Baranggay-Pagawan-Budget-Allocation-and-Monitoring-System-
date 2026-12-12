@@ -1,7 +1,6 @@
 const path = require('path');
 const zlib = require('zlib');
 const mammoth = require('mammoth');
-const XLSX = require('xlsx');
 const JSZip = require('jszip');
 
 function escapeHtml(str) {
@@ -79,6 +78,218 @@ async function extractOdfText(buffer, ext) {
   return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+function parseCsvRows(csvText, maxRows = 1000) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  const text = String(csvText || '').replace(/^\uFEFF/, '');
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+      if (rows.length >= maxRows) break;
+    } else {
+      field += ch;
+    }
+  }
+  if (rows.length < maxRows && (field.length > 0 || row.length > 0)) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function colLettersToIndex(cellRef) {
+  const letters = String(cellRef || '').match(/^([A-Z]+)/i)?.[1]?.toUpperCase() || '';
+  if (!letters) return -1;
+  let idx = 0;
+  for (let i = 0; i < letters.length; i++) {
+    idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+function getZipFileInsensitive(zip, targetPath) {
+  if (zip.files[targetPath]) return zip.files[targetPath];
+  const lower = targetPath.toLowerCase();
+  const key = Object.keys(zip.files).find((k) => k.toLowerCase() === lower);
+  return key ? zip.files[key] : null;
+}
+
+async function parseXlsxSheets(buffer, maxSheets = 12, maxRows = 500) {
+  const zip = await JSZip.loadAsync(buffer);
+
+  // 1. Shared strings table
+  const sharedStrings = [];
+  const ssFile = getZipFileInsensitive(zip, 'xl/sharedStrings.xml');
+  if (ssFile) {
+    const ssXml = await ssFile.async('string');
+    for (const si of ssXml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/gi)) {
+      const parts = [...si[1].matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)].map((m) => decodeXmlEntities(m[1]));
+      sharedStrings.push(parts.join(''));
+    }
+  }
+
+  // 2. Map relationship IDs -> worksheet paths
+  const relMap = new Map();
+  const relsFile = getZipFileInsensitive(zip, 'xl/_rels/workbook.xml.rels');
+  if (relsFile) {
+    const relsXml = await relsFile.async('string');
+    for (const rel of relsXml.matchAll(/<Relationship\b([^>]+)\/?>/gi)) {
+      const attrs = rel[1];
+      const id = attrs.match(/\bId="([^"]+)"/i)?.[1];
+      const target = attrs.match(/\bTarget="([^"]+)"/i)?.[1];
+      if (id && target) {
+        const normalized = target.replace(/^\/+/, '');
+        relMap.set(id, normalized.startsWith('xl/') ? normalized : `xl/${normalized}`);
+      }
+    }
+  }
+
+  // 3. Sheet list from workbook.xml (or fallback to xl/worksheets/sheet*.xml)
+  const sheetTargets = [];
+  const wbFile = getZipFileInsensitive(zip, 'xl/workbook.xml');
+  if (wbFile) {
+    const wbXml = await wbFile.async('string');
+    for (const sh of wbXml.matchAll(/<sheet\b([^>]+)\/?>/gi)) {
+      const attrs = sh[1];
+      const name = decodeXmlEntities(attrs.match(/\bname="([^"]+)"/i)?.[1] || `Sheet ${sheetTargets.length + 1}`);
+      const rid = attrs.match(/\br:id="([^"]+)"/i)?.[1];
+      const target = rid ? relMap.get(rid) : null;
+      if (target) sheetTargets.push({ name, path: target });
+    }
+  }
+  if (sheetTargets.length === 0) {
+    const fallbackPaths = Object.keys(zip.files)
+      .filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
+      .sort();
+    fallbackPaths.forEach((p, idx) => sheetTargets.push({ name: `Sheet ${idx + 1}`, path: p }));
+  }
+
+  const sheets = [];
+  for (const { name, path: sheetPath } of sheetTargets.slice(0, maxSheets)) {
+    const sheetFile = getZipFileInsensitive(zip, sheetPath);
+    if (!sheetFile) continue;
+    const xml = await sheetFile.async('string');
+    const rows = [];
+
+    for (const rowMatch of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/gi)) {
+      if (rows.length >= maxRows) break;
+      const rowCells = [];
+      let nextCol = 0;
+
+      for (const cellMatch of rowMatch[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/gi)) {
+        const attrs = cellMatch[1] || '';
+        const body = cellMatch[2] || '';
+        const ref = attrs.match(/\br="([^"]+)"/i)?.[1];
+        const colIdx = ref ? colLettersToIndex(ref) : nextCol;
+        const targetCol = colIdx >= 0 ? Math.min(colIdx, 200) : nextCol;
+        nextCol = targetCol + 1;
+
+        const type = attrs.match(/\bt="([^"]+)"/i)?.[1] || 'n';
+        let value = '';
+        if (type === 'inlineStr') {
+          value = [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/gi)].map((m) => decodeXmlEntities(m[1])).join('');
+        } else {
+          const vMatch = body.match(/<v\b[^>]*>([\s\S]*?)<\/v>/i);
+          const rawV = vMatch ? decodeXmlEntities(vMatch[1]) : '';
+          if (type === 's') {
+            const idx = Number(rawV);
+            value = Number.isInteger(idx) && idx >= 0 && idx < sharedStrings.length ? sharedStrings[idx] : '';
+          } else if (type === 'b') {
+            value = rawV === '1' ? 'TRUE' : 'FALSE';
+          } else {
+            value = rawV;
+          }
+        }
+        while (rowCells.length <= targetCol) rowCells.push('');
+        rowCells[targetCol] = value;
+      }
+
+      if (rowCells.some((c) => c !== '')) rows.push(rowCells);
+    }
+
+    sheets.push({ name, rows });
+  }
+  return sheets;
+}
+
+async function parseOdsSheets(buffer, maxSheets = 12, maxRows = 500) {
+  const zip = await JSZip.loadAsync(buffer);
+  const contentFile = zip.files['content.xml'];
+  if (!contentFile) return [];
+  const xml = await contentFile.async('string');
+  const sheets = [];
+
+  for (const tbl of xml.matchAll(/<table:table\b([^>]*)>([\s\S]*?)<\/table:table>/gi)) {
+    if (sheets.length >= maxSheets) break;
+    const name = decodeXmlEntities(tbl[1].match(/\btable:name="([^"]+)"/i)?.[1] || `Sheet ${sheets.length + 1}`);
+    const rows = [];
+    for (const rMatch of tbl[2].matchAll(/<table:table-row\b[^>]*>([\s\S]*?)<\/table:table-row>/gi)) {
+      if (rows.length >= maxRows) break;
+      const rowCells = [];
+      for (const cMatch of rMatch[1].matchAll(/<table:table-cell\b([^>]*?)(?:\/>|>([\s\S]*?)<\/table:table-cell>)/gi)) {
+        const cBody = cMatch[2] || '';
+        const textParts = [...cBody.matchAll(/<text:p\b[^>]*>([\s\S]*?)<\/text:p>/gi)]
+          .map((m) => decodeXmlEntities(m[1].replace(/<[^>]+>/g, '')).trim())
+          .filter(Boolean);
+        const officeVal = cMatch[1].match(/\boffice:value="([^"]+)"/i)?.[1] || '';
+        const val = textParts.join(' ') || decodeXmlEntities(officeVal);
+        const repeat = Math.min(Number(cMatch[1].match(/\btable:number-columns-repeated="(\d+)"/i)?.[1] || '1'), 20);
+        for (let k = 0; k < repeat && rowCells.length < 200; k++) {
+          rowCells.push(val);
+        }
+      }
+      if (rowCells.some((c) => c !== '')) rows.push(rowCells);
+    }
+    sheets.push({ name, rows });
+  }
+  return sheets;
+}
+
+function extractLegacyXlsLines(buffer) {
+  const raw = buffer.slice(0, 2 * 1024 * 1024).toString('latin1')
+    .replace(/[^\x20-\x7E\r\n\t]/g, ' ')
+    .replace(/ {3,}/g, ' ')
+    .trim();
+  return raw.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 3).slice(0, 500);
+}
+
+async function extractSpreadsheetSheets(buffer, ext) {
+  if (ext === '.xlsx') return parseXlsxSheets(buffer);
+  if (ext === '.ods') return parseOdsSheets(buffer);
+  if (ext === '.xls') {
+    const lines = extractLegacyXlsLines(buffer);
+    return [{ name: 'Sheet1 (Legacy .xls)', rows: lines.map((l) => [l]) }];
+  }
+  return [];
+}
+
 /**
  * Extracts readable plain text from any supported document buffer for PII/signature scanning.
  */
@@ -98,11 +309,8 @@ async function extractPlainTextForScan(buffer, filePath) {
       return res.value || '';
     }
     if (ext === '.xlsx' || ext === '.xls' || ext === '.ods') {
-      const wb = XLSX.read(buffer, { type: 'buffer' });
-      return wb.SheetNames.map((name) => {
-        const ws = wb.Sheets[name];
-        return `--- ${name} ---\n${XLSX.utils.sheet_to_csv(ws)}`;
-      }).join('\n\n');
+      const sheets = await extractSpreadsheetSheets(buffer, ext);
+      return sheets.map((sh) => `--- ${sh.name} ---\n${sh.rows.map((r) => r.join(',')).join('\n')}`).join('\n\n');
     }
     if (ext === '.pptx') {
       const slides = await extractPptxSlides(buffer);
@@ -112,18 +320,27 @@ async function extractPlainTextForScan(buffer, filePath) {
       return await extractOdfText(buffer, ext);
     }
     if (ext === '.pdf') {
-      // Extract both uncompressed text literals and FlateDecode-compressed PDF content streams (parentheses + hex Tj)
-      const latin = buffer.slice(0, 4 * 1024 * 1024).toString('latin1');
-      const chunks = [latin];
+      // Extract text ONLY from actual PDF text content streams (skip binary JPEG/image XObject streams)
+      const latin = buffer.slice(0, 8 * 1024 * 1024).toString('latin1');
+      const chunks = [];
       for (const m of latin.matchAll(/stream\r?\n([\s\S]*?)\r?\n?endstream/g)) {
+        const rawStr = m[1];
+        const rawBuf = Buffer.from(rawStr, 'latin1');
+        // Skip JPEG / binary image streams
+        if (rawBuf.length > 4 && rawBuf[0] === 0xff && rawBuf[1] === 0xd8) continue;
         try {
-          const inflated = zlib.inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1');
-          chunks.push(inflated);
+          const inflated = zlib.inflateSync(rawBuf).toString('latin1');
+          if (/\bBT\b|\bT[jJ]\b/.test(inflated)) {
+            chunks.push(inflated);
+          }
         } catch {
-          // Stream may use a different filter or raw data — already covered by chunks[0]
+          if (/\bBT\b|\bT[jJ]\b/.test(rawStr) && !/[\x00-\x08\x0E-\x1F]/.test(rawStr.slice(0, 200))) {
+            chunks.push(rawStr);
+          }
         }
       }
       const combined = chunks.join('\n');
+      if (!combined) return '';
       const extracted = [];
       for (const m of combined.matchAll(/\(([^()\\]{2,200})\)/g)) {
         const clean = m[1].replace(/[^\x20-\x7E]/g, ' ').trim();
@@ -168,26 +385,20 @@ async function buildDocumentPreviewPayload(buffer, filePath, mimeType, applyReda
     return { kind: 'text', text: maybeRedact(lines.join('\n') || 'Legacy .doc binary preview unavailable; please download to view in Word.') };
   }
   if (ext === '.xls' || ext === '.xlsx' || ext === '.ods') {
-    const wb = XLSX.read(buffer, { type: 'buffer' });
-    const sheets = wb.SheetNames.slice(0, 12).map((name) => {
-      const ws = wb.Sheets[name];
-      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }).slice(0, 500);
-      return {
-        name,
-        rows: rows.map((row) => (Array.isArray(row) ? row.map((cell) => maybeRedact(String(cell ?? ''))) : []))
-      };
-    });
+    const rawSheets = await extractSpreadsheetSheets(buffer, ext);
+    const sheets = rawSheets.map((sh) => ({
+      name: sh.name,
+      rows: sh.rows.map((row) => row.map((cell) => maybeRedact(String(cell ?? ''))))
+    }));
     return { kind: 'spreadsheet', sheets };
   }
   if (ext === '.csv') {
-    const wb = XLSX.read(buffer, { type: 'buffer' });
-    const first = wb.SheetNames[0];
-    const rows = first ? XLSX.utils.sheet_to_json(wb.Sheets[first], { header: 1, defval: '' }).slice(0, 1000) : [];
+    const rows = parseCsvRows(buffer.slice(0, 4 * 1024 * 1024).toString('utf8'), 1000);
     return {
       kind: 'spreadsheet',
       sheets: [{
         name: 'CSV Data',
-        rows: rows.map((row) => (Array.isArray(row) ? row.map((cell) => maybeRedact(String(cell ?? ''))) : []))
+        rows: rows.map((row) => row.map((cell) => maybeRedact(String(cell ?? ''))))
       }]
     };
   }

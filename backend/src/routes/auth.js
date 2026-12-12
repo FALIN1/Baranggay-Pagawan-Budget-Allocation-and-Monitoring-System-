@@ -9,7 +9,8 @@ const { db, logAudit } = require('../db/database');
 const authenticateToken = require('../middleware/auth');
 const { maskEmail, sendEmailOTP } = require('../utils/otpDelivery');
 const { scanAndValidateUploadedFile } = require('../utils/fileScanner');
-const { uploadPrivateObject, DEFAULT_BUCKET } = require('../utils/storage');
+const { DEFAULT_BUCKET } = require('../utils/storage');
+const { processAndStoreRedactedDocument } = require('../utils/attachments');
 const {
   ROLES,
   getRoleLabel,
@@ -302,15 +303,20 @@ router.post('/register', upload.single('valid_id'), async (req, res) => {
     }
 
     const ext = path.extname(req.file.originalname || '.jpg').toLowerCase();
-    const objectKey = `resident-ids/resident-id-${Date.now()}-${crypto.randomBytes(12).toString('hex')}${ext}`;
     const mime = scan.ext === '.pdf' ? 'application/pdf' : scan.ext === '.png' ? 'image/png' : 'image/jpeg';
-
-    await uploadPrivateObject({
-      buffer: req.file.buffer,
-      objectPath: objectKey,
-      contentType: mime,
+    const stored = await processAndStoreRedactedDocument({
+      buffer: scan.buffer || req.file.buffer,
+      originalFilename: req.file.originalname || `resident-id${ext}`,
+      mimeType: mime,
+      title: `Resident Valid ID (${cleanUsername})`,
+      folderPrefix: 'resident-ids',
       bucket: DEFAULT_BUCKET
     });
+
+    if (stored.redactionStatus !== 'completed' || !stored.filePath) {
+      return res.status(422).json({ message: 'Valid ID document failed automatic redaction processing and cannot be stored.' });
+    }
+    const objectKey = stored.filePath;
 
     const hashedPassword = await bcrypt.hash(String(password), 12);
     const result = await db.run(

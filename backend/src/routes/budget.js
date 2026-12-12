@@ -12,6 +12,7 @@ const {
   getProjectDocSummaryMap,
   syncBudgetItemDocumentStatus
 } = require('../utils/projectDocuments');
+const { sortByAipPriority } = require('../utils/aipPriority');
 const {
   validateSdgIds,
   replaceProjectSdgs,
@@ -165,18 +166,15 @@ router.get('/', authenticateToken, async (req, res) => {
       }
     }
 
+    // Fetch in a deterministic creation order. The AIP priority arrangement
+    // (approved+complete, then not-yet-approved+complete, then incomplete;
+    // oldest first within each group) is applied in memory below, once the
+    // existing document-completeness summaries are known. This ordering-only
+    // change touches no records, statuses, amounts, or dates.
     query += `
       ORDER BY
-        CASE
-          WHEN b.status = 'planned' THEN 0
-          WHEN b.status = 'ongoing' THEN 1
-          WHEN b.status = 'completed' THEN 2
-          WHEN b.status = 'pending_documents' THEN 3
-          ELSE 4
-        END ASC,
-        b.aip_year DESC,
-        b.updated_at DESC,
-        b.id DESC
+        b.created_at ASC,
+        b.id ASC
     `;
 
     const [items, revCounts, creatorIds] = await Promise.all([
@@ -232,7 +230,22 @@ router.get('/', authenticateToken, async (req, res) => {
       })
     );
 
-    res.json(enriched.map(item => redactCreatorMetadata(item, creatorIds, req.user.role)));
+    // AIP priority arrangement: approved + complete documents first, then
+    // not-yet-approved + complete, then incomplete — oldest first within
+    // each group. Applied after enrichment (so `documents_complete` and
+    // `approval_status` are final) and before creator-metadata redaction;
+    // sorting reads only those two fields plus created_at/id, so redaction
+    // cannot affect the result. This is the single list ordering consumed
+    // by both the AIP list and Budget Management, so eligible projects
+    // shown there follow the same arrangement with their existing
+    // eligibility filters (resident / approved_only / year / ...) unchanged.
+    // Because the order is recomputed from live approval/document state on
+    // every request, it stays consistent after submission, document
+    // upload, and approval updates. Redaction only nulls metadata fields
+    // and never alters these sort keys or the records themselves.
+    const prioritized = sortByAipPriority(enriched);
+
+    res.json(prioritized.map(item => redactCreatorMetadata(item, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving budget items.' });

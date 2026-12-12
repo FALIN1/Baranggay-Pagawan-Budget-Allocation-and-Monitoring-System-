@@ -2,27 +2,9 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import api from '../api';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
-import {
-  X,
-  ZoomIn,
-  ZoomOut,
-  RotateCw,
-  Maximize2,
-  Minimize2,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Eye,
-  ShieldCheck,
-  ShieldAlert,
-  Plus,
-  Trash2,
-  RefreshCw,
-  Save,
-  AlertTriangle,
-  FileText,
-  ScanSearch
-} from 'lucide-react';
+import { pollDocumentStatus } from '../utils/documentProcessing';
+import { X, ZoomIn, ZoomOut, RotateCw, Maximize2, Minimize2, ChevronLeft, ChevronRight, Download, RefreshCw, AlertTriangle, FileText, PenTool } from 'lucide-react';
+import RedactionEditor, { ManualBox } from './RedactionEditor';
 
 // Configure PDF.js worker cleanly for Vite/Vercel production builds
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -70,8 +52,11 @@ interface PreviewDataResponse {
   has_redacted_copy: boolean;
   can_view_original: boolean;
   can_edit_redaction: boolean;
+  redaction_version?: number;
   variant: 'original' | 'redacted';
   preview: PreviewPayload;
+  process_status?: string;
+  ready?: boolean;
 }
 
 interface DocumentPreviewModalProps {
@@ -111,21 +96,17 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   // Spreadsheet active sheet
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
-
-  // Redaction editing state
-  const [boxes, setBoxes] = useState<RedactionBox[]>([]);
-  const [editingRedactions, setEditingRedactions] = useState(false);
-  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
-  const [savingRedactions, setSavingRedactions] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [editMode, setEditMode] = useState(false);
 
-  const dragStateRef = useRef<{
-    type: 'move' | 'resize';
-    boxId: string;
-    startX: number;
-    startY: number;
-    origBox: RedactionBox;
-  } | null>(null);
+  // Keyed by `${docId}:${redaction_version}`: a bare docId key would keep
+  // rendering a stale PDF proxy (e.g. a legacy copy with burned automatic
+  // rectangles) even after the server rebuilt the document cleanly. The
+  // loading task is kept alongside the proxy (pdfjs v6 destroys via task).
+  const pdfCacheRef = useRef<Map<string, { proxy: pdfjsLib.PDFDocumentProxy; task?: pdfjsLib.PDFDocumentLoadingTask }>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const [processingStatus, setProcessingStatus] = useState<string | null>(null);
+  const [processError, setProcessError] = useState<string | null>(null);
 
   const loadDocumentPreview = useCallback(async (targetId: number) => {
     setLoading(true);
@@ -135,6 +116,9 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     setPageNum(1);
     setNumPages(1);
     setActiveSheetIdx(0);
+    setProcessingStatus(null);
+    setProcessError(null);
+    setEditMode(false);
 
     setImageUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -145,16 +129,32 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       const res = await api.get<PreviewDataResponse>(`/documents/${targetId}/preview-data`);
       const payload = res.data;
       setData(payload);
-      setBoxes(Array.isArray(payload.redaction_boxes) ? payload.redaction_boxes : []);
 
       if (payload.preview.kind === 'pdf') {
-        const binRes = await api.get(`/documents/${targetId}/preview`, {
-          responseType: 'arraybuffer'
-        });
-        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(binRes.data) });
-        const loadedPdf = await loadingTask.promise;
-        setPdfDoc(loadedPdf);
-        setNumPages(loadedPdf.numPages || 1);
+        const cacheKey = `${targetId}:${payload.redaction_version || 0}`;
+        // Evict any other cached version of this document so a rebuilt copy
+        // (legacy cleanup / new manual save) can never render stale bytes.
+        for (const key of [...pdfCacheRef.current.keys()]) {
+          if (key.startsWith(`${targetId}:`) && key !== cacheKey) {
+            const stale = pdfCacheRef.current.get(key);
+            pdfCacheRef.current.delete(key);
+            stale?.task?.destroy?.()?.catch(() => {});
+          }
+        }
+        const cachedEntry = pdfCacheRef.current.get(cacheKey);
+        if (cachedEntry) {
+          setPdfDoc(cachedEntry.proxy);
+          setNumPages(cachedEntry.proxy.numPages || 1);
+        } else {
+          const binRes = await api.get(`/documents/${targetId}/preview`, {
+            responseType: 'arraybuffer'
+          });
+          const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(binRes.data) });
+          const loadedPdf = await loadingTask.promise;
+          pdfCacheRef.current.set(cacheKey, { proxy: loadedPdf, task: loadingTask });
+          setPdfDoc(loadedPdf);
+          setNumPages(loadedPdf.numPages || 1);
+        }
       } else if (payload.preview.kind === 'image') {
         const imgRes = await api.get(`/documents/${targetId}/preview`, {
           responseType: 'blob'
@@ -163,8 +163,35 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         setImageUrl(blobUrl);
       }
     } catch (err: any) {
-      const msg = err?.response?.data?.message || err?.message || 'Unable to load document preview.';
-      setError(msg);
+      const statusCode = err?.response?.status;
+      if (statusCode === 423) {
+        // Still processing (or failed): poll status until Ready/Failed, then auto-load.
+        setError(null);
+        setProcessingStatus('processing');
+        abortRef.current?.abort();
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+        try {
+          const final = await pollDocumentStatus(targetId, {
+            signal: ctrl.signal,
+            intervalMs: 3000,
+            onUpdate: (s) => setProcessingStatus(s.process_status),
+          });
+          if (ctrl.signal.aborted) return;
+          setProcessingStatus(null);
+          if (final.process_status === 'failed') {
+            setProcessError(final.process_error || 'This document could not be prepared for preview.');
+            setError(final.process_error || 'This document could not be prepared for preview.');
+          } else if (final.process_status === 'completed') {
+            await loadDocumentPreview(targetId);
+          }
+        } catch {
+          if (!ctrl.signal.aborted) setError('Still processing. Please reopen the preview shortly.');
+        }
+      } else {
+        const msg = err?.response?.data?.message || err?.message || 'Unable to load document preview.';
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -174,12 +201,15 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     if (!docId) return;
     loadDocumentPreview(docId);
     return () => {
+      abortRef.current?.abort();
       setImageUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
       });
     };
   }, [docId, loadDocumentPreview]);
+
+
 
   // Render active PDF page onto canvas
   useEffect(() => {
@@ -220,45 +250,6 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     return () => { cancelled = true; };
   }, [pdfDoc, pageNum, zoom, fitMode, rotation]);
 
-  // Pointer drag/resize handlers for interactive redaction boxes
-  useEffect(() => {
-    const onPointerMove = (e: PointerEvent) => {
-      const drag = dragStateRef.current;
-      if (!drag || !canvasDims.width || !canvasDims.height) return;
-      const dx = (e.clientX - drag.startX) / canvasDims.width;
-      const dy = (e.clientY - drag.startY) / canvasDims.height;
-
-      setBoxes((prev) =>
-        prev.map((b) => {
-          if (b.id !== drag.boxId) return b;
-          if (drag.type === 'move') {
-            return {
-              ...b,
-              x: Math.max(0, Math.min(1 - b.width, Number((drag.origBox.x + dx).toFixed(4)))),
-              y: Math.max(0, Math.min(1 - b.height, Number((drag.origBox.y + dy).toFixed(4))))
-            };
-          }
-          return {
-            ...b,
-            width: Math.max(0.03, Math.min(1 - b.x, Number((drag.origBox.width + dx).toFixed(4)))),
-            height: Math.max(0.02, Math.min(1 - b.y, Number((drag.origBox.height + dy).toFixed(4))))
-          };
-        })
-      );
-    };
-
-    const onPointerUp = () => {
-      dragStateRef.current = null;
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    return () => {
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-    };
-  }, [canvasDims]);
-
   if (!docId) return null;
 
   const toggleFullscreen = async () => {
@@ -272,76 +263,26 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     }
   };
 
-  const handleAddBox = () => {
-    const newBox: RedactionBox = {
-      id: `manual-${Date.now()}`,
-      page: pageNum,
-      x: 0.15,
-      y: 0.15,
-      width: 0.24,
-      height: 0.04,
-      category: 'custom',
-      label: 'Manual Redaction',
-      confidence: 1,
-      uncertain: false,
-      mode: 'full',
-      textMatch: '',
-      replacement: '[REDACTED]'
-    };
-    setBoxes((prev) => [...prev, newBox]);
-    setSelectedBoxId(newBox.id);
-    setEditingRedactions(true);
-  };
-
-  const handleSaveBoxes = async () => {
-    if (!data) return;
-    setSavingRedactions(true);
-    setActionMsg(null);
-    try {
-      const res = await api.put(`/documents/${data.id}/redactions`, { boxes });
-      setBoxes(res.data.redaction_boxes || []);
-      await loadDocumentPreview(data.id);
-      setActionMsg({ type: 'success', text: res.data.message || 'Redaction corrections permanently applied.' });
-      onUpdated?.();
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.response?.data?.message || 'Failed to save redactions.' });
-    } finally {
-      setSavingRedactions(false);
+  const handleRedactionsSaved = async () => {
+    // A new verified copy was stored: evict every cached version of this
+    // document so preview/download always serve the LATEST version, then reload.
+    if (data) {
+      for (const key of [...pdfCacheRef.current.keys()]) {
+        if (key.startsWith(`${data.id}:`)) {
+          const stale = pdfCacheRef.current.get(key);
+          pdfCacheRef.current.delete(key);
+          stale?.task?.destroy?.()?.catch(() => {});
+        }
+      }
     }
-  };
-
-  const handleRescan = async () => {
-    if (!data) return;
-    setSavingRedactions(true);
-    setActionMsg(null);
-    try {
-      const res = await api.post(`/documents/${data.id}/redactions/rescan`);
-      setBoxes(res.data.redaction_boxes || []);
-      await loadDocumentPreview(data.id);
-      setActionMsg({ type: 'success', text: res.data.message || 'Sensitive data scan complete.' });
-      onUpdated?.();
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.response?.data?.message || 'Failed to re-scan document.' });
-    } finally {
-      setSavingRedactions(false);
-    }
-  };
-
-  const handleApproveRedaction = async () => {
-    if (!data) return;
-    setSavingRedactions(true);
-    setActionMsg(null);
-    try {
-      const res = await api.post(`/documents/${data.id}/redactions/approve`, { boxes });
-      setEditingRedactions(false);
-      await loadDocumentPreview(data.id);
-      setActionMsg({ type: 'success', text: res.data.message || 'Permanent redacted copy updated.' });
-      onUpdated?.();
-    } catch (err: any) {
-      setActionMsg({ type: 'error', text: err?.response?.data?.message || 'Failed to apply redactions.' });
-    } finally {
-      setSavingRedactions(false);
-    }
+    setImageUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setEditMode(false);
+    setActionMsg({ type: 'success', text: 'Redactions saved and burned permanently into the document.' });
+    if (data) await loadDocumentPreview(data.id);
+    onUpdated?.();
   };
 
   const handleDownload = async () => {
@@ -359,11 +300,6 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       setDownloading(false);
     }
   };
-
-  const pageBoxes = boxes.filter((b) => (b.page || 1) === pageNum);
-  const uncertainCount = boxes.filter((b) => b.uncertain).length;
-  const showOverlayBoxes =
-    (data?.preview.kind === 'pdf' || data?.preview.kind === 'image') && editingRedactions;
 
   return (
     <div
@@ -383,26 +319,22 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               </h3>
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-gray-500">
                 <span>{data?.original_filename}</span>
-                {(data?.redaction_status === 'completed' || data?.redaction_status === 'approved') && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                    <ShieldCheck size={11} /> Auto-Redacted Default Copy
-                  </span>
-                )}
-                {data?.redaction_status === 'failed' && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
-                    <ShieldAlert size={11} /> Redaction Failed
-                  </span>
-                )}
-                {uncertainCount > 0 && data?.can_edit_redaction && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 font-bold">
-                    <AlertTriangle size={11} /> {uncertainCount} Uncertain
-                  </span>
-                )}
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
+            {data?.can_edit_redaction && (data.preview.kind === 'pdf' || data.preview.kind === 'image') && !editMode && (
+              <button
+                type="button"
+                onClick={() => setEditMode(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 text-white text-xs font-bold rounded-lg hover:bg-amber-600 disabled:opacity-50"
+                title="Place black redaction boxes manually"
+              >
+                <PenTool size={14} />
+                <span className="hidden sm:inline">Edit Redaction</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleDownload}
@@ -503,56 +435,6 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
           </div>
-
-          {data?.can_edit_redaction && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setEditingRedactions((e) => !e)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold border ${
-                  editingRedactions ? 'bg-amber-600 text-white border-amber-700' : 'border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100'
-                }`}
-              >
-                <Eye size={13} />
-                <span>{editingRedactions ? 'Exit Redaction Editor' : 'Adjust Redactions'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleRescan}
-                disabled={savingRedactions}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold border border-gray-300 bg-white hover:bg-gray-100 text-gray-700"
-              >
-                <ScanSearch size={13} />
-                <span>Re-scan</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleAddBox}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold border border-gray-300 bg-white hover:bg-gray-100 text-gray-700"
-              >
-                <Plus size={13} />
-                <span>Add Box</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveBoxes}
-                disabled={savingRedactions}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold border border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100"
-              >
-                <Save size={13} />
-                <span>Save</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleApproveRedaction}
-                disabled={savingRedactions}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded font-bold bg-emerald-700 text-white hover:bg-emerald-800 disabled:opacity-50"
-              >
-                <ShieldCheck size={13} />
-                <span>Apply Corrections</span>
-              </button>
-            </div>
-          )}
         </div>
 
         {actionMsg && (
@@ -564,12 +446,37 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
         )}
 
         {/* Main Content + Optional Redaction Inspector */}
+        {editMode && data && (data.preview.kind === 'pdf' || data.preview.kind === 'image') ? (
+          <div className="flex-1 flex flex-col overflow-hidden bg-gray-100 min-h-0">
+            <RedactionEditor
+              docId={data.id}
+              kind={data.preview.kind}
+              initialBoxes={(data.redaction_boxes || [])
+                // STRICT MANUAL-ONLY (defense in depth): only verifiably
+                // user-placed boxes may ever render as editable rectangles.
+                .filter((b) => b.category === 'manual')
+                .map((b, i): ManualBox => ({
+                  id: b.id || `saved-${i}`,
+                  page: b.page || 1,
+                  x: b.x, y: b.y, width: b.width, height: b.height,
+                }))}
+              onSaved={handleRedactionsSaved}
+              onCancel={() => setEditMode(false)}
+            />
+          </div>
+        ) : (
         <div className="flex-1 flex flex-col lg:flex-row overflow-hidden bg-gray-100">
           <div ref={containerRef} className="flex-1 overflow-auto p-4 flex justify-center items-start">
             {loading ? (
               <div className="flex flex-col items-center justify-center py-20 text-gray-500 gap-3">
                 <RefreshCw size={28} className="animate-spin text-brand-primary" />
                 <p className="text-sm font-semibold">Loading document preview...</p>
+              </div>
+            ) : processingStatus !== null ? (
+              <div className="flex flex-col items-center justify-center py-20 text-gray-600 gap-3">
+                <RefreshCw size={28} className="animate-spin text-brand-primary" />
+                <p className="text-sm font-semibold">Preparing document…</p>
+                <p className="text-xs text-gray-400">The document preview will appear automatically. No refresh needed.</p>
               </div>
             ) : error ? (
               <div className="max-w-md bg-white border border-red-200 rounded-xl p-6 text-center my-12 shadow-sm">
@@ -580,62 +487,6 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
             ) : data?.preview.kind === 'pdf' ? (
               <div className="relative inline-block shadow-lg bg-white">
                 <canvas ref={canvasRef} className="block" />
-                {showOverlayBoxes && canvasDims.width > 0 && (
-                  <div className="absolute inset-0">
-                    {pageBoxes.map((box) => {
-                      const isSel = selectedBoxId === box.id;
-                      const isSolid = false;
-                      return (
-                        <div
-                          key={box.id}
-                          onPointerDown={(e) => {
-                            if (!editingRedactions) return;
-                            e.stopPropagation();
-                            setSelectedBoxId(box.id);
-                            dragStateRef.current = {
-                              type: 'move',
-                              boxId: box.id,
-                              startX: e.clientX,
-                              startY: e.clientY,
-                              origBox: box
-                            };
-                          }}
-                          style={{
-                            left: `${box.x * 100}%`,
-                            top: `${box.y * 100}%`,
-                            width: `${box.width * 100}%`,
-                            height: `${box.height * 100}%`
-                          }}
-                          className={`absolute ${
-                            isSolid
-                              ? 'bg-black'
-                              : box.uncertain
-                                ? 'bg-amber-400/35 border-2 border-amber-600'
-                                : 'bg-red-500/30 border-2 border-red-600'
-                          } ${isSel ? 'ring-2 ring-blue-500' : ''} ${editingRedactions ? 'cursor-move' : ''}`}
-                          title={`${box.label}${box.uncertain ? ' (Needs Manual Review)' : ''}`}
-                        >
-                          {editingRedactions && (
-                            <div
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                setSelectedBoxId(box.id);
-                                dragStateRef.current = {
-                                  type: 'resize',
-                                  boxId: box.id,
-                                  startX: e.clientX,
-                                  startY: e.clientY,
-                                  origBox: box
-                                };
-                              }}
-                              className="absolute -right-1.5 -bottom-1.5 w-3 h-3 bg-blue-600 border border-white rounded-sm cursor-nwse-resize"
-                            />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
               </div>
             ) : data?.preview.kind === 'image' && imageUrl ? (
               <div className="relative inline-block shadow-lg bg-white p-2 rounded">
@@ -731,66 +582,8 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
               </div>
             )}
           </div>
-
-          {/* Redaction Inspector Sidebar (when editing or boxes exist for officials) */}
-          {data?.can_edit_redaction && (editingRedactions || boxes.length > 0) && (
-            <div className="w-full lg:w-72 border-t lg:border-t-0 lg:border-l border-gray-200 bg-white overflow-y-auto p-3 space-y-2.5 max-h-56 lg:max-h-none">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-gray-700">
-                  Detected / Proposed ({boxes.length})
-                </h4>
-              </div>
-              {boxes.length === 0 ? (
-                <p className="text-xs text-gray-400 italic">No sensitive fields detected. Click "Add Box" to redact manually.</p>
-              ) : (
-                <div className="space-y-2">
-                  {boxes.map((box) => (
-                    <div
-                      key={box.id}
-                      onClick={() => { setPageNum(box.page || 1); setSelectedBoxId(box.id); }}
-                      className={`p-2 rounded-lg border text-xs cursor-pointer ${
-                        selectedBoxId === box.id ? 'border-blue-500 bg-blue-50/50' : 'border-gray-200 hover:bg-gray-50'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-bold text-gray-800 truncate">{box.label}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setBoxes((prev) => prev.filter((b) => b.id !== box.id));
-                          }}
-                          className="p-1 text-red-500 hover:bg-red-50 rounded"
-                          title="Remove box"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                      <div className="flex items-center justify-between mt-1 text-[10px] text-gray-500">
-                        <span>Page {box.page} • {box.uncertain ? 'Manual Review' : 'Auto'}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setBoxes((prev) =>
-                              prev.map((b) => b.id === box.id ? { ...b, mode: b.mode === 'partial' ? 'full' : 'partial' } : b)
-                            );
-                          }}
-                          className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 font-bold text-gray-700"
-                        >
-                          {box.mode === 'partial' ? 'Partial' : 'Full'}
-                        </button>
-                      </div>
-                      {box.textMatch && (
-                        <p className="text-[10px] text-gray-400 truncate mt-0.5">Match: {box.textMatch}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
         </div>
+        )}
       </div>
     </div>
   );
