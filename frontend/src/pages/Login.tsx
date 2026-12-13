@@ -57,6 +57,14 @@ export const Login: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const notice = sessionStorage.getItem('auth_status_notice');
+    if (notice) {
+      sessionStorage.removeItem('auth_status_notice');
+      setServerError(notice);
+    }
+  }, []);
+
+  useEffect(() => {
     if (resendCooldown <= 0) return;
     const timer = setInterval(() => {
       setResendCooldown(prev => (prev > 1 ? prev - 1 : 0));

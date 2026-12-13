@@ -33,7 +33,7 @@ router.get('/', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, 
     const params = [];
 
     if (req.user.role !== ROLES.CREATOR) {
-      query += ' AND role != $1';
+      query += " AND COALESCE(role, '') != $1";
       params.push(ROLES.CREATOR);
     }
     if (role) {
@@ -52,7 +52,23 @@ router.get('/', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, 
 
     query += ' ORDER BY created_at DESC';
     const users = await db.all(query, params);
-    res.json(users.map(u => ({ ...u, role_label: getRoleLabel(u.role) })));
+    const isCreator = req.user.role === ROLES.CREATOR;
+    res.json(users.map(u => {
+      if (!isCreator && u.role === ROLES.RESIDENT) {
+        return {
+          id: u.id,
+          full_name: u.full_name,
+          role: u.role,
+          role_label: getRoleLabel(u.role),
+          status: u.status,
+          address: u.address,
+          contact: u.contact,
+          valid_id_path: u.valid_id_path,
+          created_at: u.created_at
+        };
+      }
+      return { ...u, role_label: getRoleLabel(u.role) };
+    }));
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving users.' });
@@ -75,6 +91,19 @@ router.get('/:id', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (re
     if (user.role === ROLES.CREATOR && req.user.role !== ROLES.CREATOR) {
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, 'Blocked access to Creator account details', req.ip);
       return res.status(403).json({ message: 'Forbidden. Only the Creator can access the Creator account.' });
+    }
+    if (req.user.role !== ROLES.CREATOR && user.role === ROLES.RESIDENT) {
+      return res.json({
+        id: user.id,
+        full_name: user.full_name,
+        role: user.role,
+        role_label: getRoleLabel(user.role),
+        status: user.status,
+        address: user.address,
+        contact: user.contact,
+        valid_id_path: user.valid_id_path,
+        created_at: user.created_at
+      });
     }
     res.json({ ...user, role_label: getRoleLabel(user.role) });
   } catch (err) {
@@ -161,6 +190,14 @@ router.put('/:id/suspend', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), a
       return res.status(403).json({ message: 'Administrative accounts must be managed via Creator Replacement.' });
     }
 
+    if (user.status === 'deleted') {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Blocked suspend/restore attempt on deleted resident #${targetId} (${user.username})`, req.ip);
+      return res.status(400).json({ message: 'Deleted accounts are permanently deactivated and cannot be restored.' });
+    }
+    if (user.status === 'pending') {
+      return res.status(400).json({ message: 'Pending resident registrations must be approved or rejected first.' });
+    }
+
     const newStatus = user.status === 'suspended' ? 'active' : 'suspended';
     if (newStatus === 'suspended') {
       await db.run(
@@ -171,30 +208,80 @@ router.put('/:id/suspend', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), a
       await db.run('UPDATE users SET status = $1 WHERE id = $2', [newStatus, targetId]);
     }
 
+    const auditAction = newStatus === 'suspended' ? 'USER_SUSPENDED' : 'USER_RESTORED';
     await logAudit(
       req.user.id,
-      `USER_${newStatus.toUpperCase()}`,
+      auditAction,
       'users',
       targetId,
-      `${newStatus.charAt(0).toUpperCase() + newStatus.slice(1)} user account: ${user.username}`,
+      `${newStatus === 'suspended' ? 'Suspended' : 'Restored'} resident account #${targetId} (${user.username}) by ${req.user.role}`,
       req.ip
     );
 
     if (newStatus === 'active') {
       await db.run(
         `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'info')`,
-        [targetId, 'Your account has been unsuspended. You now have access again.']
+        [targetId, 'Your resident account has been restored. You can now log in using your existing credentials.']
       );
     }
 
-    res.json({ message: `User status changed to ${newStatus}.` });
+    res.json({
+      message: newStatus === 'suspended'
+        ? `Account for ${user.full_name} has been suspended and active sessions invalidated.`
+        : `Account for ${user.full_name} has been restored to Active.`,
+      status: newStatus
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error updating user status.' });
   }
 });
 
-// DELETE /api/users/:id - Delete Resident account only
+// PUT /api/users/:id/restore - Explicitly restore a suspended Resident account (never restores deleted accounts)
+router.put('/:id/restore', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
+  const targetId = parsePositiveInt(req.params.id);
+  if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
+
+  try {
+    const user = await db.get('SELECT * FROM users WHERE id = $1', [targetId]);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    if (user.role !== ROLES.RESIDENT) {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Attempted to restore non-resident role "${user.role}"`, req.ip);
+      return res.status(403).json({ message: 'Forbidden. Only suspended resident accounts can be restored here.' });
+    }
+
+    if (user.status === 'deleted') {
+      await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Blocked restoration attempt on permanently deleted resident #${targetId} (${user.username})`, req.ip);
+      return res.status(400).json({ message: 'Deleted accounts are permanently deactivated and cannot be restored.' });
+    }
+
+    if (user.status !== 'suspended') {
+      return res.status(400).json({ message: `Only suspended resident accounts can be restored (current status: ${user.status}).` });
+    }
+
+    await db.run("UPDATE users SET status = 'active' WHERE id = $1", [targetId]);
+    await logAudit(
+      req.user.id,
+      'USER_RESTORED',
+      'users',
+      targetId,
+      `Restored suspended resident account #${targetId} (${user.username}) by ${req.user.role}`,
+      req.ip
+    );
+    await db.run(
+      `INSERT INTO notifications (user_id, message, type) VALUES ($1, $2, 'info')`,
+      [targetId, 'Your resident account has been restored. You can now log in using your existing credentials.']
+    );
+
+    res.json({ message: `Account for ${user.full_name} has been restored to Active.`, status: 'active' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ message: 'Error restoring resident account.' });
+  }
+});
+
+// DELETE /api/users/:id - Permanently deactivate (tombstone delete) Resident account while preserving audit/financial/document history
 router.delete('/:id', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async (req, res) => {
   const targetId = parsePositiveInt(req.params.id);
   if (!targetId) return res.status(400).json({ message: 'Invalid user ID.' });
@@ -211,20 +298,33 @@ router.delete('/:id', authenticateToken, roleCheck(RESIDENT_ADMIN_ROLES), async 
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Blocked attempt to delete admin account "${user.username}"`, req.ip);
       return res.status(403).json({ message: 'Cannot delete administrative accounts. Use Creator Replacement if needed.' });
     }
-
-    if (user.valid_id_path) {
-      await deletePrivateObject(user.valid_id_path, DEFAULT_BUCKET);
+    if (user.status === 'deleted') {
+      return res.status(400).json({ message: 'This resident account has already been permanently deleted.' });
     }
 
     await db.withTransaction(async (tx) => {
-      await tx.run('DELETE FROM notifications WHERE user_id = $1', [targetId]);
-      await tx.run('UPDATE audit_log SET user_id = NULL WHERE user_id = $1', [targetId]);
-      await tx.run('DELETE FROM password_reset_codes WHERE user_id = $1', [targetId]);
-      await tx.run('DELETE FROM users WHERE id = $1', [targetId]);
+      await tx.run(
+        `UPDATE users
+         SET status = 'deleted',
+             deleted_at = CURRENT_TIMESTAMP,
+             deleted_by = $1,
+             is_locked = FALSE,
+             token_version = COALESCE(token_version, 0) + 1
+         WHERE id = $2`,
+        [req.user.id, targetId]
+      );
+      await tx.run('UPDATE password_reset_codes SET used = TRUE WHERE user_id = $1', [targetId]);
     });
 
-    await logAudit(req.user.id, 'USER_DELETE', 'users', targetId, `Deleted resident account: ${user.username}`, req.ip);
-    res.json({ message: `Account for ${user.full_name} has been deleted.` });
+    await logAudit(
+      req.user.id,
+      'USER_DELETE',
+      'users',
+      targetId,
+      `Permanently deleted resident account #${targetId} (${user.username}) by ${req.user.role}; historical records preserved`,
+      req.ip
+    );
+    res.json({ message: `Account for ${user.full_name} has been permanently deleted.`, status: 'deleted' });
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error deleting user.' });
@@ -292,6 +392,22 @@ router.put('/:id', authenticateToken, async (req, res) => {
     if (!isSelf && user.role !== ROLES.RESIDENT && req.user.role !== ROLES.CREATOR) {
       await logAudit(req.user.id, 'UNAUTHORIZED_ACCOUNT_MANAGEMENT_ATTEMPT', 'users', targetId, `Role "${req.user.role}" attempted to modify admin account ${user.username}`, req.ip);
       return res.status(403).json({ message: 'Only the System Creator can manage administrative accounts.' });
+    }
+
+    // Strict view-only policy: Barangay Captain, Treasurer, and Secretary cannot edit Resident personal info or credentials
+    if (!isSelf && user.role === ROLES.RESIDENT && req.user.role !== ROLES.CREATOR) {
+      const attemptedCredentialChange = password !== undefined || email !== undefined || req.body.username !== undefined;
+      await logAudit(
+        req.user.id,
+        attemptedCredentialChange ? 'UNAUTHORIZED_RESIDENT_CREDENTIAL_EDIT' : 'UNAUTHORIZED_RESIDENT_INFO_EDIT',
+        'users',
+        targetId,
+        `Role "${req.user.role}" attempted to modify resident #${targetId} (${user.username}) ${attemptedCredentialChange ? 'credentials' : 'personal information'}`,
+        req.ip
+      );
+      return res.status(403).json({
+        message: 'Forbidden. Barangay administrators have view-only access to resident personal information and cannot modify resident credentials.'
+      });
     }
 
     const nextName = full_name ? sanitizePlainText(full_name, 120) : user.full_name;

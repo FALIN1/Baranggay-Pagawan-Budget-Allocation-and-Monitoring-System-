@@ -224,19 +224,46 @@ async function backfillAipReferenceCodesFromDescription() {
 
 async function runSchemaInitialization() {
   // Fast-path for already-initialized databases on serverless cold starts.
-  // IMPORTANT: the newest migration (v6) must also be present — otherwise an
+  // IMPORTANT: the newest migration (v7) must also be present — otherwise an
   // existing database (e.g. production) would silently skip new columns.
   try {
+    const appliedV8 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v8_resident_deleted_status' LIMIT 1");
+    if (appliedV8) return;
+    const appliedV7 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v7_project_sdgs_primary' LIMIT 1");
+    if (appliedV7) {
+      await db.exec(`
+        ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status_check;
+        ALTER TABLE users ADD CONSTRAINT users_status_check CHECK (status IN ('pending','active','suspended','replaced','deleted'));
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+      `);
+      await db.run(
+        "INSERT INTO schema_migrations (name) VALUES ('v8_resident_deleted_status') ON CONFLICT (name) DO NOTHING"
+      );
+      return;
+    }
     const appliedV6 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v6_aip_reference_code' LIMIT 1");
-    if (appliedV6) return;
+    if (appliedV6) {
+      await db.exec(`
+        ALTER TABLE project_sdgs ADD COLUMN IF NOT EXISTS is_primary BOOLEAN DEFAULT FALSE;
+      `);
+      await db.run(
+        "INSERT INTO schema_migrations (name) VALUES ('v7_project_sdgs_primary') ON CONFLICT (name) DO NOTHING"
+      );
+      return;
+    }
     const appliedV5 = await db.get("SELECT 1 FROM schema_migrations WHERE name = 'v5_processing_pipeline' LIMIT 1");
     if (appliedV5) {
       await db.exec(`
         ALTER TABLE budget_items ADD COLUMN IF NOT EXISTS aip_reference_code TEXT;
+        ALTER TABLE project_sdgs ADD COLUMN IF NOT EXISTS is_primary BOOLEAN DEFAULT FALSE;
       `);
       await backfillAipReferenceCodesFromDescription();
       await db.run(
         "INSERT INTO schema_migrations (name) VALUES ('v6_aip_reference_code') ON CONFLICT (name) DO NOTHING"
+      );
+      await db.run(
+        "INSERT INTO schema_migrations (name) VALUES ('v7_project_sdgs_primary') ON CONFLICT (name) DO NOTHING"
       );
       return;
     }
@@ -277,7 +304,7 @@ async function runSchemaInitialization() {
       password TEXT NOT NULL,
       full_name TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('creator','barangay_captain','barangay_treasurer','barangay_secretary','resident')),
-      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','suspended','replaced')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','active','suspended','replaced','deleted')),
       address TEXT,
       contact TEXT,
       email TEXT,
@@ -288,6 +315,8 @@ async function runSchemaInitialization() {
       invited_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       replaced_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       replaced_at TIMESTAMPTZ,
+      deleted_at TIMESTAMPTZ,
+      deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -497,7 +526,7 @@ async function runSchemaInitialization() {
       title TEXT NOT NULL,
       type TEXT NOT NULL,
       file_path TEXT NOT NULL,
-      storage_bucket TEXT DEFAULT 'barangay-private-docs',
+      storage_bucket TEXT DEFAULT 'barangay-documents',
       file_size INTEGER,
       is_public BOOLEAN DEFAULT FALSE,
       visibility TEXT DEFAULT 'internal',
@@ -602,6 +631,7 @@ async function runSchemaInitialization() {
       id SERIAL PRIMARY KEY,
       budget_item_id INTEGER NOT NULL REFERENCES budget_items(id) ON DELETE CASCADE,
       sdg_id INTEGER NOT NULL REFERENCES sdgs(id) ON DELETE CASCADE,
+      is_primary BOOLEAN DEFAULT FALSE,
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(budget_item_id, sdg_id)
     );
@@ -652,6 +682,10 @@ async function runSchemaInitialization() {
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_attempts INTEGER DEFAULT 0;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_claimed_at TIMESTAMPTZ;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS process_updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status_check;
+    ALTER TABLE users ADD CONSTRAINT users_status_check CHECK (status IN ('pending','active','suspended','replaced','deleted'));
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_payload TEXT;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_updated_at TIMESTAMPTZ;
   `);
@@ -661,6 +695,12 @@ async function runSchemaInitialization() {
   await backfillAipReferenceCodesFromDescription();
   await db.run(
     "INSERT INTO schema_migrations (name) VALUES ('v6_aip_reference_code') ON CONFLICT (name) DO NOTHING"
+  );
+  await db.run(
+    "INSERT INTO schema_migrations (name) VALUES ('v7_project_sdgs_primary') ON CONFLICT (name) DO NOTHING"
+  );
+  await db.run(
+    "INSERT INTO schema_migrations (name) VALUES ('v8_resident_deleted_status') ON CONFLICT (name) DO NOTHING"
   );
   await db.run(
     "INSERT INTO schema_migrations (name) VALUES ('v5_processing_pipeline') ON CONFLICT (name) DO NOTHING"

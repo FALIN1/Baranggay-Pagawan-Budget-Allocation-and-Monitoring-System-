@@ -41,7 +41,10 @@ export const Accounts: React.FC = () => {
   // Modals & Feedback
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [rejectingUser, setRejectingUser] = useState<User | null>(null);
-  const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  const [suspendTargetUser, setSuspendTargetUser] = useState<User | null>(null);
+  const [restoreTargetUser, setRestoreTargetUser] = useState<User | null>(null);
+  const [deleteTargetUser, setDeleteTargetUser] = useState<User | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   const [viewingIdDoc, setViewingIdDoc] = useState<{ url: string; isPdf: boolean; name: string } | null>(null);
   const [showEditPassword, setShowEditPassword] = useState(false);
 
@@ -204,30 +207,57 @@ export const Accounts: React.FC = () => {
     }
   };
 
-  // Toggle resident suspension
-  const handleToggleSuspend = async (id: number) => {
+  // Suspend active resident account
+  const handleConfirmSuspend = async () => {
+    if (!suspendTargetUser || actionBusy) return;
+    setActionBusy(true);
     try {
-      const res = await api.put(`/users/${id}/suspend`);
-      setStatusMessage({ type: 'success', text: res.data?.message || 'Updated account status.' });
+      const res = await api.put(`/users/${suspendTargetUser.id}/suspend`);
+      setStatusMessage({ type: 'success', text: res.data?.message || `Suspended account for ${suspendTargetUser.full_name}.` });
+      setSuspendTargetUser(null);
       fetchUsers();
       setTimeout(() => setStatusMessage(null), 5000);
     } catch (err: any) {
-      setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Failed to change suspension state.' });
+      setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Failed to suspend resident account.' });
+      setSuspendTargetUser(null);
+    } finally {
+      setActionBusy(false);
     }
   };
 
-  // Delete resident account
-  const handleDeleteResident = async () => {
-    if (!deleteConfirmId) return;
+  // Restore suspended resident account
+  const handleConfirmRestore = async () => {
+    if (!restoreTargetUser || actionBusy) return;
+    setActionBusy(true);
     try {
-      const res = await api.delete(`/users/${deleteConfirmId}`);
-      setStatusMessage({ type: 'success', text: res.data?.message || 'Resident account deleted successfully.' });
-      setDeleteConfirmId(null);
+      const res = await api.put(`/users/${restoreTargetUser.id}/restore`);
+      setStatusMessage({ type: 'success', text: res.data?.message || `Restored account for ${restoreTargetUser.full_name}.` });
+      setRestoreTargetUser(null);
+      fetchUsers();
+      setTimeout(() => setStatusMessage(null), 5000);
+    } catch (err: any) {
+      setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Failed to restore resident account.' });
+      setRestoreTargetUser(null);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  // Permanently delete resident account
+  const handleDeleteResident = async () => {
+    if (!deleteTargetUser || actionBusy) return;
+    setActionBusy(true);
+    try {
+      const res = await api.delete(`/users/${deleteTargetUser.id}`);
+      setStatusMessage({ type: 'success', text: res.data?.message || `Account for ${deleteTargetUser.full_name} has been permanently deleted.` });
+      setDeleteTargetUser(null);
       fetchUsers();
       setTimeout(() => setStatusMessage(null), 5000);
     } catch (err: any) {
       setStatusMessage({ type: 'error', text: err.response?.data?.message || 'Failed to delete resident.' });
-      setDeleteConfirmId(null);
+      setDeleteTargetUser(null);
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -432,16 +462,13 @@ export const Accounts: React.FC = () => {
     }
   ];
 
-  // Columns for Residents Tab
+  // Columns for Residents Tab (Strict View-Only for Resident Personal Info & Credentials)
   const residentColumns = [
     {
-      header: 'Resident Name',
+      header: 'Full Name',
       accessor: 'full_name',
       render: (row: User) => (
-        <div>
-          <p className="font-bold text-gray-900">{row.full_name}</p>
-          <span className="text-xs text-gray-400 font-mono">@{row.username}</span>
-        </div>
+        <p className="font-bold text-gray-900">{row.full_name}</p>
       )
     },
     {
@@ -452,7 +479,7 @@ export const Accounts: React.FC = () => {
       )
     },
     {
-      header: 'Contact',
+      header: 'Contact Number',
       accessor: 'contact',
       render: (row: User) => row.contact || 'None'
     },
@@ -466,46 +493,72 @@ export const Accounts: React.FC = () => {
       )
     },
     {
-      header: 'Joined Date',
-      accessor: 'created_at',
-      render: (row: User) => formatDate(row.created_at)
+      header: 'Uploaded Valid ID',
+      render: (row: User) => (
+        <div>
+          {row.valid_id_path ? (
+            <button
+              type="button"
+              onClick={() => openValidIdViewer(row)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded-lg text-xs font-bold transition-all shadow-sm focus:outline-none"
+              title="Preview uploaded Valid ID"
+            >
+              <Eye size={14} />
+              <span>View ID</span>
+            </button>
+          ) : (
+            <span className="text-xs text-gray-400 italic">No document</span>
+          )}
+        </div>
+      )
     },
     {
       header: 'Actions',
-      render: (row: User) => (
-        <div className="flex items-center gap-2">
-          {/* Edit */}
-          <button
-            onClick={() => handleEditClick(row)}
-            className="p-1.5 bg-gray-50 border border-gray-250 text-blue-600 hover:bg-blue-50 rounded-lg focus:outline-none"
-            title="Edit details"
-          >
-            <Edit2 size={15} />
-          </button>
+      render: (row: User) => {
+        if (row.status === 'deleted') {
+          return (
+            <span className="text-[11px] font-semibold text-gray-400 italic">
+              Permanently Deleted
+            </span>
+          );
+        }
 
-          {/* Suspend / Unsuspend */}
-          <button
-            onClick={() => handleToggleSuspend(row.id)}
-            className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition-colors focus:outline-none ${
-              row.status === 'suspended'
-                ? 'bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100'
-                : 'bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100'
-            }`}
-            title={row.status === 'suspended' ? 'Unsuspend resident' : 'Suspend resident access'}
-          >
-            {row.status === 'suspended' ? 'UNSUSPEND' : 'SUSPEND'}
-          </button>
+        return (
+          <div className="flex items-center gap-2">
+            {row.status === 'active' && (
+              <button
+                type="button"
+                onClick={() => setSuspendTargetUser(row)}
+                className="px-2.5 py-1 text-xs font-bold rounded-lg border transition-colors focus:outline-none bg-amber-50 text-amber-700 border-amber-300 hover:bg-amber-100"
+                title="Suspend resident access"
+              >
+                Suspend
+              </button>
+            )}
 
-          {/* Delete */}
-          <button
-            onClick={() => setDeleteConfirmId(row.id)}
-            className="p-1.5 bg-gray-50 border border-gray-250 text-red-600 hover:bg-red-50 rounded-lg focus:outline-none"
-            title="Permanently delete resident account"
-          >
-            <Trash2 size={15} />
-          </button>
-        </div>
-      )
+            {row.status === 'suspended' && (
+              <button
+                type="button"
+                onClick={() => setRestoreTargetUser(row)}
+                className="px-2.5 py-1 text-xs font-bold rounded-lg border transition-colors focus:outline-none bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
+                title="Restore resident access"
+              >
+                Restore
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setDeleteTargetUser(row)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 rounded-lg text-xs font-bold focus:outline-none"
+              title="Permanently delete resident account"
+            >
+              <Trash2 size={13} />
+              <span>Delete</span>
+            </button>
+          </div>
+        );
+      }
     }
   ];
 
@@ -900,31 +953,114 @@ export const Accounts: React.FC = () => {
         </div>
       </Modal>
 
+      {/* Suspend Resident Confirmation Modal */}
+      <Modal
+        isOpen={suspendTargetUser !== null}
+        onClose={() => !actionBusy && setSuspendTargetUser(null)}
+        title="Suspend Resident Account"
+        size="sm"
+      >
+        <div className="text-center p-2">
+          <AlertCircle className="w-12 h-12 text-amber-500 mx-auto mb-3" />
+          <h3 className="font-bold text-base text-gray-850 mb-2">Suspend Resident Account?</h3>
+          <p className="text-xs text-gray-700 mb-2">
+            Resident Name: <strong className="text-gray-900">{suspendTargetUser?.full_name}</strong>
+          </p>
+          <p className="text-xs text-gray-600 mb-4 leading-relaxed">
+            This will immediately log out the resident from all active sessions and temporarily block them from logging in until restored.
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => setSuspendTargetUser(null)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px] disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={handleConfirmSuspend}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-lg shadow-sm focus:outline-none min-h-[38px] disabled:opacity-50"
+            >
+              {actionBusy ? 'Suspending...' : 'Confirm Suspend'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Restore Resident Confirmation Modal */}
+      <Modal
+        isOpen={restoreTargetUser !== null}
+        onClose={() => !actionBusy && setRestoreTargetUser(null)}
+        title="Restore Resident Account"
+        size="sm"
+      >
+        <div className="text-center p-2">
+          <UserCheck className="w-12 h-12 text-emerald-600 mx-auto mb-3" />
+          <h3 className="font-bold text-base text-gray-850 mb-2">Restore Resident Account?</h3>
+          <p className="text-xs text-gray-700 mb-2">
+            Resident Name: <strong className="text-gray-900">{restoreTargetUser?.full_name}</strong>
+          </p>
+          <p className="text-xs text-gray-600 mb-4 leading-relaxed">
+            This will restore the account status to Active. The resident will need to log in using their existing credentials.
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={() => setRestoreTargetUser(null)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px] disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={actionBusy}
+              onClick={handleConfirmRestore}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-sm focus:outline-none min-h-[38px] disabled:opacity-50"
+            >
+              {actionBusy ? 'Restoring...' : 'Confirm Restore'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Delete Resident Confirmation Modal */}
       <Modal
-        isOpen={deleteConfirmId !== null}
-        onClose={() => setDeleteConfirmId(null)}
+        isOpen={deleteTargetUser !== null}
+        onClose={() => !actionBusy && setDeleteTargetUser(null)}
         title="Delete Resident Account"
         size="sm"
       >
         <div className="text-center p-2">
           <Trash2 className="w-12 h-12 text-red-500 mx-auto mb-3" />
-          <h3 className="font-bold text-base text-gray-850 mb-1">Delete Account?</h3>
+          <h3 className="font-bold text-base text-gray-850 mb-2">
+            Are you sure you want to permanently delete this account?
+          </h3>
+          <p className="text-xs text-gray-700 mb-2">
+            Resident Name: <strong className="text-gray-900">{deleteTargetUser?.full_name}</strong>
+          </p>
           <p className="text-xs text-gray-600 mb-4 leading-relaxed">
-            Are you sure you want to permanently delete this resident account? The resident will immediately lose access to the portal.
+            This action will permanently disable the account and prevent the Resident from logging in again.
           </p>
           <div className="flex flex-col-reverse sm:flex-row justify-center gap-2.5">
             <button
-              onClick={() => setDeleteConfirmId(null)}
-              className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px]"
+              type="button"
+              disabled={actionBusy}
+              onClick={() => setDeleteTargetUser(null)}
+              className="px-4 py-2 border border-gray-300 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50 focus:outline-none min-h-[38px] disabled:opacity-50"
             >
               Cancel
             </button>
             <button
+              type="button"
+              disabled={actionBusy}
               onClick={handleDeleteResident}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg shadow-sm focus:outline-none min-h-[38px]"
+              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg shadow-sm focus:outline-none min-h-[38px] disabled:opacity-50"
             >
-              Yes, Delete
+              {actionBusy ? 'Deleting...' : 'Confirm Delete'}
             </button>
           </div>
         </div>

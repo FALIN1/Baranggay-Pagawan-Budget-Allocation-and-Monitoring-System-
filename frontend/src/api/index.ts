@@ -27,13 +27,29 @@ api.interceptors.request.use(
   }
 );
 
-// Interceptor to handle global errors (e.g. token expired)
+// Interceptor to handle global errors (e.g. token expired, account suspended, or deleted)
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response && (error.response.status === 401 || error.response.status === 403)) {
+      const code = error.response.data?.code || '';
       const msg = error.response.data?.message || '';
-      if (msg.includes('expired') || msg.includes('token') || msg.includes('Authentication')) {
+      const isAccountBlocked =
+        code === 'ACCOUNT_SUSPENDED' ||
+        code === 'ACCOUNT_DELETED' ||
+        msg.includes('temporarily suspended') ||
+        msg.includes('has been deleted');
+      const isSessionInvalid =
+        isAccountBlocked ||
+        msg.includes('expired') ||
+        msg.includes('token') ||
+        msg.includes('Authentication') ||
+        msg.includes('revoked');
+
+      if (isSessionInvalid) {
+        if (isAccountBlocked && msg) {
+          sessionStorage.setItem('auth_status_notice', msg);
+        }
         localStorage.removeItem('token');
         localStorage.removeItem('user');
         // Redirect to login if not already on a public auth route

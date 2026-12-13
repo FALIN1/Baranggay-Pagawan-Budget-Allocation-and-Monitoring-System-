@@ -169,7 +169,23 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ message: 'Your account is pending verification by Barangay Officials.' });
     }
 
-    if (user.status === 'suspended' || user.status === 'replaced') {
+    if (user.status === 'suspended') {
+      await logAudit(user.id, 'SUSPENDED_LOGIN_ATTEMPT', 'users', user.id, `Suspended account "${user.username}" attempted login`, req.ip);
+      return res.status(403).json({
+        code: 'ACCOUNT_SUSPENDED',
+        message: 'Your account has been temporarily suspended. Please visit the Barangay Office to inquire about the reason for your suspension or submit an appeal to request account restoration.'
+      });
+    }
+
+    if (user.status === 'deleted') {
+      await logAudit(user.id, 'DELETED_LOGIN_ATTEMPT', 'users', user.id, `Deleted account "${user.username}" attempted login`, req.ip);
+      return res.status(403).json({
+        code: 'ACCOUNT_DELETED',
+        message: 'Your account has been deleted and is no longer accessible. Please contact the Barangay Office if you believe this action was made in error.'
+      });
+    }
+
+    if (user.status === 'replaced') {
       return res.status(403).json({ message: `Your account is ${user.status}. Please contact the System Creator or Barangay Captain.` });
     }
 

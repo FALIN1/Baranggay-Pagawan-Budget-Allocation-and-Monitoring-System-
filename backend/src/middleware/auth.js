@@ -41,6 +41,20 @@ async function authenticateToken(req, res, next) {
       return res.status(404).json({ message: 'User no longer exists.' });
     }
 
+    if (user.status === 'suspended') {
+      return res.status(403).json({
+        code: 'ACCOUNT_SUSPENDED',
+        message: 'Your account has been temporarily suspended. Please visit the Barangay Office to inquire about the reason for your suspension or submit an appeal to request account restoration.'
+      });
+    }
+
+    if (user.status === 'deleted') {
+      return res.status(403).json({
+        code: 'ACCOUNT_DELETED',
+        message: 'Your account has been deleted and is no longer accessible. Please contact the Barangay Office if you believe this action was made in error.'
+      });
+    }
+
     if (user.status !== 'active') {
       return res.status(403).json({ message: `Access denied. Your account is ${user.status}.` });
     }

@@ -79,6 +79,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     initAuth();
   }, []);
 
+  // Periodic & focus-based session verification so suspended/deleted accounts are automatically logged out
+  useEffect(() => {
+    if (!token || !user?.id) return;
+    let active = true;
+
+    const verifySession = () => {
+      if (!active || !localStorage.getItem('token')) return;
+      api.get('/auth/me').catch(() => {
+        // Interceptor handles suspension/deletion notice and redirect to /login
+      });
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        verifySession();
+      }
+    };
+
+    window.addEventListener('focus', verifySession);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const intervalId = window.setInterval(verifySession, 15000);
+
+    return () => {
+      active = false;
+      window.removeEventListener('focus', verifySession);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [token, user?.id]);
+
   const login = async (username: string, password: string) => {
     setIsLoading(true);
     try {

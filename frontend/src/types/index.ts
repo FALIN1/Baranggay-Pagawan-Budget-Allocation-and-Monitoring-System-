@@ -10,7 +10,7 @@ export interface User {
   username: string;
   full_name: string;
   role: UserRole;
-  status: 'pending' | 'active' | 'suspended';
+  status: 'pending' | 'active' | 'suspended' | 'replaced' | 'deleted';
   address?: string;
   contact?: string;
   email?: string;

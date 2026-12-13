@@ -204,7 +204,7 @@ export const ResidentPortal: React.FC = () => {
           <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
             <div className="hidden sm:block text-right">
               <p className="text-sm font-bold text-white truncate max-w-[150px]">{user?.full_name}</p>
-              <span className="text-[10px] text-emerald-300 uppercase font-bold tracking-wider">Approved Citizen</span>
+              <span className="text-[10px] text-emerald-300 uppercase font-bold tracking-wider">{user?.role === 'resident' ? 'Resident' : 'Approved Citizen'}</span>
             </div>
             <button
               onClick={logout}
