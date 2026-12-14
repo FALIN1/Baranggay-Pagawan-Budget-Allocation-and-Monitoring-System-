@@ -78,7 +78,7 @@ const AdminLayout: React.FC = () => {
     if (path.includes('/expenditures')) return 'Disbursement Management';
     if (path.includes('/funds')) return 'Fund Balance Status';
     if (path.includes('/documents')) return 'Document Repository';
-    if (path.includes('/reports')) return 'Upload Reports';
+    if (path.includes('/reports')) return 'Reports';
     if (path.includes('/accounts')) return 'Account Management';
     if (path.includes('/audit')) return 'Security Audit Log';
     return 'Barangay Budget System';
