@@ -11,7 +11,7 @@ import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import DocumentPreviewModal from '../components/DocumentPreviewModal';
-import { Plus, Upload, Download, Eye, FileCheck, EyeOff, Edit2, Trash2, BarChart3, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Upload, Download, Eye, FileCheck, EyeOff, Edit2, Trash2, BarChart3, AlertCircle, CheckCircle2 } from 'lucide-react';
 import pagawanSeal from '../assets/pagawan_seal.png';
 
 const FINANCIAL_REPORT_CATEGORIES = [
@@ -535,34 +535,13 @@ export const Reports: React.FC = () => {
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Financial Reports &amp; Statements</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Upload Reports</h1>
           <p className="text-xs sm:text-sm text-gray-500">
-            Real-time database financial summaries, variance monitoring, and official compiled statements.
+            Real-time database financial summaries, variance monitoring, and official financial statements.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-          {canGenerateReport && (
-            <button
-              onClick={() => {
-                reset({
-                  title: '',
-                  category: FINANCIAL_REPORT_CATEGORIES[0],
-                  period: `Annual ${liveYear}`,
-                  year: liveYear,
-                  quarter: '',
-                  content: ''
-                });
-                setPreviewStats(null);
-                setIsCreateOpen(true);
-              }}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px] flex-1 sm:flex-none"
-            >
-              <Plus size={16} />
-              <span>Generate Report</span>
-            </button>
-          )}
-
           {canUploadReport && (
             <button
               onClick={() => {

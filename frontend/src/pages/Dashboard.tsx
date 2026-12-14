@@ -365,7 +365,7 @@ export const Dashboard: React.FC = () => {
               className="flex items-center gap-2 px-4 py-2.5 bg-indigo-700 text-white text-xs font-bold rounded-lg hover:bg-indigo-850 transition-colors"
             >
               <Clock size={16} />
-              <span>Approve Pending Disbursements</span>
+              <span>Review Disbursements</span>
             </button>
           )}
           {hasPermission(user?.role, 'RESIDENT_ACCOUNTS_MANAGE') && (
