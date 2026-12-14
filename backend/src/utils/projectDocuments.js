@@ -27,6 +27,7 @@ function parseChecklist(raw, forceUnchecked = false) {
   for (const entry of list) {
     let label = '';
     let checked = false;
+    let checklistOnly = false;
 
     if (typeof entry === 'string') {
       label = entry.trim();
@@ -34,6 +35,7 @@ function parseChecklist(raw, forceUnchecked = false) {
     } else if (entry && typeof entry === 'object' && entry.label) {
       label = String(entry.label).trim();
       checked = forceUnchecked ? false : Boolean(entry.checked);
+      checklistOnly = Boolean(entry.checklist_only);
     }
 
     if (!label) continue;
@@ -43,7 +45,8 @@ function parseChecklist(raw, forceUnchecked = false) {
 
     normalized.push({
       label,
-      checked: forceUnchecked ? false : checked
+      checked: forceUnchecked ? false : checked,
+      ...(checklistOnly ? { checklist_only: true } : {})
     });
   }
 
@@ -70,7 +73,17 @@ function buildDocSummaryFromDocs(budgetItem, attachedDocs) {
     };
   }
 
+  const checklistOnlyMode = checklist.length > 0 && checklist.every((i) => Boolean(i.checklist_only));
+
   const hydratedChecklist = checklist.map(item => {
+    if (item.checklist_only || checklistOnlyMode) {
+      return {
+        label: item.label,
+        checked: Boolean(item.checked),
+        checklist_only: true,
+        attached_document: null
+      };
+    }
     const targetLower = item.label.toLowerCase();
     const attached = usableDocs.find(
       d => d.requirement_label && d.requirement_label.trim().toLowerCase() === targetLower
@@ -90,10 +103,11 @@ function buildDocSummaryFromDocs(budgetItem, attachedDocs) {
   return {
     required_documents: hydratedChecklist.map(i => i.label),
     checklist: hydratedChecklist,
-    attached_documents: attachedDocs,
+    checklist_only_mode: checklistOnlyMode,
+    attached_documents: checklistOnlyMode ? [] : attachedDocs,
     required_count: hydratedChecklist.length,
     checked_count: checkedCount,
-    uploaded_count: checkedCount,
+    uploaded_count: checklistOnlyMode ? 0 : checkedCount,
     missing_documents: missingDocuments,
     documents_complete: isComplete
   };
@@ -155,7 +169,7 @@ async function syncBudgetItemDocumentStatus(budgetItemId) {
   const summary = await getProjectDocSummary(item);
   let nextStatus = item.status;
 
-  if (summary.checklist.length > 0) {
+  if (summary.checklist.length > 0 && !summary.checklist_only_mode) {
     if (summary.documents_complete && item.status === 'pending_documents') {
       nextStatus = 'planned';
       await db.run(

@@ -39,6 +39,7 @@ export interface AdminInvitation {
 export interface ChecklistItem {
   label: string;
   checked: boolean;
+  checklist_only?: boolean;
   attached_document?: Document | null;
 }
 
@@ -56,6 +57,7 @@ export interface BudgetItem {
   description?: string;
   required_documents?: string[];
   checklist?: ChecklistItem[];
+  checklist_only_mode?: boolean;
   attached_documents?: Document[];
   required_count?: number;
   checked_count?: number;

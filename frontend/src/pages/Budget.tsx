@@ -1430,7 +1430,7 @@ export const Budget: React.FC = () => {
                   Required Supporting Documents Checklist
                 </h4>
                 <span className="text-[11px] font-bold text-gray-500">
-                  Check each requirement once complete
+                  {docProject.checked_count ?? 0} / {docProject.required_count ?? docProject.checklist?.length ?? 0} Complete
                 </span>
               </div>
 
@@ -1442,7 +1442,9 @@ export const Budget: React.FC = () => {
                 <div className="space-y-2.5">
                   {docProject.checklist.map((item) => {
                     const isUploading = docUploadingSlot === item.label;
-                    const matchedDoc = item.attached_document;
+                    const isChecklistOnly = Boolean(item.checklist_only || docProject.checklist_only_mode);
+                    const matchedDoc = isChecklistOnly ? null : item.attached_document;
+                    const canToggleCheckbox = isChecklistOnly || Boolean(matchedDoc);
 
                     return (
                       <div
@@ -1451,12 +1453,16 @@ export const Budget: React.FC = () => {
                           item.checked ? 'bg-emerald-50/50 border-emerald-200' : 'bg-amber-50/40 border-amber-200'
                         }`}
                       >
-                        <label className={`flex items-start gap-3 flex-1 min-w-0 select-none ${matchedDoc ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
+                        <label className={`flex items-start gap-3 flex-1 min-w-0 select-none ${canToggleCheckbox ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
                           <input
                             type="checkbox"
                             checked={item.checked}
-                            disabled={checklistBusy || !matchedDoc}
-                            title={!matchedDoc ? 'Attach a supporting file first before checking' : 'Checked (supporting file attached)'}
+                            disabled={checklistBusy || !canToggleCheckbox}
+                            title={
+                              isChecklistOnly
+                                ? (item.checked ? 'Complete — click to mark Pending' : 'Pending — click to mark Complete')
+                                : (!matchedDoc ? 'Attach a supporting file first before checking' : 'Checked (supporting file attached)')
+                            }
                             onChange={(e) => handleToggleChecklistItem(item.label, e.target.checked)}
                             className="mt-0.5 flex-shrink-0 w-4 h-4 text-brand-primary border-gray-300 rounded focus:ring-brand-primary disabled:opacity-50 disabled:cursor-not-allowed"
                           />
@@ -1464,7 +1470,11 @@ export const Budget: React.FC = () => {
                             <p className={`text-xs font-bold truncate ${item.checked ? 'text-emerald-900' : 'text-gray-850'}`} title={item.label}>
                               {item.label}
                             </p>
-                            {matchedDoc ? (
+                            {isChecklistOnly ? (
+                              <p className={`text-[11px] font-medium ${item.checked ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                {item.checked ? 'Status: Complete' : 'Status: Pending — check to mark Complete'}
+                              </p>
+                            ) : matchedDoc ? (
                               <p className="text-[11px] text-emerald-700 font-medium">
                                 File attached ({formatBytes(matchedDoc.file_size)}) • {formatDate(matchedDoc.created_at)}
                               </p>
@@ -1477,7 +1487,9 @@ export const Budget: React.FC = () => {
                         </label>
 
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {matchedDoc ? (
+                          {isChecklistOnly ? (
+                            <Badge text={item.checked ? 'Complete' : 'Pending'} variant={item.checked ? 'green' : 'yellow'} />
+                          ) : matchedDoc ? (
                             <>
                               <button
                                 type="button"

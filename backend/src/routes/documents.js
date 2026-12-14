@@ -372,8 +372,12 @@ router.post('/', authenticateToken, roleCheck(STAFF_ROLES), upload.single('file'
 
   try {
     if (parsedBudgetItemId) {
-      const project = await db.get('SELECT id FROM budget_items WHERE id = $1', [parsedBudgetItemId]);
+      const project = await db.get('SELECT id, required_documents FROM budget_items WHERE id = $1', [parsedBudgetItemId]);
       if (!project) return res.status(404).json({ message: 'Linked AIP project not found.' });
+      const projChecklist = parseChecklist(project.required_documents, false);
+      if (projChecklist.length > 0 && projChecklist.every((c) => Boolean(c.checklist_only))) {
+        return res.status(400).json({ message: 'Infrastructure projects use compliance checklists only and do not accept PDF file attachments.' });
+      }
     }
 
     const isPublicVal = !parsedBudgetItemId && (is_public === 'true' || is_public === '1');

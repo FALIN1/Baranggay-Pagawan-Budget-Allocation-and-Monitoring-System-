@@ -1275,21 +1275,29 @@ router.post('/:id/checklist', authenticateToken, roleCheck(STAFF_ROLES), async (
 
     let checklist = parseChecklist(item.required_documents, false);
 
+    const isChecklistOnlyProj = checklist.length > 0 && checklist.every(c => Boolean(c.checklist_only));
+
     if (action === 'add') {
       if (checklist.some(c => c.label.toLowerCase() === targetLower)) {
         return res.status(400).json({ message: `"${trimmedLabel}" is already in this project's checklist.` });
       }
-      checklist.push({ label: trimmedLabel, checked: false });
+      checklist.push({
+        label: trimmedLabel,
+        checked: false,
+        ...(isChecklistOnlyProj ? { checklist_only: true } : {})
+      });
     } else if (action === 'toggle') {
       const idx = checklist.findIndex(c => c.label.toLowerCase() === targetLower);
       if (idx === -1) return res.status(404).json({ message: 'Checklist item not found.' });
       const nextChecked = checked !== undefined ? Boolean(checked) : !checklist[idx].checked;
-      const attachedFile = await db.get(
-        'SELECT id FROM documents WHERE budget_item_id = $1 AND COALESCE(is_archived, FALSE) = FALSE AND LOWER(requirement_label) = LOWER($2) LIMIT 1',
-        [item.id, checklist[idx].label]
-      );
-      if (nextChecked && !attachedFile) {
-        return res.status(400).json({ message: `Cannot check "${checklist[idx].label}" until a supporting document file is attached to it.` });
+      if (!checklist[idx].checklist_only && !isChecklistOnlyProj) {
+        const attachedFile = await db.get(
+          'SELECT id FROM documents WHERE budget_item_id = $1 AND COALESCE(is_archived, FALSE) = FALSE AND LOWER(requirement_label) = LOWER($2) LIMIT 1',
+          [item.id, checklist[idx].label]
+        );
+        if (nextChecked && !attachedFile) {
+          return res.status(400).json({ message: `Cannot check "${checklist[idx].label}" until a supporting document file is attached to it.` });
+        }
       }
       checklist[idx] = { ...checklist[idx], checked: nextChecked };
     } else if (action === 'remove') {
