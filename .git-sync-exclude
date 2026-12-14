@@ -1,0 +1,15 @@
+# BPBAMS Persistent Git Push Exclusions
+# Files or folder prefixes listed here are automatically skipped during `git push`.
+# Lines starting with # and blank lines are ignored.
+# To intentionally push a protected file later:
+#   - Run: git push -Include "path/to/file"
+#   - Or remove/comment out its line in this file.
+
+backend/src/app.js
+backend/src/config/security.js
+backend/src/utils/sdgs.js
+backend/src/utils/storage.js
+backend/.env copy.example
+backend/scripts/docx-xml-probe.js
+backend/scripts/m12-timing-probe.js
+backend/scripts/recover-local-storage-to-supabase.js
