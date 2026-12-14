@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { useSearchParams } from 'react-router-dom';
 import api from '../api';
@@ -115,6 +115,8 @@ export const Budget: React.FC = () => {
   const [sdgFilter, setSdgFilter] = useState(() => searchParams.get('sdg_id') || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
 
   // Project Details & Edit Item Modal states (no single-item creation)
   const [viewingItem, setViewingItem] = useState<BudgetItemWithSDGs | null>(null);
@@ -193,15 +195,18 @@ export const Budget: React.FC = () => {
   const fetchBudgetItems = async (options?: { silent?: boolean; forceRefresh?: boolean }): Promise<BudgetItemWithSDGs[]> => {
     const silent = options?.silent ?? false;
     const forceRefresh = options?.forceRefresh ?? false;
-    const yrKey = yearFilter && /^\d{4}$/.test(yearFilter) ? yearFilter : 'all';
-    const filterSuffix = `${deptFilter}|${statusFilter}|${sdgFilter}|${searchQuery}`;
+    const trimmedYear = yearFilter.trim();
+    if (trimmedYear !== '' && !/^\d{4}$/.test(trimmedYear)) {
+      return budgetItems;
+    }
+
+    const yrKey = trimmedYear ? trimmedYear : 'all';
+    const filterSuffix = `${deptFilter}|${statusFilter}|${sdgFilter}`;
     const cacheKey = buildCacheKey('budget', yrKey, filterSuffix);
 
     if (!forceRefresh) {
       const cached = getCachedEntry<BudgetItemWithSDGs[]>(cacheKey);
       if (cached) {
-        // Keep the AIP priority arrangement even for cached lists that may
-        // predate it; fresh API responses already arrive in this order.
         const prioritized = sortByAipPriority(cached.data);
         setBudgetItems(prioritized);
         setLoading(false);
@@ -211,23 +216,39 @@ export const Budget: React.FC = () => {
       }
     }
 
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+
     if (!silent && !getCachedEntry(cacheKey)) {
       setLoading(true);
     }
     setError(null);
     try {
       const res = await api.get(
-        `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(yearFilter)}&sdg_id=${encodeURIComponent(sdgFilter)}&search=${encodeURIComponent(searchQuery)}`
+        `/budget?department=${encodeURIComponent(deptFilter)}&status=${encodeURIComponent(statusFilter)}&year=${encodeURIComponent(trimmedYear)}&sdg_id=${encodeURIComponent(sdgFilter)}`,
+        { signal: controller.signal }
       );
+      if (seq !== fetchSeqRef.current) {
+        return [];
+      }
       const prioritized: BudgetItemWithSDGs[] = res.data || [];
       setBudgetItems(prioritized);
       setCachedEntry(cacheKey, prioritized, 'budget', yrKey);
       return prioritized;
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to fetch budget items.');
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+        return [];
+      }
+      if (seq === fetchSeqRef.current) {
+        setError(err.response?.data?.message || 'Failed to fetch budget items.');
+      }
       return [];
     } finally {
-      if (!silent) {
+      if (!silent && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
@@ -235,6 +256,11 @@ export const Budget: React.FC = () => {
 
   useEffect(() => {
     fetchAvailableYears();
+    return () => {
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -246,7 +272,7 @@ export const Budget: React.FC = () => {
 
   useEffect(() => {
     fetchBudgetItems();
-  }, [deptFilter, statusFilter, yearFilter, sdgFilter, searchQuery]);
+  }, [deptFilter, statusFilter, yearFilter, sdgFilter]);
 
   // Open Edit modal (existing project only)
   const handleEditClick = (item: BudgetItemWithSDGs) => {
@@ -705,14 +731,14 @@ export const Budget: React.FC = () => {
   };
 
   // Summary Metrics (AIP Planning only — used money is tracked in Expenditures)
-  const summary = budgetItems.reduce((acc, item) => {
+  const summary = useMemo(() => budgetItems.reduce((acc, item) => {
     acc.allocated += item.allocated_amount;
     acc.totalProjects += 1;
     if (['planned', 'ongoing', 'completed'].includes(item.status)) {
       acc.prioritized += 1;
     }
     return acc;
-  }, { allocated: 0, totalProjects: 0, prioritized: 0 });
+  }, { allocated: 0, totalProjects: 0, prioritized: 0 }), [budgetItems]);
 
   const bulkTotal = bulkRows.reduce((sum, r) => {
     const val = parseMoneyInput(r.allocated_amount);
@@ -1041,7 +1067,10 @@ export const Budget: React.FC = () => {
           data={budgetItems}
           loading={loading}
           searchPlaceholder="Search budget items..."
-          searchKeys={['aip_reference_code', 'title', 'funding_source']}
+          searchKeys={['aip_reference_code', 'title', 'department', 'category', 'funding_source', 'description']}
+          searchValue={searchQuery}
+          onSearchChange={setSearchQuery}
+          resetPageKey={`${yearFilter}|${deptFilter}|${statusFilter}|${sdgFilter}|${searchQuery}`}
         />
       </div>
 

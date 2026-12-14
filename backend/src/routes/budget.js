@@ -123,34 +123,37 @@ router.get('/', authenticateToken, async (req, res) => {
     if (isResident) {
       query += " AND b.approval_status = 'Approved' AND b.status != 'cancelled'";
     }
-    if (department) {
-      params.push(department);
-      query += ` AND b.department = $${params.length}`;
+    if (department && String(department).trim() !== '' && String(department).trim().toLowerCase() !== 'all') {
+      params.push(String(department).trim());
+      query += ` AND LOWER(TRIM(COALESCE(b.department, ''))) = LOWER($${params.length})`;
     }
-    if (status) {
+    if (status && String(status).trim() !== '' && String(status).trim().toLowerCase() !== 'all') {
       const normalizedFilter = String(status).trim().toLowerCase();
       if (normalizedFilter === 'not_yet_started' || normalizedFilter === 'not yet started' || normalizedFilter === 'planned') {
-        query += " AND b.status IN ('pending_documents', 'planned')";
+        query += " AND LOWER(TRIM(COALESCE(b.status, ''))) IN ('pending_documents', 'planned')";
       } else {
         params.push(normalizedFilter);
-        query += ` AND b.status = $${params.length}`;
+        query += ` AND LOWER(TRIM(COALESCE(b.status, ''))) = $${params.length}`;
       }
     }
-    if (approval_status) {
-      params.push(approval_status);
-      query += ` AND COALESCE(b.approval_status, 'Draft') = $${params.length}`;
+    if (approval_status && String(approval_status).trim() !== '' && String(approval_status).trim().toLowerCase() !== 'all') {
+      params.push(String(approval_status).trim());
+      query += ` AND LOWER(TRIM(COALESCE(b.approval_status, 'Draft'))) = LOWER($${params.length})`;
     }
     if (String(approved_only).toLowerCase() === 'true' || approved_only === '1') {
       query += " AND b.approval_status = 'Approved' AND b.status != 'cancelled'";
     }
-    if (year) {
-      params.push(parseInt(year, 10));
-      query += ` AND b.aip_year = $${params.length}`;
+    if (year !== undefined && String(year).trim() !== '' && String(year).trim().toLowerCase() !== 'all') {
+      const parsedYear = parseInt(String(year).trim(), 10);
+      if (!Number.isNaN(parsedYear)) {
+        params.push(parsedYear);
+        query += ` AND b.aip_year = $${params.length}`;
+      }
     }
-    if (search) {
-      params.push(`%${search}%`);
+    if (search && String(search).trim() !== '') {
+      params.push(`%${String(search).trim()}%`);
       const p = `$${params.length}`;
-      query += ` AND (COALESCE(b.aip_reference_code, '') ILIKE ${p} OR b.title ILIKE ${p} OR COALESCE(b.description, '') ILIKE ${p} OR COALESCE(b.funding_source, '') ILIKE ${p})`;
+      query += ` AND (COALESCE(b.aip_reference_code, '') ILIKE ${p} OR COALESCE(b.title, '') ILIKE ${p} OR COALESCE(b.department, '') ILIKE ${p} OR COALESCE(b.category, '') ILIKE ${p} OR COALESCE(b.funding_source, '') ILIKE ${p} OR COALESCE(b.description, '') ILIKE ${p})`;
     }
     if (sdg_id !== undefined && String(sdg_id).trim() !== '') {
       const sdgStr = String(sdg_id).trim().toLowerCase();
@@ -177,23 +180,27 @@ router.get('/', authenticateToken, async (req, res) => {
         b.id ASC
     `;
 
-    const [items, revCounts, creatorIds] = await Promise.all([
-      db.all(query, params),
-      db.all(`
-        SELECT budget_item_id,
-               COUNT(CASE WHEN status IN ('Submitted','Under Review','In Progress','Return for Compliance','Returned for Correction') THEN 1 END)::int AS pending_revisions,
-               COUNT(CASE WHEN status = 'Approved' THEN 1 END)::int AS approved_revisions
-        FROM aip_budget_revisions
-        GROUP BY budget_item_id
-      `),
-      getCreatorIdSet(db)
-    ]);
-    const revMap = new Map(revCounts.map(r => [r.budget_item_id, r]));
+    const items = await db.all(query, params);
+    if (items.length === 0) {
+      return res.json([]);
+    }
 
-    const [withSdgs, docSummaryMap] = await Promise.all([
+    const itemIds = items.map(i => i.id);
+    const [revCounts, creatorIds, withSdgs, docSummaryMap] = await Promise.all([
+      db.all(
+        `SELECT budget_item_id,
+                COUNT(CASE WHEN status IN ('Submitted','Under Review','In Progress','Return for Compliance','Returned for Correction') THEN 1 END)::int AS pending_revisions,
+                COUNT(CASE WHEN status = 'Approved' THEN 1 END)::int AS approved_revisions
+         FROM aip_budget_revisions
+         WHERE budget_item_id = ANY($1::int[])
+         GROUP BY budget_item_id`,
+        [itemIds]
+      ),
+      getCreatorIdSet(db),
       attachSdgsToProjects(items),
       getProjectDocSummaryMap(items)
     ]);
+    const revMap = new Map(revCounts.map(r => [r.budget_item_id, r]));
 
     // Memoize funding status per (aip_year, approval_status, funding_source) within this request
     const fundingStatusCache = new Map();
