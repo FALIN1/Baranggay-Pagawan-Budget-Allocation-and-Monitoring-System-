@@ -179,12 +179,17 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     projParams
   );
 
+  const fundingStatusCache = new Map();
   const byProject = [];
   for (const p of rawProjects) {
+    const cacheKey = String(p.approval_status || 'Draft');
+    if (!fundingStatusCache.has(cacheKey)) {
+      fundingStatusCache.set(cacheKey, await computeAipFundingStatus(yr, p.approval_status));
+    }
     byProject.push({
       ...p,
       implementation_status: formatImplementationStatus(p.status),
-      funding_status: await computeAipFundingStatus(yr, p.approval_status)
+      funding_status: fundingStatusCache.get(cacheKey)
     });
   }
 

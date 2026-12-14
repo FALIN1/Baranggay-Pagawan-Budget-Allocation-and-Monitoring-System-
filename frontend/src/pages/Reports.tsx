@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
@@ -31,13 +31,17 @@ export const Reports: React.FC = () => {
 
   // Live financial monitoring breakdown
   const [liveYear, setLiveYear] = useState<number>(2025);
+  const [liveYearInput, setLiveYearInput] = useState<string>('2025');
   const [liveQuarter, setLiveQuarter] = useState<string>('');
   const [liveDept, setLiveDept] = useState<string>('');
   const [liveFundSource, setLiveFundSource] = useState<string>('');
   const [liveExpStatus, setLiveExpStatus] = useState<string>('');
   const [liveData, setLiveData] = useState<any>(null);
-  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveLoading, setLiveLoading] = useState(true);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const [liveTab, setLiveTab] = useState<'overview' | 'projects' | 'income' | 'funds' | 'revisions'>('overview');
+  const liveRequestIdRef = useRef(0);
+  const liveAbortRef = useRef<AbortController | null>(null);
 
   // Modals
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -99,7 +103,15 @@ export const Reports: React.FC = () => {
   };
 
   const fetchLiveSummary = async () => {
+    const reqId = ++liveRequestIdRef.current;
+    if (liveAbortRef.current) {
+      liveAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    liveAbortRef.current = controller;
+
     setLiveLoading(true);
+    setLiveError(null);
     try {
       const params = new URLSearchParams();
       params.set('year', String(liveYear));
@@ -107,17 +119,34 @@ export const Reports: React.FC = () => {
       if (liveDept) params.set('department', liveDept);
       if (liveFundSource) params.set('funding_source', liveFundSource);
       if (liveExpStatus) params.set('approval_status', liveExpStatus);
-      const res = await api.get(`/reports/live-summary?${params.toString()}`);
-      setLiveData(res.data);
-    } catch (err) {
+      const res = await api.get(`/reports/live-summary?${params.toString()}`, {
+        signal: controller.signal
+      });
+      if (reqId === liveRequestIdRef.current) {
+        setLiveData(res.data || null);
+        setLiveError(null);
+      }
+    } catch (err: any) {
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') {
+        return;
+      }
       console.error('Failed to load live summary:', err);
+      if (reqId === liveRequestIdRef.current) {
+        setLiveData(null);
+        setLiveError(err?.response?.data?.message || 'Unable to load financial summary records from the database.');
+      }
     } finally {
-      setLiveLoading(false);
+      if (reqId === liveRequestIdRef.current) {
+        setLiveLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchReports();
+    return () => {
+      liveAbortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -171,7 +200,7 @@ export const Reports: React.FC = () => {
 
   const columns = [
     {
-      header: 'Period / Year',
+      header: 'PERIOD / YEAR',
       accessor: 'title',
       render: (row: any) => (
         <div>
@@ -181,22 +210,22 @@ export const Reports: React.FC = () => {
       )
     },
     {
-      header: 'Approved AIP',
+      header: 'AIP ALLOCATED BUDGET',
       accessor: 'approved_budget',
       render: (row: any) => formatCurrency(row.approved_budget ?? row.total_budget)
     },
     {
-      header: 'Actual Income',
+      header: 'NTA RECEIVED',
       accessor: 'total_income',
       render: (row: any) => <span className="font-semibold text-green-600">+{formatCurrency(row.total_income)}</span>
     },
     {
-      header: 'Actual Spent',
+      header: 'ACTUAL EXPENDITURES',
       accessor: 'total_expenditure',
       render: (row: any) => <span className="font-semibold text-red-600">-{formatCurrency(row.total_expenditure)}</span>
     },
     {
-      header: 'Cash Balance',
+      header: 'REMAINING FUNDS',
       render: (row: any) => {
         const net = row.available_balance ?? row.available_fund_balance ?? ((row.total_income || 0) - (row.total_expenditure || 0));
         return (
@@ -207,12 +236,12 @@ export const Reports: React.FC = () => {
       }
     },
     {
-      header: 'Status',
+      header: 'STATUS',
       accessor: 'status',
       render: (row: BudgetReport) => <Badge text={row.status} variant={row.status === 'published' ? 'green' : 'gray'} />
     },
     {
-      header: 'Actions',
+      header: 'ACTIONS',
       render: (row: BudgetReport) => (
         <div className="flex items-center gap-1.5">
           <button
@@ -291,7 +320,7 @@ export const Reports: React.FC = () => {
                 Live Financial Monitoring Summary (FY {liveYear}{liveQuarter ? ` Q${liveQuarter}` : ''})
               </h3>
               <p className="text-[11px] text-gray-500">
-                Calculated directly from verified Income, Approved AIP, Expenditures, Fund Status, and Budget Revisions.
+                Calculated directly from verified AIP Allocated Budget, NTA Received, Actual Expenditures, Remaining Funds, and Budget Revisions.
               </p>
             </div>
           </div>
@@ -301,8 +330,21 @@ export const Reports: React.FC = () => {
               type="number"
               min={1900}
               max={9999}
-              value={liveYear}
-              onChange={(e) => setLiveYear(parseInt(e.target.value, 10) || new Date().getFullYear())}
+              value={liveYearInput}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setLiveYearInput(raw);
+                const parsed = parseInt(raw, 10);
+                if (/^\d{4}$/.test(raw) && parsed >= 1900 && parsed <= 9999) {
+                  setLiveYear(parsed);
+                }
+              }}
+              onBlur={() => {
+                const parsed = parseInt(liveYearInput, 10);
+                if (!/^\d{4}$/.test(liveYearInput) || parsed < 1900 || parsed > 9999) {
+                  setLiveYearInput(String(liveYear));
+                }
+              }}
               className="w-24 px-2.5 py-1.5 border border-gray-300 rounded-lg text-xs font-bold"
             />
             <select
@@ -347,17 +389,39 @@ export const Reports: React.FC = () => {
           </div>
         </div>
 
-        {liveLoading || !liveSum ? (
+        {liveLoading ? (
           <p className="text-xs text-gray-400 py-4 text-center">Calculating database records...</p>
+        ) : liveError ? (
+          <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-center space-y-2">
+            <p className="text-xs font-semibold text-red-700">{liveError}</p>
+            <button
+              type="button"
+              onClick={fetchLiveSummary}
+              className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-lg transition-colors focus:outline-none"
+            >
+              Retry
+            </button>
+          </div>
+        ) : !liveSum ? (
+          <div className="py-4 text-center space-y-2">
+            <p className="text-xs text-gray-500">No financial records found for FY {liveYear}{liveQuarter ? ` Q${liveQuarter}` : ''}.</p>
+            <button
+              type="button"
+              onClick={fetchLiveSummary}
+              className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-lg transition-colors focus:outline-none"
+            >
+              Refresh
+            </button>
+          </div>
         ) : (
           <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
               <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-lg">
-                <span className="text-[10px] font-bold uppercase text-gray-500 block">Actual Income Received</span>
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">NTA Received</span>
                 <span className="text-base font-extrabold text-green-700">{formatCurrency(liveSum.actualIncomeReceived)}</span>
               </div>
               <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg">
-                <span className="text-[10px] font-bold uppercase text-gray-500 block">Approved AIP Allocation</span>
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">AIP Allocated Budget</span>
                 <span className="text-base font-extrabold text-blue-800">{formatCurrency(liveSum.approvedAipAllocation)}</span>
                 <span className="text-[10px] text-gray-500 block">Status: {liveSum.aipStatus}</span>
               </div>
@@ -367,10 +431,10 @@ export const Reports: React.FC = () => {
                 <span className="text-[10px] text-amber-700 block">Pending: {formatCurrency(liveSum.pendingExpenditures)}</span>
               </div>
               <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-lg">
-                <span className="text-[10px] font-bold uppercase text-gray-500 block">Available Cash Balance</span>
+                <span className="text-[10px] font-bold uppercase text-gray-500 block">Remaining Funds</span>
                 <span className="text-base font-extrabold text-purple-800">{formatCurrency(liveSum.actualAvailableFundBalance)}</span>
                 <span className="text-[10px] text-gray-500 block">
-                  Revisions: {liveSum.approvedRevisionsCount} App / {liveSum.pendingRevisionsCount} Pend
+                  Budget Revisions: {liveSum.approvedRevisionsCount} App / {liveSum.pendingRevisionsCount} Pend
                 </span>
               </div>
             </div>
@@ -409,7 +473,9 @@ export const Reports: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {liveData.byDepartment.map((d: any) => (
+                    {liveData.byDepartment.length === 0 ? (
+                      <tr><td colSpan={5} className="py-4 text-center text-gray-400">No department allocations found for this filter.</td></tr>
+                    ) : liveData.byDepartment.map((d: any) => (
                       <tr key={d.department}>
                         <td className="py-2 pr-3 font-semibold text-gray-800">{d.department} ({d.project_count})</td>
                         <td className="py-2 pr-3 text-right text-gray-600">{formatCurrency(d.original_allocated)}</td>
@@ -434,7 +500,9 @@ export const Reports: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {liveData.byFundingSource.map((f: any) => (
+                    {liveData.byFundingSource.length === 0 ? (
+                      <tr><td colSpan={5} className="py-4 text-center text-gray-400">No funding source records found for this filter.</td></tr>
+                    ) : liveData.byFundingSource.map((f: any) => (
                       <tr key={f.fund_name}>
                         <td className="py-2 pr-3 font-semibold text-gray-800">{f.fund_name}</td>
                         <td className="py-2 pr-3 text-right text-green-700">{formatCurrency(f.received_amount)}</td>
@@ -489,7 +557,9 @@ export const Reports: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {liveData.byProject.map((p: any) => (
+                    {liveData.byProject.length === 0 ? (
+                      <tr><td colSpan={8} className="py-4 text-center text-gray-400">No AIP projects found for this filter.</td></tr>
+                    ) : liveData.byProject.map((p: any) => (
                       <tr key={p.id}>
                         <td className="py-2 pr-3 font-semibold text-gray-800 max-w-[200px] truncate">{p.title}</td>
                         <td className="py-2 pr-3">{p.approval_status}</td>
@@ -614,19 +684,19 @@ export const Reports: React.FC = () => {
             ) : previewStats ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-bold text-gray-700">
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">Approved AIP</p>
+                  <p className="text-[9px] text-gray-400 uppercase">AIP Allocated Budget</p>
                   <p className="text-sm font-bold mt-0.5 text-brand-secondary">{formatCurrency(previewStats.approvedAipAllocation)}</p>
                 </div>
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">Actual Income</p>
+                  <p className="text-[9px] text-gray-400 uppercase">NTA Received</p>
                   <p className="text-sm font-bold mt-0.5 text-green-600">{formatCurrency(previewStats.actualIncomeReceived)}</p>
                 </div>
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">Approved Exp.</p>
+                  <p className="text-[9px] text-gray-400 uppercase">Actual Expenditures</p>
                   <p className="text-sm font-bold mt-0.5 text-red-600">{formatCurrency(previewStats.totalActualExpenditures)}</p>
                 </div>
                 <div>
-                  <p className="text-[9px] text-gray-400 uppercase">Available Balance</p>
+                  <p className="text-[9px] text-gray-400 uppercase">Remaining Funds</p>
                   <p className="text-sm font-bold mt-0.5 text-purple-700">{formatCurrency(previewStats.actualAvailableFundBalance)}</p>
                 </div>
               </div>
@@ -723,11 +793,11 @@ export const Reports: React.FC = () => {
                 <h3 className="text-xs font-bold text-brand-secondary uppercase tracking-wider">Financial Summary</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4 text-xs font-semibold">
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Approved AIP Budget:</span>
+                    <span className="text-gray-400 uppercase">AIP Allocated Budget:</span>
                     <span className="font-bold">{formatCurrency(viewingReport.approved_budget ?? viewingReport.total_budget)}</span>
                   </div>
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Actual Income Received:</span>
+                    <span className="text-gray-400 uppercase">NTA Received:</span>
                     <span className="font-bold text-green-600">{formatCurrency(viewingReport.total_income)}</span>
                   </div>
                   <div className="flex justify-between border-b pb-1">
@@ -735,7 +805,7 @@ export const Reports: React.FC = () => {
                     <span className="font-bold text-red-600">{formatCurrency(viewingReport.total_expenditure)}</span>
                   </div>
                   <div className="flex justify-between border-b pb-1">
-                    <span className="text-gray-400 uppercase">Available Cash Balance:</span>
+                    <span className="text-gray-400 uppercase">Remaining Funds:</span>
                     <span className="font-bold text-green-700">
                       {formatCurrency(viewingReport.available_balance ?? viewingReport.available_fund_balance ?? ((viewingReport.total_income || 0) - (viewingReport.total_expenditure || 0)))}
                     </span>
