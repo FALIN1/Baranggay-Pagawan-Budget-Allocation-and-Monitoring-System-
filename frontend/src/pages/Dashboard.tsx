@@ -251,7 +251,7 @@ export const Dashboard: React.FC = () => {
             <Wallet size={22} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Approved AIP</p>
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">AIP Allocated Budget</p>
             <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.totalBudget)}</p>
           </div>
         </div>
@@ -262,7 +262,7 @@ export const Dashboard: React.FC = () => {
             <TrendingUp size={22} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Income Received</p>
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">NTA Received</p>
             <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.totalIncome)}</p>
           </div>
         </div>
@@ -273,7 +273,7 @@ export const Dashboard: React.FC = () => {
             <TrendingDown size={22} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Actual Spent</p>
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Actual Expenditures</p>
             <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.totalExpenditure)}</p>
           </div>
         </div>
@@ -284,7 +284,7 @@ export const Dashboard: React.FC = () => {
             <DollarSign size={22} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Available Cash</p>
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Remaining Funds</p>
             <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : formatCurrency(safeStats.availableFunds)}</p>
           </div>
         </div>
@@ -306,7 +306,7 @@ export const Dashboard: React.FC = () => {
             <FolderKanban size={22} />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Active Projects</p>
+            <p className="text-[11px] text-gray-400 font-bold uppercase tracking-normal leading-tight break-words">Ongoing Projects</p>
             <p className="text-sm font-bold text-gray-850 truncate">{loading && !stats ? '...' : safeStats.activeProjects}</p>
           </div>
         </div>
@@ -410,7 +410,7 @@ export const Dashboard: React.FC = () => {
               className="flex items-center gap-2 px-4 py-2.5 bg-slate-700 text-white text-xs font-bold rounded-lg hover:bg-slate-850 transition-colors"
             >
               <FileSpreadsheet size={16} />
-              <span>Generate Reports</span>
+              <span>Upload Reports</span>
             </button>
           )}
         </div>
