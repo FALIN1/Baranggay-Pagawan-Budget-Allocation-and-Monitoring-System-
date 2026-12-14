@@ -74,6 +74,7 @@ interface PreviewDataResponse {
 interface DocumentPreviewModalProps {
   docId: number | null;
   initialTitle?: string;
+  resourceBase?: string;
   onClose: () => void;
   onUpdated?: () => void;
 }
@@ -81,6 +82,7 @@ interface DocumentPreviewModalProps {
 export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
   docId,
   initialTitle,
+  resourceBase = '/documents',
   onClose,
   onUpdated
 }) => {
@@ -142,14 +144,14 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     const existing = inFlightBytesRef.current.get(cacheKey);
     if (existing) return existing;
     const req = api
-      .get(`/documents/${targetId}/preview`, { responseType: 'arraybuffer' })
+      .get(`${resourceBase}/${targetId}/preview`, { responseType: 'arraybuffer' })
       .then((res) => res.data as ArrayBuffer)
       .finally(() => {
         inFlightBytesRef.current.delete(cacheKey);
       });
     inFlightBytesRef.current.set(cacheKey, req);
     return req;
-  }, []);
+  }, [resourceBase]);
 
   const loadDocumentPreview = useCallback(async (targetId: number) => {
     setLoading(true);
@@ -170,7 +172,7 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
     });
 
     try {
-      const res = await api.get<PreviewDataResponse>(`/documents/${targetId}/preview-data`);
+      const res = await api.get<PreviewDataResponse>(`${resourceBase}/${targetId}/preview-data`);
       const payload = res.data;
       setData(payload);
 
@@ -397,7 +399,8 @@ export const DocumentPreviewModal: React.FC<DocumentPreviewModalProps> = ({
       await downloadAuthenticatedDocument({
         docId: data.id,
         title: data.original_filename || data.title,
-        filePath: data.file_path
+        filePath: data.file_path,
+        resourceBase
       });
     } catch (err: any) {
       setActionMsg({ type: 'error', text: err?.message || 'Failed to download document.' });

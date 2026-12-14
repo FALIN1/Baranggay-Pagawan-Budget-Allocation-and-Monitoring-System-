@@ -131,18 +131,31 @@ export interface Document {
 export interface BudgetReport {
   id: number;
   title: string;
+  category?: string;
+  report_source?: 'generated' | 'uploaded';
   period: string;
   year: number;
   quarter?: number | null;
   total_income?: number;
   total_expenditure?: number;
   total_budget?: number;
+  total_released?: number;
+  available_balance?: number;
+  pending_expenditure?: number;
   status: 'draft' | 'published';
+  description?: string;
   content?: string;
+  file_name?: string;
+  file_path?: string;
+  mime_type?: string;
+  file_size?: number;
+  uploaded_by?: number;
+  uploaded_by_name?: string;
   published_by?: number;
   published_by_name?: string;
   published_at?: string;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface FundStatus {

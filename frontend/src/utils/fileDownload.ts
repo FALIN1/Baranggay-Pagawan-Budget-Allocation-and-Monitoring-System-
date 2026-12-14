@@ -33,6 +33,7 @@ export interface DownloadOptions {
   title?: string;
   filePath?: string;
   variant?: 'original' | 'redacted';
+  resourceBase?: string;
   onProgress?: (percent: number | null) => void;
 }
 
@@ -45,12 +46,13 @@ export async function downloadAuthenticatedDocument({
   title = 'document',
   filePath = '',
   variant,
+  resourceBase = '/documents',
   onProgress,
 }: DownloadOptions): Promise<string> {
   let response;
   try {
     const query = variant ? `?variant=${variant}` : '';
-    response = await api.get(`/documents/${docId}/download${query}`, {
+    response = await api.get(`${resourceBase}/${docId}/download${query}`, {
       responseType: 'blob',
       timeout: 60000,
       onDownloadProgress: (evt) => {

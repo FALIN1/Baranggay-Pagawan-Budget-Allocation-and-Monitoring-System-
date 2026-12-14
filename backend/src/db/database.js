@@ -696,9 +696,21 @@ async function runSchemaInitialization() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_payload TEXT;
     ALTER TABLE documents ADD COLUMN IF NOT EXISTS preview_updated_at TIMESTAMPTZ;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS category TEXT DEFAULT 'Budget Report';
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS report_source TEXT DEFAULT 'generated';
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS description TEXT;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS file_name TEXT;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS file_path TEXT;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS storage_bucket TEXT;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS mime_type TEXT;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS file_size INTEGER;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS sha256_hash TEXT;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    ALTER TABLE budget_reports ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
   `);
   await db.exec(`
     CREATE INDEX IF NOT EXISTS idx_documents_process_status ON documents(process_status, process_updated_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_budget_reports_year_cat ON budget_reports(year, category);
   `);
   await backfillAipReferenceCodesFromDescription();
   await db.run(
