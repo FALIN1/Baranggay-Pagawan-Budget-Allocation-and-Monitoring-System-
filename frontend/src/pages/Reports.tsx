@@ -276,7 +276,7 @@ export const Reports: React.FC = () => {
             className="flex items-center justify-center gap-2 px-4 py-2 bg-brand-primary text-white text-xs font-bold rounded-lg hover:bg-brand-primary/95 transition-colors focus:outline-none shadow-sm min-h-[38px] w-full sm:w-auto"
           >
             <Plus size={16} />
-            <span>Generate Report</span>
+            <span>Upload Reports</span>
           </button>
         )}
       </div>

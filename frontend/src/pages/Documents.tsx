@@ -292,7 +292,7 @@ export const Documents: React.FC = () => {
       {/* Top Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Official Document Library</h1>
+          <h1 className="text-xl sm:text-2xl font-bold text-gray-800">Official Documents</h1>
           <p className="text-xs sm:text-sm text-gray-500">Manage government clearances, resolutions, budgets, and transparency reports.</p>
         </div>
 
