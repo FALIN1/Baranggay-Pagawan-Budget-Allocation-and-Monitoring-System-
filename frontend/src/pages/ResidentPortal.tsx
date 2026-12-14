@@ -5,6 +5,7 @@ import { BudgetReport, Document as DocType, DashboardStats } from '../types';
 import { formatCurrency, formatDate, formatBytes } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, FALLBACK_FISCAL_YEARS, normalizeFiscalYears } from '../utils/fiscalYears';
 import { exportTableToPDF } from '../utils/exporters';
 import { UN_SDGS, getSdgMeta, BudgetItemWithSDGs, SDGDashboardSummary } from '../utils/sdgs';
 import { SDGBadges, ProjectDetailsModal } from '../components/SDGComponents';
@@ -37,8 +38,8 @@ export const ResidentPortal: React.FC = () => {
 
   // Tabs: dashboard, reports, documents, about
   const [activeTab, setActiveTab] = useState<'dashboard' | 'reports' | 'documents' | 'about'>('dashboard');
-  const [selectedYear, setSelectedYear] = useState<number>(2024);
-  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_FISCAL_YEAR);
+  const [availableYears, setAvailableYears] = useState<number[]>(FALLBACK_FISCAL_YEARS);
   const userSelectedYearRef = useRef(false);
 
   // Modals
@@ -103,7 +104,7 @@ export const ResidentPortal: React.FC = () => {
       setCachedEntry(docsKey, docsRes.data, 'documents', 'all');
 
       if (Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
-        setAvailableYears(yearsRes.data);
+        setAvailableYears(normalizeFiscalYears(yearsRes.data));
       }
 
       const latestAipYear = Number(statsRes.data?.latestAipYear || 0);

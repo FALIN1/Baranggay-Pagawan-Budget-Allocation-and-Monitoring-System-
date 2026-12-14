@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { DashboardStats, DashboardCharts } from '../types';
 import { formatCurrency, formatDate, formatImplementationStatus, getImplementationBadgeVariant } from '../utils/formatters';
 import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, FALLBACK_FISCAL_YEARS, normalizeFiscalYears } from '../utils/fiscalYears';
 import { hasPermission } from '../utils/permissions';
 import { 
   BarChart, Bar, LineChart, Line, PieChart, Pie, Cell, 
@@ -26,16 +27,16 @@ export const Dashboard: React.FC = () => {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [charts, setCharts] = useState<DashboardCharts | null>(null);
   const [sdgSummary, setSdgSummary] = useState<SDGDashboardSummary | null>(null);
-  const [sdgYear, setSdgYear] = useState<string>('2024');
+  const [sdgYear, setSdgYear] = useState<string>(String(DEFAULT_FISCAL_YEAR));
   const [sdgLoading, setSdgLoading] = useState(false);
   const [selectedSdg, setSelectedSdg] = useState<SDGSummaryRow | null>(null);
   const [sdgProjects, setSdgProjects] = useState<BudgetItemWithSDGs[]>([]);
   const [sdgProjectsLoading, setSdgProjectsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [selectedYear, setSelectedYear] = useState(2024);
+  const [selectedYear, setSelectedYear] = useState(DEFAULT_FISCAL_YEAR);
   const [selectedDepartment, setSelectedDepartment] = useState('');
   const [yearDepartments, setYearDepartments] = useState<string[]>([]);
-  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [availableYears, setAvailableYears] = useState<number[]>(FALLBACK_FISCAL_YEARS);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
   const userSelectedYearRef = useRef(false);
@@ -100,8 +101,9 @@ export const Dashboard: React.FC = () => {
         setCachedEntry(chartsKey, chartsRes.data, 'dashboard', selectedYear);
 
         if (Array.isArray(yearsRes.data) && yearsRes.data.length > 0) {
-          setAvailableYears(yearsRes.data);
-          setCachedEntry(yearsKey, yearsRes.data, 'dashboard', 'all');
+          const ordered = normalizeFiscalYears(yearsRes.data);
+          setAvailableYears(ordered);
+          setCachedEntry(yearsKey, ordered, 'dashboard', 'all');
         }
         const depts = Array.isArray(ctxRes.data?.departments) ? ctxRes.data.departments : [];
         setYearDepartments(depts);

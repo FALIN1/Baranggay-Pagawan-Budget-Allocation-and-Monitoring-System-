@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatCurrency, formatBytes, formatDate, formatImplementationStatus, getImplementationBadgeVariant, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, FALLBACK_FISCAL_YEARS, normalizeFiscalYears } from '../utils/fiscalYears';
 import { sortByAipPriority } from '../utils/aipPriority';
 import {
   parseOfficialAIPFile,
@@ -111,10 +112,10 @@ export const Budget: React.FC = () => {
   // Filters
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [yearFilter, setYearFilter] = useState(() => searchParams.get('year') || '');
+  const [yearFilter, setYearFilter] = useState(() => searchParams.get('year') || String(DEFAULT_FISCAL_YEAR));
   const [sdgFilter, setSdgFilter] = useState(() => searchParams.get('sdg_id') || '');
   const [searchQuery, setSearchQuery] = useState('');
-  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [availableYears, setAvailableYears] = useState<number[]>(FALLBACK_FISCAL_YEARS);
   const fetchAbortRef = useRef<AbortController | null>(null);
   const fetchSeqRef = useRef(0);
 
@@ -185,7 +186,7 @@ export const Budget: React.FC = () => {
     try {
       const res = await api.get('/dashboard/years');
       if (Array.isArray(res.data) && res.data.length > 0) {
-        setAvailableYears(res.data);
+        setAvailableYears(normalizeFiscalYears(res.data));
       }
     } catch {
       // Keep default fallback years

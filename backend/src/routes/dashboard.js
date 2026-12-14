@@ -182,8 +182,7 @@ router.get('/sdg-summary', authenticateToken, async (req, res) => {
 router.get('/years', authenticateToken, async (req, res) => {
   try {
     const yearSet = new Set();
-    const currentYear = new Date().getFullYear();
-    for (let y = 2020; y <= currentYear + 5; y++) {
+    for (let y = 2020; y <= 2025; y++) {
       yearSet.add(y);
     }
 
@@ -204,7 +203,11 @@ router.get('/years', authenticateToken, async (req, res) => {
       }
     }
 
-    res.json(Array.from(yearSet).sort((a, b) => a - b));
+    const sortedDesc = Array.from(yearSet).sort((a, b) => b - a);
+    const ordered = sortedDesc.includes(2025)
+      ? [2025, ...sortedDesc.filter((y) => y !== 2025)]
+      : sortedDesc;
+    res.json(ordered);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: 'Error retrieving fiscal years.' });

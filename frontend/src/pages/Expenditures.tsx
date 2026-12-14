@@ -7,6 +7,7 @@ import { ExpenditureRecord, BudgetItem } from '../types';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear, invalidateModule } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, FALLBACK_FISCAL_YEARS, normalizeFiscalYears } from '../utils/fiscalYears';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -58,13 +59,13 @@ export const Expenditures: React.FC = () => {
   const [actionLoading, setActionLoading] = useState<number | null>(null);
 
   // Filters
-  const [yearFilter, setYearFilter] = useState('');
+  const [yearFilter, setYearFilter] = useState(String(DEFAULT_FISCAL_YEAR));
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [availableYears, setAvailableYears] = useState<number[]>(FALLBACK_FISCAL_YEARS);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -166,7 +167,7 @@ export const Expenditures: React.FC = () => {
       }
       setBudgetItems(filterEligibleProjects(budgetRes.data));
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
-        setAvailableYears(yrsRes.data);
+        setAvailableYears(normalizeFiscalYears(yrsRes.data));
       }
     } catch (err) {
       console.error('Failed to load expenditures:', err);

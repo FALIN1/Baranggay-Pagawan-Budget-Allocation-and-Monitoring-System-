@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { FundStatus } from '../types';
 import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear, invalidateModule } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, FALLBACK_FISCAL_YEARS, normalizeFiscalYears } from '../utils/fiscalYears';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
 import {
@@ -65,9 +66,9 @@ export const Funds: React.FC = () => {
   const [allFunds, setAllFunds] = useState<EnrichedFund[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Selected Fiscal Year Box ('' = show separated Fiscal Year Boxes; e.g. '2025' = show only FY 2025 funds)
-  const [selectedYear, setSelectedYear] = useState('');
-  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  // Selected Fiscal Year Box (defaults to 2025 when available; '' = all Fiscal Year Boxes)
+  const [selectedYear, setSelectedYear] = useState(String(DEFAULT_FISCAL_YEAR));
+  const [availableYears, setAvailableYears] = useState<number[]>(FALLBACK_FISCAL_YEARS);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -76,7 +77,7 @@ export const Funds: React.FC = () => {
   const [isReleaseModalOpen, setIsReleaseModalOpen] = useState(false);
   const [releaseForm, setReleaseForm] = useState({
     funding_source: 'General Fund',
-    fiscal_year: new Date().getFullYear(),
+    fiscal_year: DEFAULT_FISCAL_YEAR,
     amount: '',
     release_date: new Date().toISOString().slice(0, 10),
     reference_number: '',
@@ -92,7 +93,7 @@ export const Funds: React.FC = () => {
       funding_type: 'General Fund',
       total_amount: 0,
       available_amount: 0,
-      fiscal_year: new Date().getFullYear()
+      fiscal_year: DEFAULT_FISCAL_YEAR
     }
   });
 
@@ -101,8 +102,13 @@ export const Funds: React.FC = () => {
     const cached = !forceRefresh ? getCachedEntry<EnrichedFund[]>(cacheKey) : null;
     if (cached) {
       setAllFunds(cached.data);
-      const boxYears = Array.from(new Set((cached.data || []).map((f: EnrichedFund) => Number(f.fiscal_year)).filter(Boolean))).sort((a: any, b: any) => b - a) as number[];
-      if (boxYears.length > 0) setAvailableYears(boxYears);
+      const boxYears = normalizeFiscalYears((cached.data || []).map((f: EnrichedFund) => Number(f.fiscal_year)).filter(Boolean));
+      if (boxYears.length > 0) {
+        setAvailableYears(boxYears);
+        if (selectedYear === String(DEFAULT_FISCAL_YEAR) && !boxYears.includes(DEFAULT_FISCAL_YEAR)) {
+          setSelectedYear('');
+        }
+      }
       setLoading(false);
       if (cached.isFresh) return;
     } else {
@@ -116,11 +122,14 @@ export const Funds: React.FC = () => {
       ]);
       setAllFunds(res.data);
       setCachedEntry(cacheKey, res.data, 'funds', 'all');
+      const boxYears = normalizeFiscalYears((res.data || []).map((f: EnrichedFund) => Number(f.fiscal_year)).filter(Boolean));
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
-        setAvailableYears(yrsRes.data);
-      } else {
-        const boxYears = Array.from(new Set((res.data || []).map((f: EnrichedFund) => Number(f.fiscal_year)).filter(Boolean))).sort((a: any, b: any) => b - a) as number[];
-        if (boxYears.length > 0) setAvailableYears(boxYears);
+        setAvailableYears(normalizeFiscalYears(yrsRes.data));
+      } else if (boxYears.length > 0) {
+        setAvailableYears(boxYears);
+      }
+      if (boxYears.length > 0 && selectedYear === String(DEFAULT_FISCAL_YEAR) && !boxYears.includes(DEFAULT_FISCAL_YEAR)) {
+        setSelectedYear('');
       }
     } catch (err) {
       console.error('Failed to fetch funds:', err);

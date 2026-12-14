@@ -7,6 +7,7 @@ import { formatCurrency, formatDate } from '../utils/formatters';
 import { exportTableToPDF } from '../utils/exporters';
 import { downloadAuthenticatedDocument } from '../utils/fileDownload';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateModule } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, normalizeFiscalYears } from '../utils/fiscalYears';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -382,9 +383,9 @@ export const Reports: React.FC = () => {
   };
 
   const availableReportYears = useMemo(() => {
-    const yrs = new Set<number>(reports.map((r) => Number(r.year)).filter(Boolean));
-    yrs.add(liveYear);
-    return Array.from(yrs).sort((a, b) => b - a);
+    const yrs = reports.map((r) => Number(r.year)).filter(Boolean);
+    yrs.push(DEFAULT_FISCAL_YEAR, liveYear);
+    return normalizeFiscalYears(yrs);
   }, [reports, liveYear]);
 
   const filteredReports = useMemo(() => {

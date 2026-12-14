@@ -7,6 +7,7 @@ import { IncomeRecord } from '../types';
 import { TransactionAttachment } from '../utils/financeTypes';
 import { formatCurrency, formatDate, parseMoneyInput, validateMoneyInput } from '../utils/formatters';
 import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateYear } from '../utils/aipCache';
+import { DEFAULT_FISCAL_YEAR, FALLBACK_FISCAL_YEARS, normalizeFiscalYears } from '../utils/fiscalYears';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import AttachmentPanel from '../components/AttachmentPanel';
@@ -72,13 +73,13 @@ export const Income: React.FC = () => {
   const [summary, setSummary] = useState({ thisMonth: 0, thisQuarter: 0, thisYear: 0 });
 
   // Filters
-  const [yearFilter, setYearFilter] = useState('');
+  const [yearFilter, setYearFilter] = useState(String(DEFAULT_FISCAL_YEAR));
   const [deptFilter, setDeptFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [availableYears, setAvailableYears] = useState<number[]>([2024, 2025, 2026, 2027, 2028]);
+  const [availableYears, setAvailableYears] = useState<number[]>(FALLBACK_FISCAL_YEARS);
   const [eligibleYears, setEligibleYears] = useState<number[]>([]);
 
   // Modals
@@ -193,7 +194,7 @@ export const Income: React.FC = () => {
       setCachedEntry(recCacheKey, recordsRes.data, 'income', hasYear ? yearFilter : 'all');
       setCachedEntry(sumCacheKey, summaryRes.data, 'income', hasYear ? yearFilter : 'all');
       if (Array.isArray(yrsRes.data) && yrsRes.data.length > 0) {
-        setAvailableYears(yrsRes.data);
+        setAvailableYears(normalizeFiscalYears(yrsRes.data));
       }
       if (Array.isArray(eligYrs)) {
         setEligibleYears(eligYrs);
