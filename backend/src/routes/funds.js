@@ -33,8 +33,10 @@ router.get('/releases', authenticateToken, async (req, res) => {
       query += ` AND fr.fiscal_year = $${params.length}`;
     }
     query += ' ORDER BY fr.release_date DESC, fr.id DESC';
-    const creatorIds = await getCreatorIdSet(db);
-    const rows = await db.all(query, params);
+    const [creatorIds, rows] = await Promise.all([
+      getCreatorIdSet(db),
+      db.all(query, params)
+    ]);
     res.json(rows.map((r) => redactCreatorMetadata(r, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);
@@ -115,9 +117,6 @@ router.post('/releases', authenticateToken, roleCheck(FINANCE_ADMIN_ROLES), asyn
 router.get('/', authenticateToken, async (req, res) => {
   const { year, include_unapproved } = req.query;
   try {
-    const approvedYears = await getApprovedAipYears();
-    const approvedYearSet = new Set(approvedYears);
-
     let query = 'SELECT f.*, u.full_name AS updated_by_name FROM fund_status f LEFT JOIN users u ON f.updated_by = u.id';
     const params = [];
     if (year) {
@@ -125,17 +124,35 @@ router.get('/', authenticateToken, async (req, res) => {
       query += ` WHERE f.fiscal_year = $${params.length}`;
     }
     query += ' ORDER BY f.fiscal_year DESC, f.id DESC';
-    let funds = await db.all(query, params);
+
+    const [approvedYears, rawFunds, creatorIds] = await Promise.all([
+      getApprovedAipYears(),
+      db.all(query, params),
+      getCreatorIdSet(db)
+    ]);
+    const approvedYearSet = new Set(approvedYears);
+
     const isResident = req.user.role === ROLES.RESIDENT;
-    if (isResident || String(include_unapproved || '').toLowerCase() !== 'true') {
-      funds = funds.filter(f => approvedYearSet.has(Number(f.fiscal_year)));
+    const funds = (isResident || String(include_unapproved || '').toLowerCase() !== 'true')
+      ? rawFunds.filter(f => approvedYearSet.has(Number(f.fiscal_year)))
+      : rawFunds;
+
+    if (funds.length === 0) {
+      return res.json([]);
     }
-    const creatorIds = await getCreatorIdSet(db);
+
+    const distinctYears = [...new Set(funds.map(f => Number(f.fiscal_year)).filter(Boolean))];
+    const subRows = await db.all(
+      'SELECT aip_year, status FROM aip_submissions WHERE aip_year = ANY($1::int[])',
+      [distinctYears]
+    );
+    const subMap = new Map(subRows.map(s => [Number(s.aip_year), s.status]));
+    const fundingStatusCache = new Map();
 
     const enrichedFunds = await Promise.all(
       funds.map(async (fund) => {
         const aliasList = getFundAliases(fund);
-        const [syncedRow, agg, aipSub] = await Promise.all([
+        const [syncedRow, agg] = await Promise.all([
           syncFundLedger(fund.id),
           db.get(
             `SELECT
@@ -147,8 +164,7 @@ router.get('/', authenticateToken, async (req, res) => {
                AND status != 'cancelled'
                AND LOWER(TRIM(COALESCE(funding_source, ''))) = ANY($2::text[])`,
             [fund.fiscal_year, aliasList]
-          ),
-          db.get('SELECT status FROM aip_submissions WHERE aip_year = $1', [fund.fiscal_year])
+          )
         ]);
 
         const synced = syncedRow || fund;
@@ -161,8 +177,12 @@ router.get('/', authenticateToken, async (req, res) => {
         const cashUtilization = aipAllocated > 0 ? round2((round2(synced.used_amount) / aipAllocated) * 100) : 0;
         const unallocatedBalance = round2(totalAmt - approvedAipAllocated);
         const unfundedAipGap = round2(Math.max(0, approvedAipAllocated - totalAmt));
-        const effectiveAipStatus = aipSub?.status || (approvedAipAllocated > 0 ? 'Approved' : 'Draft');
-        const fundingStatus = await computeAipFundingStatus(fund.fiscal_year, effectiveAipStatus, fund.fund_name);
+        const effectiveAipStatus = subMap.get(Number(fund.fiscal_year)) || (approvedAipAllocated > 0 ? 'Approved' : 'Draft');
+        const fsKey = `${fund.fiscal_year}:${effectiveAipStatus}:${fund.fund_name || ''}`;
+        if (!fundingStatusCache.has(fsKey)) {
+          fundingStatusCache.set(fsKey, computeAipFundingStatus(fund.fiscal_year, effectiveAipStatus, fund.fund_name));
+        }
+        const fundingStatus = await fundingStatusCache.get(fsKey);
 
         return {
           ...fund,

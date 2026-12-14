@@ -89,9 +89,11 @@ router.get('/', authenticateToken, async (req, res) => {
     }
 
     query += ' ORDER BY i.date DESC, i.created_at DESC';
-    const records = await db.all(query, params);
+    const [records, creatorIds] = await Promise.all([
+      db.all(query, params),
+      getCreatorIdSet(db)
+    ]);
     const attMap = isResident ? new Map() : await loadAttachmentsMap('income_record_id', records.map(r => r.id), false);
-    const creatorIds = await getCreatorIdSet(db);
 
     res.json(
       records.map(r => {
@@ -145,37 +147,22 @@ router.get('/summary', authenticateToken, async (req, res) => {
       }
     }
 
-    const [yearData, monthData, quarterData] = await Promise.all([
-      db.get(
-        `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM income_records
-         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-           AND COALESCE(is_reversed, FALSE) = FALSE`,
-        [targetYear]
-      ),
-      db.get(
-        `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM income_records
-         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-           AND EXTRACT(MONTH FROM date)::int = $2
-           AND COALESCE(is_reversed, FALSE) = FALSE`,
-        [targetYear, currentMonth]
-      ),
-      db.get(
-        `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM income_records
-         WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-           AND EXTRACT(MONTH FROM date)::int BETWEEN $2 AND $3
-           AND COALESCE(is_reversed, FALSE) = FALSE`,
-        [targetYear, startM, endM]
-      )
-    ]);
+    const summaryRow = await db.get(
+      `SELECT
+         COALESCE(SUM(amount), 0) AS year_total,
+         COALESCE(SUM(CASE WHEN EXTRACT(MONTH FROM date)::int = $2 THEN amount ELSE 0 END), 0) AS month_total,
+         COALESCE(SUM(CASE WHEN EXTRACT(MONTH FROM date)::int BETWEEN $3 AND $4 THEN amount ELSE 0 END), 0) AS quarter_total
+       FROM income_records
+       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+         AND COALESCE(is_reversed, FALSE) = FALSE`,
+      [targetYear, currentMonth, startM, endM]
+    );
 
     res.json({
       year: targetYear,
-      thisMonth: round2(monthData?.total || 0),
-      thisQuarter: round2(quarterData?.total || 0),
-      thisYear: round2(yearData?.total || 0)
+      thisMonth: round2(summaryRow?.month_total || 0),
+      thisQuarter: round2(summaryRow?.quarter_total || 0),
+      thisYear: round2(summaryRow?.year_total || 0)
     });
   } catch (err) {
     console.error(err);

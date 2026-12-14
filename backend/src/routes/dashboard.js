@@ -61,8 +61,15 @@ router.get('/charts', authenticateToken, async (req, res) => {
     const isCreatorViewer = req.user.role === 'creator';
     const creatorActivityFilter = isCreatorViewer ? '' : " AND COALESCE(u_rec.role, '') != 'creator'";
 
-    // Batch in small groups (max 4 concurrent queries) to avoid exhausting Supabase pooler connections
-    const [monthlyIncRows, monthlyExpRows, deptBudgetData, deptExpData] = await Promise.all([
+    const [
+      monthlyIncRows,
+      monthlyExpRows,
+      deptBudgetData,
+      deptExpData,
+      recentIncome,
+      recentExp,
+      sdgBreakdown
+    ] = await Promise.all([
       db.all(
         `SELECT EXTRACT(MONTH FROM date)::int AS month_num, COALESCE(SUM(amount), 0) AS total
          FROM income_records
@@ -102,10 +109,7 @@ router.get('/charts', authenticateToken, async (req, res) => {
          ORDER BY value DESC
          LIMIT 5`,
         [currentYear, ...deptParam]
-      )
-    ]);
-
-    const [recentIncome, recentExp, sdgBreakdown] = await Promise.all([
+      ),
       db.all(
         `SELECT 'income' AS tx_type, i.source AS description, i.amount, i.date, i.department, i.reference_number, i.id, i.created_at
          FROM income_records i
@@ -183,20 +187,20 @@ router.get('/years', authenticateToken, async (req, res) => {
       yearSet.add(y);
     }
 
-    const queries = [
-      'SELECT DISTINCT aip_year AS yr FROM budget_items WHERE aip_year IS NOT NULL',
-      'SELECT DISTINCT fiscal_year AS yr FROM fund_status WHERE fiscal_year IS NOT NULL',
-      'SELECT DISTINCT year AS yr FROM budget_reports WHERE year IS NOT NULL',
-      'SELECT DISTINCT COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) AS yr FROM income_records WHERE date IS NOT NULL',
-      'SELECT DISTINCT COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) AS yr FROM expenditure_records WHERE date IS NOT NULL'
-    ];
-
-    const allResults = await Promise.all(queries.map((q) => db.all(q)));
-    for (const rows of allResults) {
-      for (const r of rows) {
-        if (r.yr && !isNaN(Number(r.yr))) {
-          yearSet.add(Number(r.yr));
-        }
+    const rows = await db.all(`
+      SELECT aip_year AS yr FROM budget_items WHERE aip_year IS NOT NULL
+      UNION
+      SELECT fiscal_year AS yr FROM fund_status WHERE fiscal_year IS NOT NULL
+      UNION
+      SELECT year AS yr FROM budget_reports WHERE year IS NOT NULL
+      UNION
+      SELECT COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) AS yr FROM income_records WHERE date IS NOT NULL
+      UNION
+      SELECT COALESCE(aip_year, EXTRACT(YEAR FROM date)::int) AS yr FROM expenditure_records WHERE date IS NOT NULL
+    `);
+    for (const r of rows) {
+      if (r.yr && !isNaN(Number(r.yr))) {
+        yearSet.add(Number(r.yr));
       }
     }
 
@@ -214,14 +218,6 @@ router.get('/aip-context', authenticateToken, async (req, res) => {
 
   try {
     const approvedFilter = req.user.role === 'resident' ? " AND approval_status = 'Approved'" : '';
-    const deptRows = await db.all(
-      `SELECT DISTINCT department
-       FROM budget_items
-       WHERE aip_year = $1 AND status != 'cancelled' ${approvedFilter} AND department IS NOT NULL AND TRIM(department) != ''
-       ORDER BY department ASC`,
-      [yr]
-    );
-
     const projectParams = [yr];
     let deptFilter = '';
     if (department) {
@@ -229,14 +225,23 @@ router.get('/aip-context', authenticateToken, async (req, res) => {
       deptFilter = ` AND LOWER(TRIM(department)) = LOWER(TRIM($${projectParams.length}))`;
     }
 
-    const projects = await db.all(
-      `SELECT id, title, department, category, funding_source, allocated_amount, used_amount,
-              COALESCE(approval_status, 'Draft') AS approval_status, status
-       FROM budget_items
-       WHERE aip_year = $1 AND status != 'cancelled' ${approvedFilter} ${deptFilter}
-       ORDER BY department ASC, title ASC`,
-      projectParams
-    );
+    const [deptRows, projects] = await Promise.all([
+      db.all(
+        `SELECT DISTINCT department
+         FROM budget_items
+         WHERE aip_year = $1 AND status != 'cancelled' ${approvedFilter} AND department IS NOT NULL AND TRIM(department) != ''
+         ORDER BY department ASC`,
+        [yr]
+      ),
+      db.all(
+        `SELECT id, title, department, category, funding_source, allocated_amount, used_amount,
+                COALESCE(approval_status, 'Draft') AS approval_status, status
+         FROM budget_items
+         WHERE aip_year = $1 AND status != 'cancelled' ${approvedFilter} ${deptFilter}
+         ORDER BY department ASC, title ASC`,
+        projectParams
+      )
+    ]);
 
     const ledgerSet = new Set();
     for (const p of projects) {

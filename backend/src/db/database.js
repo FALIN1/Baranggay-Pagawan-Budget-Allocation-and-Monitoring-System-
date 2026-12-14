@@ -668,6 +668,10 @@ async function runSchemaInitialization() {
     CREATE INDEX IF NOT EXISTS idx_docs_uploaded_by ON documents(uploaded_by);
     CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, is_read, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_fund_releases_fund_id ON fund_releases(fund_id);
+    CREATE INDEX IF NOT EXISTS idx_fund_releases_year_source ON fund_releases(fiscal_year, funding_source);
+    CREATE INDEX IF NOT EXISTS idx_income_records_year_rev ON income_records(fiscal_year, is_reversed);
+    CREATE INDEX IF NOT EXISTS idx_exp_records_year_status_rev ON expenditure_records(aip_year, status, is_reversed);
+    CREATE INDEX IF NOT EXISTS idx_revisions_year_status ON aip_budget_revisions(aip_year, status);
   `);
 
   await seedSDGs();

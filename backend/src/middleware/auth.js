@@ -25,17 +25,23 @@ async function authenticateToken(req, res, next) {
   }
 
   try {
-    if (decodedUser.jti) {
-      const revoked = await db.get('SELECT 1 FROM revoked_tokens WHERE jti = $1', [decodedUser.jti]);
-      if (revoked) {
-        return res.status(403).json({ message: 'Session has been logged out or revoked. Please log in again.' });
-      }
-    }
+    const user = decodedUser.jti
+      ? await db.get(
+          `SELECT u.id, u.username, u.role, u.status, u.full_name, u.email,
+                  COALESCE(u.token_version, 0) AS token_version,
+                  EXISTS(SELECT 1 FROM revoked_tokens rt WHERE rt.jti = $2) AS is_revoked
+           FROM users u
+           WHERE u.id = $1`,
+          [decodedUser.id, decodedUser.jti]
+        )
+      : await db.get(
+          'SELECT id, username, role, status, full_name, email, COALESCE(token_version, 0) AS token_version, FALSE AS is_revoked FROM users WHERE id = $1',
+          [decodedUser.id]
+        );
 
-    const user = await db.get(
-      'SELECT id, username, role, status, full_name, email, COALESCE(token_version, 0) AS token_version FROM users WHERE id = $1',
-      [decodedUser.id]
-    );
+    if (user?.is_revoked) {
+      return res.status(403).json({ message: 'Session has been logged out or revoked. Please log in again.' });
+    }
 
     if (!user) {
       return res.status(404).json({ message: 'User no longer exists.' });

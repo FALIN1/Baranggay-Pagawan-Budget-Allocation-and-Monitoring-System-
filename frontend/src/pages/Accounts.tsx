@@ -5,6 +5,7 @@ import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { User, AdminInvitation } from '../types';
 import { formatDate, formatRoleLabel } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateModule } from '../utils/aipCache';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -77,14 +78,41 @@ export const Accounts: React.FC = () => {
     }
   });
 
-  const fetchUsers = async () => {
-    setLoading(true);
+  const fetchUsers = async (options?: { useCache?: boolean }) => {
+    const useCache = options?.useCache ?? false;
+    const usersKey = buildCacheKey('accounts', 'all', `users|${isCreator ? 'creator' : 'staff'}`);
+    const invKey = buildCacheKey('accounts', 'all', 'invitations');
+
+    if (useCache) {
+      const cachedUsers = getCachedEntry<User[]>(usersKey);
+      const cachedInv = isCreator ? getCachedEntry<AdminInvitation[]>(invKey) : null;
+      if (cachedUsers) {
+        setUsers(cachedUsers.data);
+        if (cachedInv) setInvitations(cachedInv.data);
+        setLoading(false);
+        if (cachedUsers.isFresh && (!isCreator || cachedInv?.isFresh)) {
+          return;
+        }
+      } else {
+        setLoading(true);
+      }
+    } else {
+      invalidateModule('accounts');
+      setLoading(true);
+    }
+
     try {
-      const res = await api.get('/users');
-      setUsers(res.data);
-      if (isCreator) {
-        const invRes = await api.get('/invitations');
-        setInvitations(invRes.data?.invitations || []);
+      const [usersRes, invRes] = await Promise.all([
+        api.get('/users'),
+        isCreator ? api.get('/invitations') : Promise.resolve(null)
+      ]);
+      const nextUsers: User[] = usersRes.data || [];
+      setUsers(nextUsers);
+      setCachedEntry(usersKey, nextUsers, 'accounts', 'all');
+      if (isCreator && invRes) {
+        const nextInv: AdminInvitation[] = invRes.data?.invitations || [];
+        setInvitations(nextInv);
+        setCachedEntry(invKey, nextInv, 'accounts', 'all');
       }
     } catch (err) {
       console.error('Failed to load accounts:', err);
@@ -94,7 +122,7 @@ export const Accounts: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchUsers();
+    fetchUsers({ useCache: true });
   }, [isCreator]);
 
   // Counts

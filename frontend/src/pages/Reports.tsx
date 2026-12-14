@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { BudgetReport } from '../types';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import { exportTableToPDF } from '../utils/exporters';
+import { buildCacheKey, getCachedEntry, setCachedEntry, invalidateModule } from '../utils/aipCache';
 import Table from '../components/Table';
 import Modal from '../components/Modal';
 import Badge from '../components/Badge';
@@ -90,11 +91,27 @@ export const Reports: React.FC = () => {
     calculatePreview();
   }, [watchYear, watchQuarter, isCreateOpen]);
 
-  const fetchReports = async () => {
-    setLoading(true);
+  const fetchReports = async (options?: { useCache?: boolean }) => {
+    const useCache = options?.useCache ?? false;
+    const cacheKey = buildCacheKey('reports', 'all', 'list');
+    if (useCache) {
+      const cached = getCachedEntry<BudgetReport[]>(cacheKey);
+      if (cached) {
+        setReports(cached.data);
+        setLoading(false);
+        if (cached.isFresh) return;
+      } else {
+        setLoading(true);
+      }
+    } else {
+      invalidateModule('reports');
+      setLoading(true);
+    }
     try {
       const res = await api.get('/reports');
-      setReports(res.data);
+      const rows: BudgetReport[] = res.data || [];
+      setReports(rows);
+      setCachedEntry(cacheKey, rows, 'reports', 'all');
     } catch (err) {
       console.error('Failed to fetch reports:', err);
     } finally {
@@ -110,21 +127,34 @@ export const Reports: React.FC = () => {
     const controller = new AbortController();
     liveAbortRef.current = controller;
 
-    setLiveLoading(true);
+    const params = new URLSearchParams();
+    params.set('year', String(liveYear));
+    if (liveQuarter) params.set('quarter', liveQuarter);
+    if (liveDept) params.set('department', liveDept);
+    if (liveFundSource) params.set('funding_source', liveFundSource);
+    if (liveExpStatus) params.set('approval_status', liveExpStatus);
+    const cacheKey = buildCacheKey('reports', liveYear, `live|${params.toString()}`);
+    const cached = getCachedEntry<any>(cacheKey);
+    if (cached) {
+      setLiveData(cached.data);
+      setLiveError(null);
+      setLiveLoading(false);
+      if (cached.isFresh) return;
+    } else {
+      setLiveLoading(true);
+    }
     setLiveError(null);
     try {
-      const params = new URLSearchParams();
-      params.set('year', String(liveYear));
-      if (liveQuarter) params.set('quarter', liveQuarter);
-      if (liveDept) params.set('department', liveDept);
-      if (liveFundSource) params.set('funding_source', liveFundSource);
-      if (liveExpStatus) params.set('approval_status', liveExpStatus);
       const res = await api.get(`/reports/live-summary?${params.toString()}`, {
         signal: controller.signal
       });
       if (reqId === liveRequestIdRef.current) {
-        setLiveData(res.data || null);
+        const nextData = res.data || null;
+        setLiveData(nextData);
         setLiveError(null);
+        if (nextData) {
+          setCachedEntry(cacheKey, nextData, 'reports', liveYear);
+        }
       }
     } catch (err: any) {
       if (err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError' || err?.name === 'AbortError') {
@@ -143,7 +173,7 @@ export const Reports: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchReports();
+    fetchReports({ useCache: true });
     return () => {
       liveAbortRef.current?.abort();
     };

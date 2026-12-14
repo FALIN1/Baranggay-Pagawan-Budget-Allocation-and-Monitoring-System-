@@ -12,7 +12,6 @@ const STAFF_ROLES = getAllowedRoles('REPORTS_CREATE');
 async function buildLiveBreakdown(year, quarter = null, filters = {}) {
   const yr = parseInt(year, 10) || new Date().getFullYear();
   const qtr = quarter ? parseInt(quarter, 10) : null;
-  const summary = await getFiscalYearFinancialSummary(yr, qtr, filters.department || null);
 
   let qFilterIncome = '';
   let qFilterExp = '';
@@ -55,20 +54,6 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     incExtra += ` AND LOWER(COALESCE(NULLIF(TRIM(funding_source), ''), category, '')) = LOWER($${incParams.length})`;
   }
 
-  const byIncomeSource = await db.all(
-    `SELECT source, category, COALESCE(NULLIF(TRIM(funding_source), ''), category) AS funding_source,
-            COUNT(id)::int AS transaction_count,
-            COALESCE(SUM(amount), 0) AS total_amount
-     FROM income_records
-     WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
-       AND COALESCE(is_reversed, FALSE) = FALSE
-       ${qFilterIncome}
-       ${incExtra}
-     GROUP BY source, category, COALESCE(NULLIF(TRIM(funding_source), ''), category)
-     ORDER BY total_amount DESC`,
-    incParams
-  );
-
   let bDeptFilter = '';
   if (filters.department) bDeptFilter += ' AND LOWER(TRIM(department)) = LOWER(TRIM($2))';
   if (filters.funding_source) {
@@ -80,35 +65,12 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     bDeptFilter += ` AND LOWER(COALESCE(approval_status, 'Draft')) = LOWER($${deptBudgetParams.length})`;
   }
 
-  const byDepartment = await db.all(
-    `SELECT department,
-            COUNT(id)::int AS project_count,
-            COALESCE(SUM(COALESCE(original_allocated_amount, allocated_amount)), 0) AS original_allocated,
-            COALESCE(SUM(allocated_amount), 0) AS current_allocated,
-            COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS approved_allocated,
-            COALESCE(SUM(used_amount), 0) AS actual_spent,
-            COALESCE(SUM(allocated_amount - used_amount), 0) AS remaining_allocation
-     FROM budget_items
-     WHERE aip_year = $1 AND status != 'cancelled' ${bDeptFilter}
-     GROUP BY department
-     ORDER BY current_allocated DESC`,
-    deptBudgetParams
-  );
-
   const fundParams = [yr];
   let fundFilter = '';
   if (filters.funding_source) {
     fundParams.push(filters.funding_source);
     fundFilter = ` AND LOWER(fund_name) = LOWER($${fundParams.length})`;
   }
-  const byFundingSource = await db.all(
-    `SELECT fund_name, funding_type, opening_balance, received_amount, released_amount,
-            total_amount, used_amount, available_amount
-     FROM fund_status
-     WHERE fiscal_year = $1 ${fundFilter}
-     ORDER BY total_amount DESC, fund_name ASC`,
-    fundParams
-  );
 
   let expExtra = '';
   if (filters.department) {
@@ -135,22 +97,6 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     expExtra += ` AND e.date <= $${expParams.length}`;
   }
 
-  const byExpenseCategory = await db.all(
-    `SELECT COALESCE(e.expense_category, b.category, 'Uncategorized') AS expense_category,
-            e.status AS approval_status,
-            COUNT(e.id)::int AS voucher_count,
-            COALESCE(SUM(e.amount), 0) AS total_amount
-     FROM expenditure_records e
-     LEFT JOIN budget_items b ON e.budget_item_id = b.id
-     WHERE COALESCE(e.aip_year, b.aip_year, EXTRACT(YEAR FROM e.date)::int) = $1
-       AND COALESCE(e.is_reversed, FALSE) = FALSE
-       ${qFilterExp}
-       ${expExtra}
-     GROUP BY COALESCE(e.expense_category, b.category, 'Uncategorized'), e.status
-     ORDER BY total_amount DESC`,
-    expParams
-  );
-
   let pExtra = '';
   if (filters.department) pExtra += ' AND LOWER(TRIM(b.department)) = LOWER(TRIM($2))';
   if (filters.funding_source) {
@@ -166,41 +112,103 @@ async function buildLiveBreakdown(year, quarter = null, filters = {}) {
     pExtra += ` AND LOWER(COALESCE(b.approval_status, 'Draft')) = LOWER($${projParams.length})`;
   }
 
-  const rawProjects = await db.all(
-    `SELECT b.id, b.title, b.department, b.category, b.funding_source, b.status,
-            COALESCE(b.approval_status, 'Draft') AS approval_status,
-            COALESCE(b.original_allocated_amount, b.allocated_amount) AS original_allocated_amount,
-            b.allocated_amount,
-            b.used_amount,
-            (b.allocated_amount - b.used_amount) AS remaining_allocation
-     FROM budget_items b
-     WHERE b.aip_year = $1 AND b.status != 'cancelled' ${pExtra}
-     ORDER BY b.allocated_amount DESC`,
-    projParams
-  );
+  const [
+    summary,
+    byIncomeSource,
+    byDepartment,
+    byFundingSource,
+    byExpenseCategory,
+    rawProjects,
+    revisions
+  ] = await Promise.all([
+    getFiscalYearFinancialSummary(yr, qtr, filters.department || null),
+    db.all(
+      `SELECT source, category, COALESCE(NULLIF(TRIM(funding_source), ''), category) AS funding_source,
+              COUNT(id)::int AS transaction_count,
+              COALESCE(SUM(amount), 0) AS total_amount
+       FROM income_records
+       WHERE COALESCE(fiscal_year, EXTRACT(YEAR FROM date)::int) = $1
+         AND COALESCE(is_reversed, FALSE) = FALSE
+         ${qFilterIncome}
+         ${incExtra}
+       GROUP BY source, category, COALESCE(NULLIF(TRIM(funding_source), ''), category)
+       ORDER BY total_amount DESC`,
+      incParams
+    ),
+    db.all(
+      `SELECT department,
+              COUNT(id)::int AS project_count,
+              COALESCE(SUM(COALESCE(original_allocated_amount, allocated_amount)), 0) AS original_allocated,
+              COALESCE(SUM(allocated_amount), 0) AS current_allocated,
+              COALESCE(SUM(CASE WHEN approval_status = 'Approved' THEN allocated_amount ELSE 0 END), 0) AS approved_allocated,
+              COALESCE(SUM(used_amount), 0) AS actual_spent,
+              COALESCE(SUM(allocated_amount - used_amount), 0) AS remaining_allocation
+       FROM budget_items
+       WHERE aip_year = $1 AND status != 'cancelled' ${bDeptFilter}
+       GROUP BY department
+       ORDER BY current_allocated DESC`,
+      deptBudgetParams
+    ),
+    db.all(
+      `SELECT fund_name, funding_type, opening_balance, received_amount, released_amount,
+              total_amount, used_amount, available_amount
+       FROM fund_status
+       WHERE fiscal_year = $1 ${fundFilter}
+       ORDER BY total_amount DESC, fund_name ASC`,
+      fundParams
+    ),
+    db.all(
+      `SELECT COALESCE(e.expense_category, b.category, 'Uncategorized') AS expense_category,
+              e.status AS approval_status,
+              COUNT(e.id)::int AS voucher_count,
+              COALESCE(SUM(e.amount), 0) AS total_amount
+       FROM expenditure_records e
+       LEFT JOIN budget_items b ON e.budget_item_id = b.id
+       WHERE COALESCE(e.aip_year, b.aip_year, EXTRACT(YEAR FROM e.date)::int) = $1
+         AND COALESCE(e.is_reversed, FALSE) = FALSE
+         ${qFilterExp}
+         ${expExtra}
+       GROUP BY COALESCE(e.expense_category, b.category, 'Uncategorized'), e.status
+       ORDER BY total_amount DESC`,
+      expParams
+    ),
+    db.all(
+      `SELECT b.id, b.title, b.department, b.category, b.funding_source, b.status,
+              COALESCE(b.approval_status, 'Draft') AS approval_status,
+              COALESCE(b.original_allocated_amount, b.allocated_amount) AS original_allocated_amount,
+              b.allocated_amount,
+              b.used_amount,
+              (b.allocated_amount - b.used_amount) AS remaining_allocation
+       FROM budget_items b
+       WHERE b.aip_year = $1 AND b.status != 'cancelled' ${pExtra}
+       ORDER BY b.allocated_amount DESC`,
+      projParams
+    ),
+    db.all(
+      `SELECT r.*, b.title AS project_title, b.department, b.funding_source
+       FROM aip_budget_revisions r
+       INNER JOIN budget_items b ON r.budget_item_id = b.id
+       WHERE r.aip_year = $1
+       ORDER BY r.created_at DESC`,
+      [yr]
+    )
+  ]);
 
-  const fundingStatusCache = new Map();
-  const byProject = [];
-  for (const p of rawProjects) {
-    const cacheKey = String(p.approval_status || 'Draft');
-    if (!fundingStatusCache.has(cacheKey)) {
-      fundingStatusCache.set(cacheKey, await computeAipFundingStatus(yr, p.approval_status));
-    }
-    byProject.push({
-      ...p,
-      implementation_status: formatImplementationStatus(p.status),
-      funding_status: fundingStatusCache.get(cacheKey)
-    });
-  }
-
-  const revisions = await db.all(
-    `SELECT r.*, b.title AS project_title, b.department, b.funding_source
-     FROM aip_budget_revisions r
-     INNER JOIN budget_items b ON r.budget_item_id = b.id
-     WHERE r.aip_year = $1
-     ORDER BY r.created_at DESC`,
-    [yr]
+  const distinctStatuses = [...new Set(rawProjects.map(p => String(p.approval_status || 'Draft')))];
+  const statusEntries = await Promise.all(
+    distinctStatuses.map(async (st) => {
+      if (st === summary.aipStatus && summary.aipFundingStatus) {
+        return [st, summary.aipFundingStatus];
+      }
+      return [st, await computeAipFundingStatus(yr, st)];
+    })
   );
+  const fundingStatusCache = new Map(statusEntries);
+  const byProject = rawProjects.map((p) => ({
+    ...p,
+    implementation_status: formatImplementationStatus(p.status),
+    funding_status: fundingStatusCache.get(String(p.approval_status || 'Draft')) ?? null
+  }));
 
   const hasSubFilters = Boolean(
     filters.funding_source || filters.income_source || filters.expense_category || filters.startDate || filters.endDate
@@ -279,8 +287,10 @@ router.get('/', authenticateToken, async (req, res) => {
       query += " WHERE r.status = 'published'";
     }
     query += ' ORDER BY r.year DESC, r.quarter DESC NULLS LAST, r.created_at DESC';
-    const rows = await db.all(query);
-    const creatorIds = await getCreatorIdSet(db);
+    const [rows, creatorIds] = await Promise.all([
+      db.all(query),
+      getCreatorIdSet(db)
+    ]);
     res.json(rows.map(row => redactCreatorMetadata(row, creatorIds, req.user.role)));
   } catch (err) {
     console.error(err);

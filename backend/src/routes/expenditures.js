@@ -119,10 +119,12 @@ router.get('/', authenticateToken, async (req, res) => {
     }
 
     query += ' ORDER BY e.date DESC, e.id DESC';
-    const records = await db.all(query, params);
+    const [records, creatorIds] = await Promise.all([
+      db.all(query, params),
+      getCreatorIdSet(db)
+    ]);
 
     const attMap = isResident ? new Map() : await loadAttachmentsMap('expenditure_record_id', records.map(r => r.id), false);
-    const creatorIds = await getCreatorIdSet(db);
 
     res.json(records.map(r => ({
       ...redactCreatorMetadata(r, creatorIds, req.user.role),

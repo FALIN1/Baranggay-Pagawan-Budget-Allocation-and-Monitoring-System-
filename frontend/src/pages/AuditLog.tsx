@@ -1,8 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import api from '../api';
 import { AuditLog as AuditLogType } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { formatRoleLabel, formatDateTimePH } from '../utils/formatters';
+import { buildCacheKey, getCachedEntry, setCachedEntry } from '../utils/aipCache';
 import Table from '../components/Table';
 
 const BASE_ACTIONS = [
@@ -33,22 +34,52 @@ export const AuditLog: React.FC = () => {
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const fetchLogs = async () => {
-    setLoading(true);
+    const cacheKey = buildCacheKey('audit', 'all', `${actionFilter}|${startDate}|${endDate}`);
+    const cached = getCachedEntry<AuditLogType[]>(cacheKey);
+    if (cached) {
+      setLogs(cached.data);
+      setLoading(false);
+      if (cached.isFresh) return;
+    } else {
+      setLoading(true);
+    }
+
+    if (fetchAbortRef.current) {
+      fetchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+
     try {
-      const res = await api.get(`/audit?action=${actionFilter}&startDate=${startDate}&endDate=${endDate}&search=${searchQuery}`);
-      setLogs(res.data);
-    } catch (err) {
+      const res = await api.get(
+        `/audit?action=${encodeURIComponent(actionFilter)}&startDate=${encodeURIComponent(startDate)}&endDate=${encodeURIComponent(endDate)}`,
+        { signal: controller.signal }
+      );
+      if (seq !== fetchSeqRef.current) return;
+      const rows: AuditLogType[] = res.data || [];
+      setLogs(rows);
+      setCachedEntry(cacheKey, rows, 'audit', 'all');
+    } catch (err: any) {
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
       console.error('Failed to fetch audit trail:', err);
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchLogs();
-  }, [actionFilter, startDate, endDate, searchQuery]);
+    return () => {
+      if (fetchAbortRef.current) fetchAbortRef.current.abort();
+    };
+  }, [actionFilter, startDate, endDate]);
 
   const columns = [
     { header: 'Timestamp (PHT)', accessor: 'created_at', render: (row: AuditLogType) => (
@@ -137,6 +168,9 @@ export const AuditLog: React.FC = () => {
         loading={loading}
         searchPlaceholder="Search audit ledger..."
         searchKeys={['details', 'full_name', 'table_name', 'action']}
+        searchValue={searchQuery}
+        onSearchChange={setSearchQuery}
+        resetPageKey={`${actionFilter}|${startDate}|${endDate}|${searchQuery}`}
       />
     </div>
   );
